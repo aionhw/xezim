@@ -51,6 +51,22 @@ pub(super) struct CovergroupInstance {
     pub(super) options: HashMap<String, Value>,
 }
 
+/// §19.3/§19.4: a covergroup clocking term with no signal to arm — a class
+/// property (`@m_z`, `@(posedge clk)` in the class), a member reached
+/// through a handle (`@(o.clk)`), or a `ref` formal's actual. The term's
+/// value is re-read on writes naming one of `reads` and on every edge pass,
+/// and an edge against `prev` samples instance `handle`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct CgMemberWaiter {
+    pub(super) handle: usize,
+    pub(super) owner: Option<usize>,
+    pub(super) expr: Expression,
+    pub(super) edge: EdgeKind,
+    pub(super) iff: Option<Expression>,
+    pub(super) prev: Value,
+    pub(super) reads: HashSet<String>,
+}
+
 /// One bin of a coverpoint as coverage counts it (§19.5).
 pub(super) struct CgBin {
     /// Key of its hit counter in `bin_hits`; None for an automatic bin,

@@ -115,7 +115,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §31: TcCold::site, shared by the checks of an instance.
 // §13.5.2: PreboundCompiledMethod::frame_leaves.
 // Pending assertion scopes, delayed bit samples and sequence endpoint windows.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xaa";
+// §19.3/§19.4: Simulator::cg_member_waiters and ::cg_member_polling.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xab";
 
 #[derive(Default)]
 struct Session {
@@ -1566,6 +1567,8 @@ checkpoint_state!(
     cg_event_waiters,
     cg_heap,
     cg_instance_event_waiters,
+    cg_member_waiters,
+    cg_member_polling,
     cg_named_event_waiters,
     cg_tree_roots_buf,
     cg_type_options,

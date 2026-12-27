@@ -371,7 +371,10 @@ impl Simulator {
     #[inline]
     pub(super) fn sample_edge_covergroups(&mut self) {
         // Idle: the body below would return at once.
-        if self.cg_event_waiters.is_empty() && !self.profile_timing {
+        if self.cg_event_waiters.is_empty()
+            && self.cg_member_waiters.is_empty()
+            && !self.profile_timing
+        {
             return;
         }
         self.sample_edge_covergroups_slow()
@@ -379,6 +382,8 @@ impl Simulator {
 
     #[inline(never)]
     fn sample_edge_covergroups_slow(&mut self) {
+        // §19.3/§19.4 value-armed clocking terms (class properties).
+        self.poll_cg_member_waiters(None);
         let _t_cg = self.profile_timing.then(std::time::Instant::now);
         for i in 0..self.cg_event_waiters.len() {
             let handle = self.cg_event_waiters[i].0;

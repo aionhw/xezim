@@ -2810,7 +2810,7 @@ impl Simulator {
                     changed = true;
                 }
             }
-            if changed && !self.condition_waiters.is_empty() {
+            if changed && (!self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty()) {
                 self.check_condition_waiters_for_write(lvalue);
             }
             self.settle_after_proc_write();

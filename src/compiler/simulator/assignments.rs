@@ -110,7 +110,7 @@ impl Simulator {
         } else {
             self.assign_value_inner(lhs, val)
         };
-        if changed && !self.condition_waiters.is_empty() {
+        if changed && (!self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty()) {
             self.check_condition_waiters_for_write(lhs);
         }
         changed
@@ -125,7 +125,7 @@ impl Simulator {
             self.mark_dirty_id(id);
             write_sig!(self, id, resized);
             self.table_modified = true;
-            if !self.condition_waiters.is_empty() {
+            if !self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty() {
                 self.check_condition_waiters_for_write(lhs);
             }
         }
@@ -340,7 +340,7 @@ impl Simulator {
             self.assign_value_inner(lhs, val)
         };
         self.static_cell_sync(name, key, true);
-        if changed && !self.condition_waiters.is_empty() {
+        if changed && (!self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty()) {
             self.check_condition_waiters_for_write(lhs);
         }
         changed

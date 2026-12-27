@@ -4701,6 +4701,12 @@ pub struct Simulator {
     /// Class-embedded covergroups sampled on an event property of their
     /// object, by (object, event name).
     cg_instance_event_waiters: HashMap<(usize, String), Vec<(usize, Option<Expression>)>>,
+    /// Covergroups sampled on a class-property / handle-member clocking
+    /// term (§19.3/§19.4; see `CgMemberWaiter`).
+    cg_member_waiters: Vec<CgMemberWaiter>,
+    /// A `poll_cg_member_waiters` pass is running; a write from inside a
+    /// sample it triggered does not start a nested pass.
+    cg_member_polling: bool,
     /// Reused per tick: the triggered continuations of
     /// `drain_triggered_event_waiters` and the clock generators' tree
     /// roots were fresh Vecs on every tick, and `drain_deferred_comb`

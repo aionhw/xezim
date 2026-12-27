@@ -631,54 +631,9 @@ impl Simulator {
         self.cg_check_cross_with_names(cg_def, owner, &Self::cg_bin_scope(&instance));
         self.cg_heap.push(Some(instance));
 
-        // Register automatic sampling if event is present
+        // Register automatic sampling if event is present (§19.3/§19.4).
         if let Some(event) = &cg_def.event {
-            // §19.3: `@(ev)` on an event property of the owning object.
-            if let (Some(h), EventControl::EventExpr(terms)) = (owner, event) {
-                if let [t] = terms.as_slice() {
-                    if let ExprKind::Ident(id) = &t.expr.kind {
-                        let is_prop =
-                            t.edge.is_none()
-                                && id.path.len() == 1
-                                && self.heap.get(h).and_then(|o| o.as_ref()).is_some_and(|o| {
-                                    o.contains_prop(&id.path[0].name.name)
-                                });
-                        if is_prop {
-                            self.cg_instance_event_waiters
-                                .entry((h, id.path[0].name.name.clone()))
-                                .or_default()
-                                .push((handle, t.iff.clone()));
-                            return Value::from_u64((CG_HANDLE_TAG + handle) as u64, 32);
-                        }
-                    }
-                }
-            }
-            let sens = self.event_to_sens(event);
-            let mut resolved: Vec<SensitivityId> = Vec::new();
-            for s in &sens {
-                let Some(&id) = self.signal_name_to_id.get(s.signal_name.as_str()) else {
-                    continue;
-                };
-                if self.module.events.contains(s.signal_name.as_str()) {
-                    self.cg_named_event_waiters
-                        .entry(id)
-                        .or_default()
-                        .push((handle, s.iff.as_deref().cloned()));
-                    continue;
-                }
-                resolved.push(SensitivityId {
-                    signal_id: id,
-                    edge: s.edge,
-                    iff: s.iff.clone(),
-                    value_of: None,
-                    wake_rank: 0,
-                    cell: false,
-                    alias_t0: 0,
-                });
-            }
-            if !resolved.is_empty() {
-                self.cg_event_waiters.push((handle, resolved));
-            }
+            self.register_covergroup_event(handle, owner, cg_def, event);
         }
 
         // Tagged so a covergroup handle can never be mistaken for a class
@@ -686,6 +641,390 @@ impl Simulator {
         // probed `cg_heap` first — class object 1 was dispatched as
         // covergroup 1 and its method body never ran.
         Value::from_u64((CG_HANDLE_TAG + handle) as u64, 32)
+    }
+
+    /// §19.3/§19.4: arm automatic sampling of instance `handle` on its
+    /// declared clocking event. Each term is armed by what it names: an
+    /// event property of an object (`@m_e`, `@(o.ev)`) on that object's
+    /// event slot, a class property or handle member (`@m_z`,
+    /// `@(posedge clk)` in the class, `@(o.clk)`) as a value waiter, and
+    /// anything else (a module signal or named event) on the signal
+    /// sensitivity path. A `ref` formal in a term is replaced by its
+    /// actual first, so `@(e)` over `ref event e` arms on the event the
+    /// constructor was passed. The bare forms (`@m_z`) parse as an
+    /// identifier, not an event-expression list, and an edge term on a
+    /// property used to fall through to a signal lookup of the property's
+    /// name — dropped when no module signal shared it, and armed on that
+    /// unrelated signal when one did — so an embedded covergroup never
+    /// sampled on its own clocking event.
+    fn register_covergroup_event(
+        &mut self,
+        handle: usize,
+        owner: Option<usize>,
+        cg_def: &CovergroupDeclaration,
+        event: &EventControl,
+    ) {
+        let refs: Vec<(String, Expression)> = self
+            .cg_heap
+            .get(handle)
+            .and_then(|i| i.as_ref())
+            .map(|i| i.ctor_refs.clone())
+            .unwrap_or_default();
+        let formals: HashSet<String> =
+            cg_def.ports.iter().map(|p| p.name.name.clone()).collect();
+        let terms: Vec<(Expression, Option<Edge>, Option<Expression>)> = match event {
+            EventControl::EventExpr(terms) => terms
+                .iter()
+                .map(|t| (t.expr.clone(), t.edge, t.iff.clone()))
+                .collect(),
+            EventControl::Identifier(id) => {
+                vec![(Self::cg_ident_expr(id), None, None)]
+            }
+            EventControl::HierIdentifier(expr) => vec![(expr.clone(), None, None)],
+            EventControl::Star | EventControl::ParenStar => Vec::new(),
+        };
+        let mut resolved: Vec<SensitivityId> = Vec::new();
+        for (expr, edge, iff) in terms {
+            let expr = Self::cg_subst_refs(&expr, &refs);
+            if edge.is_none()
+                && let Some(slot) = self.cg_event_slot(owner, &expr)
+            {
+                self.cg_instance_event_waiters
+                    .entry(slot)
+                    .or_default()
+                    .push((handle, iff));
+                continue;
+            }
+            let mut reads = HashSet::default();
+            Self::collect_condition_read_names(&expr, &mut reads);
+            let owner_prop = owner.is_some_and(|h| {
+                self.heap.get(h).and_then(|o| o.as_ref()).is_some_and(|o| {
+                    reads.iter().any(|n| o.contains_prop(n))
+                })
+            });
+            let formal = reads.iter().any(|n| formals.contains(n));
+            if owner_prop || formal {
+                self.push_cg_member_waiter(handle, owner, expr, edge, iff, reads);
+                continue;
+            }
+            // A module signal / named event keeps the sensitivity path.
+            let term = EventControl::EventExpr(vec![EventExpr {
+                edge,
+                expr: expr.clone(),
+                iff: iff.clone(),
+                span: expr.span,
+            }]);
+            let mut armed = false;
+            for s in self.event_to_sens(&term) {
+                let Some(&id) = self.signal_name_to_id.get(s.signal_name.as_str()) else {
+                    continue;
+                };
+                armed = true;
+                if self.module.events.contains(s.signal_name.as_str()) {
+                    self.cg_named_event_waiters
+                        .entry(id)
+                        .or_default()
+                        .push((handle, s.iff.as_deref().cloned()));
+                } else {
+                    resolved.push(SensitivityId {
+                        signal_id: id,
+                        edge: s.edge,
+                        iff: s.iff.clone(),
+                        value_of: None,
+                        wake_rank: 0,
+                        cell: false,
+                        alias_t0: 0,
+                    });
+                }
+            }
+            if !armed {
+                // No signal names it: a handle member (`@(o.clk)`), a
+                // `ref` actual in a class, or another value with no
+                // signal id. Poll its value like a property term.
+                self.push_cg_member_waiter(handle, owner, expr, edge, iff, reads);
+            }
+        }
+        if !resolved.is_empty() {
+            self.cg_event_waiters.push((handle, resolved));
+        }
+    }
+
+    fn cg_ident_expr(id: &crate::ast::Identifier) -> Expression {
+        Expression::new(
+            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
+                root: None,
+                module_scoped: false,
+                path: vec![crate::ast::expr::HierPathSegment {
+                    name: id.clone(),
+                    selects: Vec::new(),
+                    scoped: false,
+                }],
+                span: id.span,
+                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                bound: crate::ast::binding::Bound::UNSET,
+            })),
+            id.span,
+        )
+    }
+
+    /// `expr` with each `ref` formal it names replaced by the actual the
+    /// constructor was passed (§19.3).
+    fn cg_subst_refs(expr: &Expression, refs: &[(String, Expression)]) -> Expression {
+        if refs.is_empty() {
+            return expr.clone();
+        }
+        let span = expr.span;
+        let kind = match &expr.kind {
+            ExprKind::Ident(h) if h.root.is_none() && !h.path.is_empty() => {
+                let Some((_, actual)) =
+                    refs.iter().find(|(n, _)| n == &h.path[0].name.name)
+                else {
+                    return expr.clone();
+                };
+                if !h.path[0].selects.is_empty() {
+                    return expr.clone();
+                }
+                let mut acc = actual.clone();
+                for seg in &h.path[1..] {
+                    if !seg.selects.is_empty() {
+                        return expr.clone();
+                    }
+                    acc = Expression::new(
+                        ExprKind::MemberAccess(Box::new(MemberAccessData {
+                            expr: Box::new(acc),
+                            member: seg.name.clone(),
+                            scoped: false,
+                        })),
+                        span,
+                    );
+                }
+                return acc;
+            }
+            ExprKind::MemberAccess(m) => ExprKind::MemberAccess(Box::new(MemberAccessData {
+                expr: Box::new(Self::cg_subst_refs(&m.expr, refs)),
+                member: m.member.clone(),
+                scoped: m.scoped,
+            })),
+            ExprKind::Paren(inner) => {
+                ExprKind::Paren(Box::new(Self::cg_subst_refs(inner, refs)))
+            }
+            ExprKind::Unary { op, operand } => ExprKind::Unary {
+                op: *op,
+                operand: Box::new(Self::cg_subst_refs(operand, refs)),
+            },
+            ExprKind::Binary { op, left, right } => ExprKind::Binary {
+                op: *op,
+                left: Box::new(Self::cg_subst_refs(left, refs)),
+                right: Box::new(Self::cg_subst_refs(right, refs)),
+            },
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => ExprKind::Conditional {
+                condition: Box::new(Self::cg_subst_refs(condition, refs)),
+                then_expr: Box::new(Self::cg_subst_refs(then_expr, refs)),
+                else_expr: Box::new(Self::cg_subst_refs(else_expr, refs)),
+            },
+            ExprKind::Index { expr, index } => ExprKind::Index {
+                expr: Box::new(Self::cg_subst_refs(expr, refs)),
+                index: Box::new(Self::cg_subst_refs(index, refs)),
+            },
+            ExprKind::RangeSelect(r) => ExprKind::RangeSelect(Box::new(RangeSelectData {
+                expr: Box::new(Self::cg_subst_refs(&r.expr, refs)),
+                left: Box::new(Self::cg_subst_refs(&r.left, refs)),
+                right: Box::new(Self::cg_subst_refs(&r.right, refs)),
+                kind: r.kind.clone(),
+            })),
+            ExprKind::Concatenation(parts) => ExprKind::Concatenation(
+                parts.iter().map(|p| Self::cg_subst_refs(p, refs)).collect(),
+            ),
+            ExprKind::Call(c) => ExprKind::Call(Box::new(CallData {
+                func: Box::new(Self::cg_subst_refs(&c.func, refs)),
+                args: c.args.iter().map(|a| Self::cg_subst_refs(a, refs)).collect(),
+                ..(**c).clone()
+            })),
+            _ => return expr.clone(),
+        };
+        Expression::new(kind, span)
+    }
+
+    /// The (object, event name) slot a clocking term names when it is an
+    /// event property — of the owning object (`@m_e`) or of an object
+    /// reached through a handle (`@(o.ev)`) — else None.
+    fn cg_event_slot(
+        &mut self,
+        owner: Option<usize>,
+        expr: &Expression,
+    ) -> Option<(usize, String)> {
+        let (recv, leaf): (Option<Expression>, String) = match &expr.kind {
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                (None, h.path[0].name.name.clone())
+            }
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() >= 2 => {
+                let mut prefix = (**h).clone();
+                let leaf = prefix.path.pop()?.name.name;
+                (
+                    Some(Expression::new(ExprKind::Ident(Box::new(prefix)), expr.span)),
+                    leaf,
+                )
+            }
+            ExprKind::MemberAccess(m) => {
+                (Some((*m.expr).clone()), m.member.name.clone())
+            }
+            _ => return None,
+        };
+        let handle = match recv {
+            None => owner?,
+            Some(recv) => {
+                if let Some(h) = owner {
+                    self.this_stack.push(Some(h));
+                }
+                let h = self.eval_handle_expr(&recv);
+                if owner.is_some() {
+                    self.this_stack.pop();
+                }
+                h.filter(|&h| h != 0)?
+            }
+        };
+        let is_event = self.class_prop_declared_event(handle, &leaf)
+            || (self
+                .heap
+                .get(handle)
+                .and_then(|o| o.as_ref())
+                .is_some_and(|o| o.contains_prop(&leaf))
+                && self.class_prop_is_event(handle, &leaf));
+        is_event.then_some((handle, leaf))
+    }
+
+    fn push_cg_member_waiter(
+        &mut self,
+        handle: usize,
+        owner: Option<usize>,
+        expr: Expression,
+        edge: Option<Edge>,
+        iff: Option<Expression>,
+        reads: HashSet<String>,
+    ) {
+        let prev = self.cg_eval_in(handle, owner, &expr);
+        self.cg_member_waiters.push(CgMemberWaiter {
+            handle,
+            owner,
+            expr,
+            edge: match edge {
+                Some(Edge::Posedge) => EdgeKind::Posedge,
+                Some(Edge::Negedge) => EdgeKind::Negedge,
+                Some(Edge::Edge) => EdgeKind::LsbEdge,
+                None => EdgeKind::AnyEdge,
+            },
+            iff,
+            prev,
+            reads,
+        });
+    }
+
+    /// Evaluate a clocking term / guard in instance `handle`'s scope: its
+    /// constructor formals bound and its owning object as `this`, as
+    /// sampling itself evaluates coverpoint expressions.
+    fn cg_eval_in(&mut self, handle: usize, owner: Option<usize>, expr: &Expression) -> Value {
+        let frame: HashMap<String, Value> = self
+            .cg_heap
+            .get(handle)
+            .and_then(|i| i.as_ref())
+            .map(|i| i.ctor_args.iter().cloned().collect())
+            .unwrap_or_default();
+        let has_args = !frame.is_empty();
+        if has_args {
+            self.push_local_frame(frame);
+        }
+        if let Some(h) = owner {
+            self.this_stack.push(Some(h));
+        }
+        let v = self.eval_expr(expr);
+        if owner.is_some() {
+            self.this_stack.pop();
+        }
+        if has_args {
+            self.pop_local_frame();
+        }
+        v
+    }
+
+    /// §19.3/§19.4: re-read every value-armed clocking term (only those
+    /// reading one of `names`, when given) and sample each instance whose
+    /// term made its edge since the last look. Called on a write naming a
+    /// term's operand, so sequential toggles in one time step each sample
+    /// with the values of that moment, and on every edge pass, so a change
+    /// no write hook saw (an NBA commit, `randomize()`) still samples
+    /// before time advances.
+    pub(super) fn poll_cg_member_waiters(&mut self, names: Option<&[String]>) {
+        if self.cg_member_waiters.is_empty() || self.cg_member_polling {
+            return;
+        }
+        self.cg_member_polling = true;
+        for _ in 0..16 {
+            let mut waiters = std::mem::take(&mut self.cg_member_waiters);
+            let mut triggered: Vec<(usize, Option<Expression>)> = Vec::new();
+            for w in &mut waiters {
+                if names.is_some_and(|ns| !ns.iter().any(|n| w.reads.contains(n))) {
+                    continue;
+                }
+                if self
+                    .cg_heap
+                    .get(w.handle)
+                    .and_then(|i| i.as_ref())
+                    .is_none()
+                {
+                    continue;
+                }
+                let cur = self.cg_eval_in(w.handle, w.owner, &w.expr);
+                let fired = Self::cg_edge_fires(&w.prev, &cur, w.edge);
+                w.prev = cur;
+                if fired {
+                    triggered.push((w.handle, w.iff.clone()));
+                }
+            }
+            // A sample below may construct another covergroup; its waiter
+            // lands in the fresh vec and joins the restored set.
+            let fresh = std::mem::replace(&mut self.cg_member_waiters, waiters);
+            self.cg_member_waiters.extend(fresh);
+            if triggered.is_empty() {
+                break;
+            }
+            let mut sampled: Vec<usize> = Vec::new();
+            for (handle, iff) in triggered {
+                if sampled.contains(&handle) {
+                    continue;
+                }
+                if self.sample_covergroup_guarded(handle, iff.as_ref()) {
+                    sampled.push(handle);
+                }
+            }
+        }
+        self.cg_member_polling = false;
+    }
+
+    /// §9.4.2 edge of a clocking term's value: posedge/negedge/edge read
+    /// bit 0 (0→x/z/1 and x/z→1 are posedges), a plain term any change.
+    fn cg_edge_fires(prev: &Value, cur: &Value, edge: EdgeKind) -> bool {
+        let lsb = |v: &Value| {
+            let (bits, xz) = v.raw_bits_fast();
+            ((bits & 1) == 1 && (xz & 1) == 0, (bits & 1) == 0 && (xz & 1) == 0)
+        };
+        let (p_one, p_zero) = lsb(prev);
+        let (c_one, c_zero) = lsb(cur);
+        match edge {
+            EdgeKind::Posedge => (p_zero && !c_zero) || (!p_one && c_one),
+            EdgeKind::Negedge => (p_one && !c_one) || (!p_zero && c_zero),
+            EdgeKind::LsbEdge => {
+                (p_zero && !c_zero)
+                    || (!p_one && c_one)
+                    || (p_one && !c_one)
+                    || (!p_zero && c_zero)
+            }
+            EdgeKind::AnyEdge => prev != cur,
+        }
     }
 
     /// Decode a tagged covergroup handle to its `cg_heap` index.
@@ -2481,8 +2820,12 @@ impl Simulator {
     }
 
     /// Sample on the covergroup's event, whose `iff` term is `guard`.
-    pub(super) fn sample_covergroup_guarded(&mut self, handle: usize, guard: Option<&Expression>) {
-        self.sample_covergroup_with(handle, HashMap::default(), guard);
+    pub(super) fn sample_covergroup_guarded(
+        &mut self,
+        handle: usize,
+        guard: Option<&Expression>,
+    ) -> bool {
+        self.sample_covergroup_with(handle, HashMap::default(), guard)
     }
 
     /// Sample every covergroup waiting on a fired event.
@@ -2501,11 +2844,11 @@ impl Simulator {
         handle: usize,
         sample_args: HashMap<String, Value>,
         guard: Option<&Expression>,
-    ) {
+    ) -> bool {
         let (owner, mut ctor_args, ctor_refs) =
             match self.cg_heap.get(handle).and_then(|x| x.as_ref()) {
                 Some(i) if !i.stopped => (i.owner, i.ctor_args.clone(), i.ctor_refs.clone()),
-                _ => return,
+                _ => return false,
             };
         // §19.3: a `ref` formal reads its actual's CURRENT value.
         for (n, e) in &ctor_refs {
@@ -2540,7 +2883,8 @@ impl Simulator {
             .as_ref()
             .map(|s| self.name_resolve_hint.replace(Some(s.clone())));
         // The guard reads the instance's scope (its object and formals).
-        if guard.is_none_or(|g| self.eval_expr(g).is_true()) {
+        let sampled = guard.is_none_or(|g| self.eval_expr(g).is_true());
+        if sampled {
             self.sample_covergroup_inner(handle);
         }
         if let Some(h) = saved_hint {
@@ -2552,6 +2896,7 @@ impl Simulator {
         if has_args {
             self.pop_local_frame();
         }
+        sampled
     }
 
     pub(super) fn sample_covergroup_inner(&mut self, handle: usize) {
