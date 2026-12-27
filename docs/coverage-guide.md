@@ -267,7 +267,11 @@ axb : cross cp_a, cp_b {
   combinations whose `cp` bin holds a value in `{v}`, and `with (expr)` those with a
   value tuple for which `expr` holds.
 - **Covergroup:** the average of its coverpoints and crosses, weighted by each
-  one's `option.weight` (default 1).
+  one's `option.weight` (default 1). A coverpoint or cross left with no bins
+  (every bin ignored, or an automatic bin emptied by `ignore_bins`) does not
+  contribute to that average; queried directly it returns 0.0, or 100.0 when
+  its `option.weight` is 0, with covered/total counts of 0/0 (§19.11.1,
+  §19.11.2).
 
 A hit on an `illegal_bins` value or transition is a run-time error: xezim prints
 `** Error: Illegal bin hit at value 7: cg.cp_s.bad` with the time and scope, like

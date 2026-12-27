@@ -208,6 +208,7 @@ mod covergroup_bins;
 mod covergroup_coverage_query;
 mod covergroup_cross_bins;
 mod covergroup_iff_unparenthesized;
+mod covergroup_ignored_exclusion;
 mod covergroup_illegal_bins;
 mod covergroup_implicit_names;
 mod covergroup_cross_implicit_points;

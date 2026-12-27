@@ -717,7 +717,7 @@ impl Simulator {
         if method == "get_inst_coverage" && !self.cg_merge_instances(&cg_name) {
             return self
                 .cg_named_item_counts(&cg_name, item, &[inst])
-                .map(|(c, t)| (Self::cg_fraction(c, t) * 100.0, c, t));
+                .map(|(c, t, w)| (Self::cg_item_pct(c, t, w), c, t));
         }
         self.cg_type_item_counts(&cg_name, item)
     }
@@ -736,13 +736,14 @@ impl Simulator {
         let groups = self.cg_type_instances(cg_name);
         let insts: Vec<_> = groups.iter().map(|g| g.as_ref()).collect();
         if self.cg_merge_instances(cg_name) || insts.is_empty() {
-            let (c, t) = self.cg_named_item_counts(cg_name, item, &insts)?;
-            return Some((Self::cg_fraction(c, t) * 100.0, c, t));
+            let (c, t, w) = self.cg_named_item_counts(cg_name, item, &insts)?;
+            return Some((Self::cg_item_pct(c, t, w), c, t));
         }
         let (mut pct, mut c, mut t) = (0.0, 0, 0);
         for i in &insts {
-            let (ic, it) = self.cg_named_item_counts(cg_name, item, std::slice::from_ref(i))?;
-            pct += Self::cg_fraction(ic, it) * 100.0;
+            let (ic, it, iw) =
+                self.cg_named_item_counts(cg_name, item, std::slice::from_ref(i))?;
+            pct += Self::cg_item_pct(ic, it, iw);
             c += ic;
             t += it;
         }
@@ -1021,7 +1022,10 @@ impl Simulator {
     /// were hit at least `option.at_least` times (hits summed over `insts`),
     /// weighted by its `option.weight`; a crossed variable with no
     /// coverpoint of its own is an implicit coverpoint of weight 1 (§19.6).
-    /// A covergroup with no items has 100% coverage.
+    /// A coverpoint or cross with no bin left (every bin ignored) is
+    /// excluded from both the numerator and the denominator
+    /// (§19.11.1(a)/§19.11.2(a)). A covergroup with no items has 100%
+    /// coverage.
     pub(super) fn coverage_over_instances(
         &self,
         cg_name: &str,
@@ -1034,8 +1038,13 @@ impl Simulator {
         };
         let mut total_weight = 0.0f64;
         let mut coverage_sum = 0.0f64;
+        let mut excluded_weight = 0.0f64;
         for item in &def.items {
             if let Some((covered, total, weight)) = self.cg_item_counts(def, item, insts) {
+                if total == 0 {
+                    excluded_weight += weight;
+                    continue;
+                }
                 total_weight += weight;
                 coverage_sum += Self::cg_fraction(covered, total) * weight;
             }
@@ -1043,11 +1052,23 @@ impl Simulator {
         let at_least = self.cg_at_least(def, &[], insts);
         for name in Self::cg_implicit_points(def) {
             let (covered, total) = Self::cg_implicit_point_counts(&name, insts, at_least);
+            if total == 0 {
+                continue;
+            }
             total_weight += 1.0;
             coverage_sum += Self::cg_fraction(covered, total);
         }
         if total_weight == 0.0 {
-            100.0
+            // No item contributes: the covergroup denominator is zero
+            // (§19.11). That case is unchanged here — a covergroup whose
+            // only items are excluded with nonzero weight still reports
+            // 0.0, and one with no items (or only zero-weight items)
+            // still reports 100.0.
+            if excluded_weight > 0.0 {
+                0.0
+            } else {
+                100.0
+            }
         } else {
             (coverage_sum / total_weight) * 100.0
         }
@@ -1058,6 +1079,22 @@ impl Simulator {
             0.0
         } else {
             (covered as f64 / total as f64).min(1.0)
+        }
+    }
+
+    /// Coverage (percent) of one coverpoint or cross queried directly.
+    /// With no bin left the denominator is zero: 0.0 for a nonzero
+    /// weight, 100.0 for weight 0 (§19.11.1(b)(c)/§19.11.2(b)(c)); the
+    /// covered/total counts themselves stay 0/0 (§19.11.1(d)/§19.11.2(d)).
+    pub(super) fn cg_item_pct(covered: u64, total: u64, weight: f64) -> f64 {
+        if total == 0 {
+            if weight == 0.0 {
+                100.0
+            } else {
+                0.0
+            }
+        } else {
+            Self::cg_fraction(covered, total) * 100.0
         }
     }
 
@@ -1142,13 +1179,13 @@ impl Simulator {
         (covered, shape.2)
     }
 
-    /// Covered and total bins of ONE coverpoint or cross.
+    /// Covered and total bins, and the weight, of ONE coverpoint or cross.
     pub(super) fn cg_named_item_counts(
         &self,
         cg_name: &str,
         item_name: &str,
         insts: &[&CovergroupInstance],
-    ) -> Option<(u64, u64)> {
+    ) -> Option<(u64, u64, f64)> {
         let def = self.module.covergroups.get(cg_name)?;
         let item = def.items.iter().find(|it| match it {
             CovergroupItem::Coverpoint(cp) => cp.name.as_ref().is_some_and(|n| n.name == item_name),
@@ -1156,12 +1193,11 @@ impl Simulator {
             _ => false,
         });
         match item {
-            Some(item) => self
-                .cg_item_counts(def, item, insts)
-                .map(|(c, t, _)| (c, t)),
+            Some(item) => self.cg_item_counts(def, item, insts),
             None if Self::cg_implicit_points(def).iter().any(|n| n == item_name) => {
                 let at_least = self.cg_at_least(def, &[], insts);
-                Some(Self::cg_implicit_point_counts(item_name, insts, at_least))
+                let (c, t) = Self::cg_implicit_point_counts(item_name, insts, at_least);
+                Some((c, t, 1.0))
             }
             None => None,
         }
@@ -1421,8 +1457,10 @@ impl Simulator {
                 Self::cg_sampled_width(&cp_name, insts, width_hint),
                 auto_bin_max,
             );
-            // One-value bins wholly excluded by ignore/illegal values are
-            // not bins; wider automatic bins always are.
+            // An automatic bin wholly excluded by ignore/illegal values
+            // has no value associated with it and does not contribute
+            // (§19.11.1); a partly excluded bin keeps its remaining
+            // values.
             let mut bins = Vec::new();
             if group == 1 && space <= 1 << 20 {
                 for v in 0..space as i64 {
@@ -1442,6 +1480,9 @@ impl Simulator {
                     } else {
                         ((k + 1) * group - 1) as i64
                     };
+                    if Self::cg_count_outside(lo, hi, &excl) == 0 {
+                        continue;
+                    }
                     bins.push(CgBin {
                         key: None,
                         name: format!("auto[{}]", k),
