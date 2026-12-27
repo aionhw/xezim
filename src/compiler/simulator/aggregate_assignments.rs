@@ -12,6 +12,14 @@ enum FlatPathDims<'a> {
     },
 }
 
+/// The contents a push or insert gives a new row (see `pushed_row_source`).
+pub(super) enum PushedRow {
+    /// Every element of the collection stored under this name.
+    Collection(String),
+    /// These elements, in order.
+    Elements(Vec<Value>),
+}
+
 impl Simulator {
     /// Spread a whole-value pattern over a fixed unpacked array property.
     /// Per-instance array elements live under an instance-scoped storage name,
@@ -6686,7 +6694,7 @@ impl Simulator {
     /// `queue_pop_call`, or a pop of an object's queue property
     /// (`k.q.pop_front()`, `q.pop_back()` in a method of the class), whose
     /// store is `<handle>#q`. Nothing is evaluated but the receiver's handle.
-    fn row_queue_pop_call(&mut self, e: &Expression) -> Option<(String, String)> {
+    pub(super) fn row_queue_pop_call(&mut self, e: &Expression) -> Option<(String, String)> {
         if let Some(found) = self.queue_pop_call(e) {
             return Some(found);
         }
@@ -6777,6 +6785,168 @@ impl Simulator {
         })
     }
 
+    /// §7.10.2: what the array expression `arg` gives a new row `elem` of a
+    /// queue of arrays (`qq.push_back(h.hq[0])`), found before the queue
+    /// changes: a collection to copy, or the elements themselves for a slice
+    /// and for a fixed-size row. The operand can be a variable, a local, a
+    /// class property or a row of any of them. `None` for any other argument.
+    pub(super) fn pushed_row_source(&mut self, elem: &str, arg: &Expression) -> Option<PushedRow> {
+        let arg = Self::unparen(arg);
+        if !matches!(
+            arg.kind,
+            ExprKind::Ident(_)
+                | ExprKind::Index { .. }
+                | ExprKind::MemberAccess(_)
+                | ExprKind::RangeSelect(_)
+                | ExprKind::Conditional { .. }
+        ) || !elem.ends_with(']')
+        {
+            return None;
+        }
+        let (coll_row, fixed_row) = match self.coll_shape_at(elem) {
+            Some((shape, depth)) if depth >= 1 => match shape.dims.get(depth) {
+                Some(Dim::Queue | Dim::Dyn) => (true, false),
+                Some(Dim::Fixed(_)) => (false, depth + 1 == shape.dims.len()),
+                _ => (false, false),
+            },
+            _ => (false, false),
+        };
+        if !coll_row && !fixed_row {
+            return None;
+        }
+        // §11.4.11: a conditional gives its selected operand.
+        if matches!(arg.kind, ExprKind::Conditional { .. }) {
+            let selected = self.selected_aggregate_rhs(None, arg)?;
+            return self.pushed_row_source(elem, &selected);
+        }
+        // §7.10.1, §11.4.2: `$` is the last index of the selected queue, and
+        // an index with a side effect is evaluated once.
+        let frozen = self.rewrite_lvalue_index_side_effects(arg);
+        let mut arg = std::borrow::Cow::Borrowed(frozen.as_ref().unwrap_or(arg));
+        if let ExprKind::Index { expr, index } = &arg.kind
+            && !matches!(index.kind, ExprKind::Number(_))
+            && self
+                .array_operand_name(expr)
+                .is_some_and(|n| !self.is_associative_array(&n))
+        {
+            let index = self.capture_index_literal(index, expr);
+            let kind = ExprKind::Index {
+                expr: expr.clone(),
+                index: Box::new(index),
+            };
+            arg = std::borrow::Cow::Owned(Expression::new(kind, arg.span));
+        }
+        let arg = &*arg;
+        if coll_row && !matches!(arg.kind, ExprKind::RangeSelect(_)) {
+            let src = match &arg.kind {
+                ExprKind::Index { .. } => self.indexed_coll_name_gated(arg).or_else(|| {
+                    self.assoc_subcollection_operand(arg, |d| matches!(d, Dim::Queue | Dim::Dyn))
+                }),
+                _ => self.array_operand_name(arg),
+            }?;
+            return self
+                .has_dynamic_array(&src)
+                .then_some(PushedRow::Collection(src));
+        }
+        if let ExprKind::Index { expr, index } = &arg.kind
+            && let Some(coll) = self.array_operand_name(expr)
+            && let Some((shape, depth)) = self.coll_shape_at(&coll)
+            && depth + 2 == shape.dims.len()
+            && let Dim::Fixed(Some(bounds)) = shape.dims[depth + 1]
+        {
+            let row = self.eval_expr(index).to_index()?;
+            let vals = Self::labels_in_order(bounds)
+                .into_iter()
+                .filter_map(|j| self.get_signal_value_by_name(&format!("{coll}[{row}][{j}]")))
+                .collect();
+            return Some(PushedRow::Elements(vals));
+        }
+        let vals = self.unpacked_concat_operand_values(vec![arg], true, None);
+        (!vals.is_empty()).then_some(PushedRow::Elements(vals))
+    }
+
+    /// The elements of a pattern or concatenation pushed as the innermost
+    /// row `elem`, read before the queue's rows move (§13.5.1). `None` for
+    /// rows of arrays or unpacked structs, which are stored item by item.
+    pub(super) fn pushed_row_literal(&mut self, elem: &str, arg: &Expression) -> Option<PushedRow> {
+        let (shape, depth) = self.coll_shape_at(elem)?;
+        if depth == 0
+            || depth + 1 != shape.dims.len()
+            || !matches!(shape.dims[depth], Dim::Queue | Dim::Dyn)
+            || self.queue_elem_struct(elem).is_some()
+        {
+            return None;
+        }
+        let vals = match &self.unpacked_pattern(arg).kind {
+            ExprKind::AssignmentPattern(items) => self
+                .pattern_ordered(items)
+                .into_iter()
+                .map(|e| self.eval_expr(e))
+                .collect(),
+            ExprKind::Concatenation(parts) => {
+                let expand_rows = self.concat_has_non_array_elements(elem);
+                self.unpacked_concat_operand_values(parts.iter().collect(), expand_rows, None)
+            }
+            _ => return None,
+        };
+        Some(PushedRow::Elements(vals))
+    }
+
+    /// The index labels of a dimension declared `[left:right]`, left first.
+    fn labels_in_order((left, right): (i64, i64)) -> Vec<i64> {
+        if left > right {
+            (right..=left).rev().collect()
+        } else {
+            (left..=right).collect()
+        }
+    }
+
+    /// Record that the new row `elem` of a queue of arrays is a queue or a
+    /// dynamic array, as its declaration says (§7.4.5). Returns the kind of
+    /// the row's dimension.
+    pub(super) fn register_new_row(&mut self, elem: &str) -> Option<Dim> {
+        let (shape, depth) = self.coll_shape_at(elem)?;
+        let dim = shape.dims.get(depth)?.clone();
+        let kind = match dim {
+            Dim::Dyn => StructCollKind::Dynamic,
+            Dim::Queue => StructCollKind::Queue,
+            _ => return Some(dim),
+        };
+        let width = elem
+            .rfind('[')
+            .and_then(|p| self.array_bounds_opt(&elem[..p]))
+            .map_or(32, |(_, _, w)| w);
+        self.register_coll_name(elem, kind, width, false);
+        Some(dim)
+    }
+
+    /// Give the row `elem` the contents found by [`Self::pushed_row_source`].
+    pub(super) fn store_pushed_row(&mut self, elem: &str, row: PushedRow) {
+        let Some(dim) = self.register_new_row(elem) else {
+            return;
+        };
+        match row {
+            PushedRow::Collection(src) => {
+                let n = self.get_queue_size(&src);
+                self.set_queue_size(elem, n);
+                self.copy_whole_queue(elem, &src);
+            }
+            PushedRow::Elements(vals) => {
+                let labels = match dim {
+                    Dim::Fixed(Some(bounds)) => Self::labels_in_order(bounds),
+                    _ => {
+                        self.set_queue_size(elem, vals.len() as u64);
+                        (0..vals.len() as i64).collect()
+                    }
+                };
+                for (j, v) in labels.into_iter().zip(vals) {
+                    let v = self.fit_queue_push_elem(elem, v);
+                    self.set_signal_value_by_name(&format!("{elem}[{j}]"), v);
+                }
+            }
+        }
+    }
+
     /// Store `arg` into queue element `elem`. An UNPACKED-STRUCT element keeps
     /// each member in its own signal, so writing one packed value (what
     /// `push_back` used to do) loses every member.
@@ -6790,6 +6960,12 @@ impl Simulator {
             && let Some(canon) = self.event_handle_capture_key(arg)
         {
             self.set_signal_value_by_name(elem, Value::from_string(&canon));
+            return;
+        }
+        if self.has_coll_rows
+            && let Some(row) = self.pushed_row_source(elem, arg)
+        {
+            self.store_pushed_row(elem, row);
             return;
         }
         // §7.4.5: a queue of FIXED arrays (`int q[$][4]`) stores each row's
