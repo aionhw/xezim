@@ -1227,6 +1227,42 @@ impl Simulator {
         }
     }
 
+    /// The class collection names that a variable declared outside every
+    /// class also has: at the top level or in a package, or in an instance of
+    /// a module that declares classes. Meaningful only before the static
+    /// collections are registered, which adds their own names to the same
+    /// tables.
+    pub(super) fn names_declared_outside_classes(&self) -> HashSet<String> {
+        let m = &self.module;
+        let scoped = self.any_modclass();
+        m.var_decl_types
+            .keys()
+            .chain(m.signals.keys())
+            .chain(m.arrays.keys())
+            .chain(m.associative_arrays.keys())
+            .chain(m.queue_vars.iter())
+            .chain(m.dynamic_arrays.iter())
+            .chain(m.coll_shapes.keys())
+            .filter_map(|n| match n.rsplit_once('.') {
+                Some((_, leaf)) => scoped.then_some(leaf),
+                None => Some(n.as_str()),
+            })
+            .filter(|n| self.coll_member_possible(n))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The running method's own store of the bare collection `name`, when
+    /// that name is one of `clashing_class_colls`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn own_clashing_coll(&self, name: &str) -> Option<String> {
+        self.clashing_class_colls
+            .contains(name)
+            .then(|| self.instance_assoc_member(name))
+            .flatten()
+    }
+
     /// Does the static collection `member` need per-DECLARING-class storage?
     /// True when TWO OR MORE distinct classes declare it (§8.9) — sibling
     /// collisions (the four `uvm_cmdline_*` classes each declaring

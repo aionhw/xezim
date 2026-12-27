@@ -555,6 +555,15 @@ impl Simulator {
                 return std::borrow::Cow::Owned(uq.to_string());
             }
         }
+        // §8.6, §23.9: in a method the class's own collection hides a
+        // variable of the same name outside the class.
+        if !self.clashing_class_colls.is_empty()
+            && hier.path.len() == 1
+            && hier.path[0].selects.is_empty()
+            && let Some(k) = self.own_clashing_coll(&hier.path[0].name.name)
+        {
+            return std::borrow::Cow::Owned(k);
+        }
         if !self.pkg_ambiguous_names.is_empty() && hier.path.len() == 1 {
             let leaf = hier.path[0].name.name.as_str();
             if self.pkg_ambiguous_names.contains(leaf)
@@ -683,7 +692,47 @@ impl Simulator {
         hit.cloned()
     }
 
+    /// The name of the class collection that a path ending in one of
+    /// `clashing_class_colls` selects: the class's store for `C::q` (§8.23),
+    /// the path itself for `obj.q` (§8.4), which the object resolves. The
+    /// scope search would reduce either to the variable `q` outside the class.
+    #[cold]
+    #[inline(never)]
+    fn clashing_member_path(&self, hier: &HierarchicalIdentifier) -> Option<String> {
+        let (leaf, heads) = hier.path.split_last()?;
+        let member = leaf.name.name.as_str();
+        if !self.clashing_class_colls.contains(member)
+            || hier.path.iter().any(|s| !s.selects.is_empty())
+        {
+            return None;
+        }
+        let head = heads[0].name.name.as_str();
+        if heads.len() == 1
+            && self.module.classes.contains_key(head)
+            && (leaf.scoped || !self.enclosing_class_property_shadows(head))
+        {
+            return self
+                .member_is_static_coll(head, member)
+                .then(|| self.spec_static_coll_key_in_class(member, head));
+        }
+        let segs: Vec<String> = heads.iter().map(|s| s.name.name.clone()).collect();
+        if heads.len() == 1 {
+            self.class_of_var(head)?;
+        } else {
+            self.declared_class_of_dotted_prefix(&segs)?;
+        }
+        Some(format!("{}.{}", segs.join("."), member))
+    }
+
     pub(super) fn resolve_hier_name_slow(&self, hier: &HierarchicalIdentifier) -> String {
+        // Not memoized: the class can depend on the scope and the active
+        // specialization.
+        if hier.path.len() > 1
+            && !self.clashing_class_colls.is_empty()
+            && let Some(name) = self.clashing_member_path(hier)
+        {
+            return name;
+        }
         // Per-process local dynamic arrays: resolve the bare name through the
         // current process's per-frame rename map and BYPASS the AST-node cache.
         // The cache is shared across concurrent processes (they share AST

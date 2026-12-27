@@ -1630,11 +1630,9 @@ impl Simulator {
         (w <= 64).then_some((off, w))
     }
 
-    /// Write one collection element. The instance-scoped key (`<h>#m[i]`) is
-    /// the storage of record; an ALREADY-EXISTING compact-table alias
-    /// (`m[i]`, for an array that was also materialised there) is kept in step.
-    /// A missing alias is never created — that would shadow an unrelated
-    /// module-scope array of the same name.
+    /// Write one collection element under its instance-scoped key
+    /// (`<h>#m[i]`). A variable outside the class that is spelled `m` is
+    /// unrelated and keeps its value (§8.6).
     pub(super) fn write_coll_elem(&mut self, key: &str, mut val: Value) {
         // Solver draws and repairs inherit the element declaration, not the
         // temporary value's signedness. Size shadows are not element values.
@@ -1653,11 +1651,6 @@ impl Simulator {
             && self.is_associative_array(base)
         {
             self.assoc_set_by_canon(base, &rest[..rest.len() - 1], val.clone());
-        }
-        if let Some((_h, bare)) = key.split_once('#') {
-            if self.signal_name_to_id.contains_key(bare) {
-                self.set_signal_value_by_name(bare, val);
-            }
         }
     }
 

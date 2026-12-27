@@ -6340,6 +6340,7 @@ impl Simulator {
             cond_read_union: HashSet::default(),
             cond_read_union_dirty: false,
             colliding_static_colls: HashSet::default(),
+            clashing_class_colls: HashSet::default(),
             colliding_static_colls_ready: false,
             rng: SvRng::from_seed(SvRng::DEFAULT_SEED),
             proc_rng: HashMap::default(),
