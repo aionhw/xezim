@@ -36,6 +36,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Native coverage databases preserve branch, condition, expression and FSM
   transition counts. Full loads validate the counter layout before changing
   live counts and accept older files without these groups.
+- A module path condition is evaluated at its own width, so `if (~b)`
+  disables the path while `b` is 1 (§11.6.1, §30.4.4.1).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
