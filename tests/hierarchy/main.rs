@@ -361,3 +361,5 @@ mod typed_array_ports;
 mod package_body_names;
 
 mod config_declarations;
+
+mod upward_path_heads;

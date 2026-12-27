@@ -289,6 +289,8 @@ fn design_cache_key_for(
     hash.text("class-receiver-validation-v1");
     // §33.4: a configuration named as the top binds the design it configures.
     hash.text("config-declarations-v1");
+    // §23.8: a hierarchical name's first scope is searched upward only.
+    hash.text("upward-path-heads-v1");
     hash.text(env!("CARGO_PKG_VERSION"));
     hash.text(&config.semantic_salt);
     hash.bytes(&xezim_core::elaborate::max_packed_width().to_le_bytes());

@@ -32,6 +32,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   Cyclic supply handle references now produce a diagnostic.
 - A wide numeric index and its equivalent integer select the same element
   of a fixed-size class array in both interpreted and compiled methods (§7.4.6).
+- The first name of a hierarchical name in a process (`b.y`) that the module
+  does not declare is searched upward from the instance only (§23.8). A
+  scope that only an instance below a sibling has is now an elaboration
+  error. It was read from that instance, and when several instances had
+  one, from one of them.
 - `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in
   the same time slot (§15.5.4). Static properties in assertions and
   `$sampled` keep their value before the first write in each slot (§16.5.1).
