@@ -33,6 +33,7 @@ mod c910_create_en_cont_assign;
 mod c910_create_en_full_path;
 mod case_default_arm;
 mod case_constant_labels;
+mod casez_signed_narrow_selector;
 mod chained_member_access;
 mod child_decl_init_and_wide_rand;
 mod cli_files;
