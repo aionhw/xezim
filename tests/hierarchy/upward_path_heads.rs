@@ -99,3 +99,55 @@ endmodule
     assert!(ok, "{text}");
     assert_eq!(lines, ["2 3 1 1 4", "mid 5"], "{text}");
 }
+
+#[test]
+fn a_function_or_task_body_searches_upward_only() {
+    rejects_b(
+        "function",
+        "module m;
+  function automatic int f(); return b.y; endfunction
+  initial #1 $display(\"T|%0d\", f());
+endmodule
+module top; m a(); cm c(); endmodule
+",
+    );
+    rejects_b(
+        "task",
+        "module m;
+  task t(); $display(\"T|%0d\", b.y); endtask
+  initial #1 t();
+endmodule
+module top; m a(); cm c(); endmodule
+",
+    );
+}
+
+#[test]
+fn a_continuous_assignment_searches_upward_only() {
+    rejects_b(
+        "assign",
+        "module m; wire [3:0] w; assign w = b.y; endmodule
+module top; m a(); cm c(); endmodule
+",
+    );
+}
+
+#[test]
+fn subroutines_find_upward_scopes() {
+    let (ok, lines, text) = run(
+        "subroutines",
+        &format!(
+            "{LEAVES}
+module m;
+  bm own();
+  function automatic int f(); return own.y + c.b.y + top.c.b.y; endfunction
+  task t(); $display(\"T|t %0d\", c.b.y); endtask
+  initial begin #1 $display(\"T|f %0d\", f()); t(); end
+endmodule
+module top; m a(); cm c(); endmodule
+"
+        ),
+    );
+    assert!(ok, "{text}");
+    assert_eq!(lines, ["f 3", "t 1"], "{text}");
+}
