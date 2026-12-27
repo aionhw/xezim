@@ -471,3 +471,4 @@ mod dependency_and_scope;
 mod semantic_edges;
 mod return_variable_default;
 mod return_variable_scope;
+mod scoped_timing_regressions;
