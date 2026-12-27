@@ -106,3 +106,23 @@ fn queue_and_dynamic_struct_element_out_of_range() {
         ["queue 1 6 0", "dynamic 2 4 0", "assoc 1 4", "initialized 2 1 [a] 2 [b] 0"]
     );
 }
+
+/// §7.4.6, §7.10.1: module-level collection cells can remain allocated
+/// after delete. They must behave like absent elements.
+#[test]
+fn deleted_module_struct_elements_do_not_keep_member_values() {
+    let msgs = messages(r#"
+  typedef struct { int f; } rec_t;
+  rec_t q[$], d[], tmp;
+  int i = 0;
+  initial begin
+    tmp.f = 3;
+    q.push_back(tmp); d = new[1]; d[0] = tmp;
+    $display("%0d %0d", q[i].f, d[i].f);
+    q.delete(); d.delete();
+    $display("%0d %0d", q[i].f, d[i].f);
+    q[i].f = 7; d[i].f = 8;
+    $display("%0d %0d %0d %0d", q[i].f, d[i].f, q.size(), d.size());
+  end"#);
+    assert_eq!(msgs, ["3 3", "0 0", "0 0 0 0"]);
+}
