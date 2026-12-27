@@ -7433,6 +7433,26 @@ impl Simulator {
         Self::signed_int32(result)
     }
 
+    /// §20.7: the packed dimensions of one element of the class property
+    /// collection `base` (`h.q` of `logic [3:0][7:0] q[$]`).
+    fn class_coll_elem_query_dims(
+        &mut self,
+        base: &Expression,
+    ) -> Option<super::elaborate::TypeQueryDims> {
+        let name = match self.assoc_operand_name(base) {
+            Some(name) => name,
+            None => self.array_operand_name(base)?,
+        };
+        let (handle, prop) = name.split_once('#')?;
+        let dims = self.class_prop_elem_packed_dims(handle.parse().ok()?, prop)?;
+        Some(super::elaborate::TypeQueryDims {
+            dims,
+            unpacked: 0,
+            whole: None,
+            is_string: false,
+        })
+    }
+
     pub(super) fn eval_bound_query(&mut self, sn: &str, raw_arg: &Expression, dim: usize) -> Value {
         let arg = Self::unwrap_type_op(raw_arg);
         // §8.25, §20.7: `p#(3)::SQ` is that specialization's array.
@@ -7525,11 +7545,28 @@ impl Simulator {
             }
             if !self.query_base_is_collection(&base) {
                 let base_total = self.eval_dimensions_query(&base, false) as usize;
-                if k < base_total {
+                // An element of a string array is a string: its bounds are
+                // those of its current value, below.
+                let string_elem = k == base_unpacked && self.expr_is_string_valued(arg);
+                if k < base_total && !string_elem {
                     return self.eval_bound_query(sn, &base, dim + k);
                 }
-                if !(base_unpacked == 0 && self.expr_is_string_valued(&base)) {
+                if !string_elem && !(base_unpacked == 0 && self.expr_is_string_valued(&base)) {
                     return Self::signed_x32();
+                }
+            } else if base_unpacked > 0
+                && self.assoc_operand_name(arg).is_none()
+                && self.array_operand_name(arg).is_none()
+                && !self.expr_is_string_valued(arg)
+            {
+                // §20.7: an element of a queue, dynamic or associative array
+                // has the packed dimensions its declaration gives it.
+                let p_dim = dim + k - base_unpacked;
+                if let Some(q) = self.class_coll_elem_query_dims(&base) {
+                    return Self::type_query_value(sn, &q, p_dim);
+                }
+                if k < self.eval_dimensions_query(&base, false) as usize {
+                    return self.eval_bound_query(sn, &base, dim + k);
                 }
             }
         }
@@ -7562,7 +7599,9 @@ impl Simulator {
                             },
                         );
                 }
-                if !is_array {
+                // §20.7: a string array reached through a handle or class
+                // scope (`h.s`, `C::s`) is an array, not one string.
+                if !is_array && self.eval_dimensions_query(arg, true) == 0 {
                     let len = self.eval_expr(arg).sv_string_bytes().len() as u64;
                     return Self::dynamic_query_result(sn, len);
                 }

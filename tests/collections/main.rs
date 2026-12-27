@@ -189,6 +189,7 @@ mod review_queue_read_past_size_948;
 mod dyn_collection_compiled_read;
 mod dyn_collection_compiled_read_live;
 mod dyn_row_array_queries;
+mod element_array_queries;
 mod dyn_row_sized_new_copy;
 
 mod assoc_elem_select_read;
