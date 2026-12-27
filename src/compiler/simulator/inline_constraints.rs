@@ -190,13 +190,12 @@ impl Simulator {
         p: &Expression,
         unpack: bool,
         max_bits: Option<usize>,
-    ) -> Option<(Vec<String>, u32)> {
+    ) -> Option<(Vec<String>, u32, usize)> {
         use crate::ast::expr::RangeKind;
         let inner = match &p.kind {
             ExprKind::Paren(i) => i.as_ref(),
             _ => p,
         };
-        // (base expression, resolved [lo,hi] inclusive, single-index [i]).
         enum Sel<'a> {
             All,
             Single(&'a Expression),
@@ -238,7 +237,9 @@ impl Simulator {
             // Bare whole collection: stream every element (needed by the
             // pack side; the LHS side routes whole arrays through the single
             // `assign_value` fast path instead of this).
-            Sel::All => self.stream_elem_order(&name),
+            Sel::All => self
+                .stream_elem_order(&name)
+                .map(|(names, ew)| (names, ew, 0)),
             Sel::Single(idx) => {
                 let i = self.eval_expr(idx).to_i64()?;
                 self.stream_ranged_elem_names(&name, i, i, unpack, max_bits)
@@ -283,7 +284,7 @@ impl Simulator {
         hi: i64,
         unpack: bool,
         max_bits: Option<usize>,
-    ) -> Option<(Vec<String>, u32)> {
+    ) -> Option<(Vec<String>, u32, usize)> {
         // Declared bounds and direction of the single dimension, in the same
         // form `stream_elem_order` uses (declared left/right; a descending
         // `[3:0]` decl stores (3,0) and streams high→low, left bound first).
@@ -301,6 +302,10 @@ impl Simulator {
             // Not a 1-D fixed array or dynamic/queue collection.
             return None;
         };
+        // The requested slice's lower bound BEFORE any unpack clamping: it
+        // tells how many stream elements lie below the in-range part of a
+        // fixed-array unpack (those consume stream bits but are not written).
+        let req_lo = lo;
         let ew = self
             .lookup_signal_width(&format!("{name}[0]"))
             .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
@@ -372,11 +377,16 @@ impl Simulator {
         } else {
             (lo, hi)
         };
+        // Elements of the REQUESTED range that lie strictly below the array's
+        // declared low bound: in an unpack they consume stream bits (the
+        // streaming destination below the start of a fixed array consumes the
+        // out-of-range bytes) but are not written anywhere.
+        let prefix_elems = (lo - req_lo).max(0) as usize;
         // Stream order for a descending decl runs high→low (left bound
         // first), matching the whole-array traversal `stream_elem_order`.
         if lo > hi {
             // An empty selection streams nothing.
-            return Some((Vec::new(), ew));
+            return Some((Vec::new(), ew, prefix_elems * ew as usize));
         }
         let idx: Vec<i64> = if descending {
             (lo..=hi).rev().collect()
@@ -384,7 +394,7 @@ impl Simulator {
             (lo..=hi).collect()
         };
         let names: Vec<String> = idx.into_iter().map(|i| format!("{name}[{i}]")).collect();
-        Some((names, ew))
+        Some((names, ew, prefix_elems * ew as usize))
     }
 
     /// Pack an unpacked array / queue / slice streaming operand into a single
