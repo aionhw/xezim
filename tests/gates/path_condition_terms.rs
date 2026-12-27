@@ -62,3 +62,43 @@ fn other_conditions_are_evaluated_as_expressions() {
     assert_eq!(delays("b & ~c"), "77377337");
     assert_eq!(delays("b || c"), "73333333");
 }
+
+/// §31.7: a conjunction in a timing check must be known true. Exercise
+/// both the signal terms and the equivalent general expression.
+#[test]
+fn timing_check_conjunction_with_unknown_inputs() {
+    for condition in ["b == 1'b1 && c === 1'b1", "(b & 1'b1) && (c === 1'b1)"] {
+        let src = format!(
+            "`timescale 1ns/1ps
+module cell3(input ck, d, b, c);
+  specify
+    $setup(d, posedge ck &&& ({condition}), 2);
+  endspecify
+endmodule
+module tb;
+  reg ck = 0, d = 0, b, c;
+  cell3 u(ck, d, b, c);
+  task automatic pulse(input x, y);
+    b = x; c = y;
+    #5 d = ~d;
+    #1 ck = 1;
+    #4 ck = 0;
+  endtask
+  initial begin
+    pulse(1'bx, 1);
+    pulse(1, 1);
+    pulse(1, 1'bz);
+    pulse(0, 1);
+    $finish;
+  end
+endmodule"
+        );
+        let sim = simulate(&src, 100_000).unwrap();
+        let violations: Vec<_> = sim.output.iter()
+            .filter(|o| o.message.contains("$setup") && o.message.contains("violation"))
+            .map(|o| o.message.as_str())
+            .collect();
+        assert_eq!(violations.len(), 1, "{condition}: {violations:?}");
+        assert!(violations[0].contains("at time 16 ns"), "{violations:?}");
+    }
+}

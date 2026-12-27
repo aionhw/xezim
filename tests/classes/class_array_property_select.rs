@@ -311,3 +311,30 @@ endmodule
     );
     assert_eq!(msgs, ["405 306 207 108", "10 0 0"]);
 }
+
+#[test]
+fn wide_numeric_indices_name_the_same_fixed_property_element() {
+    let msgs = messages(
+        r#"
+module top;
+  class C;
+    int a[4];
+    function void put(logic [95:0] i, int v); a[i] = v; endfunction
+    function int get(logic [95:0] i); return a[i]; endfunction
+  endclass
+  C c;
+  logic [95:0] idx = 2;
+  initial begin
+    c = new;
+    c.put(idx, 123);
+    $display("%0d %0d %0d", c.a[2], c.get(idx), c.a[idx]);
+    idx[90] = 1;
+    c.put(idx, 999);
+    $display("%0d %0d %0d", c.a[2], c.get(idx), c.a[idx]);
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(msgs, ["123 123 123", "123 0 0"]);
+}
