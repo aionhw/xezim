@@ -639,6 +639,12 @@ impl<'a> BytecodeCompiler<'a> {
                 // unsigned or unknown.
                 _ => None,
             } },
+            // §11.4.13: a set membership is a 1-bit unsigned result, as an
+            // equality is, whatever the signedness of its operands.
+            ExprKind::Inside(_) => Some(false),
+            // §11.4.14, §11.8.1: a streaming concatenation is unsigned, as
+            // any concatenation is.
+            ExprKind::StreamOp(_) => Some(false),
             _ => None,
         }
     }
