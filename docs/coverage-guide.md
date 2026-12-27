@@ -973,15 +973,19 @@ Only `1: acc = 2;` never ran. Toggles add up per bit in the same way, from
   UCIS databases. The XML exporter supports statement, branch, condition,
   expression, FSM and assertion records; see
   [UCIS 1.0 XML export](#ucis-10-xml-export).
-- Text or HTML coverage reports, and merging results across runs (the native
-  JSON files can be added up with `jq`: see [Several runs](#several-runs) and
-  [Adding runs together](#adding-code-coverage-runs-together)).
-- `$coverage_merge(<type>, <name>)` and `$load_coverage_db(<name>)` are
-  compatibility stubs: they warn once and return `SV_COV_NOCOV` (0). The
-  runtime counters are not serialized, the report JSON is a view only, and
-  there are no stable site ids, so a lossless cross-run database restore or
-  merge is not possible in this revision; it is deferred to a later
-  database-schema PR.
+- Text or HTML coverage reports, UCIS database read/merge, and the UCIS C
+  API are unsupported. Native JSON databases can still be added across runs
+  with `jq`: see [Several runs](#several-runs) and
+  [Adding code coverage runs together](#adding-code-coverage-runs-together).
+- `$load_coverage_db(<name>)` and `$coverage_merge(<type>, <name>)` restore
+  persisted counters into a later run of the matching design. The full
+  database path restores covergroup samples together with statement, FSM
+  state, toggle, assertion, branch, condition, expression and FSM
+  transition counters; the type-specific paths currently cover the standard
+  statement, FSM state, toggle and assertion kinds. Site identity is a
+  module/scope/source-and-counter-layout signature match, not yet a stable
+  source-level site id, and additional database metadata remains deferred to
+  later schema work.
 - The implemented coverage tasks/functions (`$coverage_control`,
   `$coverage_get`, `$coverage_get_max`, `$coverage_save`,
   `$set_coverage_db_name`) report the global aggregate only: the `scope` and

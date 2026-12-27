@@ -27,6 +27,14 @@ struct Database {
     toggles: Option<Vec<(u32, u32)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assertions: Option<BTreeMap<String, BTreeMap<usize, [u64; 2]>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branches: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conditions: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expressions: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fsm_transitions: Option<Vec<u64>>,
 }
 fn add<K: Eq + Hash>(to: &mut HashMap<K, u64>, key: K, n: u64) {
     let v = to.entry(key).or_default();
@@ -82,8 +90,20 @@ impl Simulator {
             for s in &c.stmts {
                 (s.scope, s.span.start, s.span.end, s.kind).hash(&mut h);
             }
+            for b in &c.branches {
+                (b.scope, b.span.start, b.span.end, b.kind).hash(&mut h);
+                for arm in &b.arms {
+                    (arm.span.start, arm.span.end, &arm.label).hash(&mut h);
+                }
+            }
+            for cond in &c.conditions {
+                (cond.scope, cond.span.start, cond.span.end, cond.kind, cond.false_includes_true).hash(&mut h);
+            }
+            for expr in &c.expressions {
+                (expr.scope, expr.span.start, expr.span.end, expr.kind).hash(&mut h);
+            }
             for f in &c.fsms {
-                (f.scope, &f.var, f.width).hash(&mut h);
+                (f.scope, &f.var, f.width, f.arc.len()).hash(&mut h);
                 for s in &f.states {
                     (&s.name, s.value).hash(&mut h);
                 }
@@ -94,6 +114,65 @@ impl Simulator {
         }
         h.finish()
     }
+
+    fn merge_code_counts(
+        &mut self,
+        ids: Vec<u32>,
+        values: Option<Vec<u64>>,
+    ) -> Result<(), ()> {
+        let Some(values) = values else {
+            return Ok(());
+        };
+        if ids.len() != values.len()
+            || ids.iter().any(|&id| id as usize >= self.code_cov_hits.len())
+        {
+            return Err(());
+        }
+        for (id, n) in ids.into_iter().zip(values) {
+            let count = &mut self.code_cov_hits[id as usize];
+            *count = count.saturating_add(n);
+        }
+        Ok(())
+    }
+
+    fn merge_persisted_code_counts(
+        &mut self,
+        branches: Option<Vec<u64>>,
+        conditions: Option<Vec<u64>>,
+        expressions: Option<Vec<u64>>,
+        transitions: Option<Vec<u64>>,
+    ) -> Result<(), ()> {
+        let Some(c) = self.code_cov.as_ref() else {
+            return Ok(());
+        };
+        let branch_ids: Vec<u32> = c
+            .branches
+            .iter()
+            .flat_map(|b| b.entry.into_iter().chain(b.arms.iter().filter_map(|a| a.counter)))
+            .collect();
+        let condition_ids: Vec<u32> = c
+            .conditions
+            .iter()
+            .flat_map(|cond| [cond.true_counter, cond.false_counter])
+            .collect();
+        let expression_ids: Vec<u32> = c
+            .expressions
+            .iter()
+            .flat_map(|expr| [expr.true_counter, expr.false_counter])
+            .collect();
+        let transition_ids: Vec<u32> = c
+            .fsms
+            .iter()
+            .flat_map(|f| f.arc.iter().copied().filter(|&arc| arc != u32::MAX))
+            .collect();
+
+        self.merge_code_counts(branch_ids, branches)?;
+        self.merge_code_counts(condition_ids, conditions)?;
+        self.merge_code_counts(expression_ids, expressions)?;
+        self.merge_code_counts(transition_ids, transitions)?;
+        Ok(())
+    }
+
     pub(in crate::compiler::simulator) fn native_coverage(
         &self,
         ty: Option<i64>,
@@ -115,6 +194,42 @@ impl Simulator {
                         .flat_map(|f| f.states.iter().map(|s| hit(s.counter)))
                         .collect(),
                 );
+            }
+            if ty.is_none() {
+                let branch_ids: Vec<u32> = c
+                    .branches
+                    .iter()
+                    .flat_map(|b| {
+                        b.entry.into_iter().chain(b.arms.iter().filter_map(|a| a.counter))
+                    })
+                    .collect();
+                if !branch_ids.is_empty() {
+                    db.branches = Some(branch_ids.iter().map(|&id| hit(id)).collect());
+                }
+                let condition_ids: Vec<u32> = c
+                    .conditions
+                    .iter()
+                    .flat_map(|cond| [cond.true_counter, cond.false_counter])
+                    .collect();
+                if !condition_ids.is_empty() {
+                    db.conditions = Some(condition_ids.iter().map(|&id| hit(id)).collect());
+                }
+                let expression_ids: Vec<u32> = c
+                    .expressions
+                    .iter()
+                    .flat_map(|expr| [expr.true_counter, expr.false_counter])
+                    .collect();
+                if !expression_ids.is_empty() {
+                    db.expressions = Some(expression_ids.iter().map(|&id| hit(id)).collect());
+                }
+                let transition_ids: Vec<u32> = c
+                    .fsms
+                    .iter()
+                    .flat_map(|f| f.arc.iter().copied().filter(|&arc| arc != u32::MAX))
+                    .collect();
+                if !transition_ids.is_empty() {
+                    db.fsm_transitions = Some(transition_ids.iter().map(|&id| hit(id)).collect());
+                }
             }
             if requested(SV_COV_TOGGLE)
                 && let Some(t) = &c.toggle
@@ -233,15 +348,19 @@ impl Simulator {
         let invalid = || Self::cov_status(SV_COV_ERROR);
         match ty {
             None => {
-                if db.groups.is_empty() {
-                    return missing();
-                }
-                if !self
-                    .cg_heap
-                    .iter()
-                    .flatten()
-                    .map(|g| &g.cg_name)
-                    .eq(db.groups.iter().map(|g| &g.name))
+                let persisted_code = (
+                    db.branches.clone(),
+                    db.conditions.clone(),
+                    db.expressions.clone(),
+                    db.fsm_transitions.clone(),
+                );
+                if !db.groups.is_empty()
+                    && !self
+                        .cg_heap
+                        .iter()
+                        .flatten()
+                        .map(|g| &g.cg_name)
+                        .eq(db.groups.iter().map(|g| &g.name))
                 {
                     return invalid();
                 }
@@ -257,6 +376,17 @@ impl Simulator {
                         .entry(id)
                         .or_default()
                         .push(row);
+                }
+                if self
+                    .merge_persisted_code_counts(
+                        persisted_code.0,
+                        persisted_code.1,
+                        persisted_code.2,
+                        persisted_code.3,
+                    )
+                    .is_err()
+                {
+                    return invalid();
                 }
             }
             Some(SV_COV_STATEMENT | SV_COV_FSM_STATE) => {
