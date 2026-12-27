@@ -4334,6 +4334,16 @@ pub struct Simulator {
     meta_pending: usize,
     /// Call plans by `Arc<ClassMethod>` address (see `MethodCallPlan`).
     method_plans: std::cell::RefCell<HashMap<usize, std::rc::Rc<MethodCallPlan>>>,
+    /// `design_two_state` by bare type name, with the `type_tables_gen` of
+    /// each answer.
+    two_state_name_memo: std::cell::RefCell<HashMap<String, (u64, Option<bool>)>>,
+    /// `class_scope_shared` by class name, with the `type_tables_gen` of
+    /// each answer.
+    class_scope_memo: std::cell::RefCell<HashMap<String, (u64, bool)>>,
+    /// The design's type names by their last name (`TypeNameIndex`), a
+    /// cache that a restored run builds again.
+    #[serde(skip)]
+    type_name_index: std::cell::RefCell<Option<Rc<method_types::TypeNameIndex>>>,
     /// Declaration-scope typedefs before a procedural typedef shadows a name.
     /// The tables share storage until a write (§6.18, §23.9).
     declaration_typedefs: Option<(

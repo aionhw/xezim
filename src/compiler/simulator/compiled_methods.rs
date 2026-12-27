@@ -6470,7 +6470,7 @@ impl Simulator {
         if n > ports.len() {
             return false;
         }
-        let plan = self.method_call_plan(&md.method);
+        let plan = self.method_call_plan(&md.class, &md.method);
         if plan.type_gen != self.type_tables_gen || plan.ports.len() < n {
             return false;
         }
