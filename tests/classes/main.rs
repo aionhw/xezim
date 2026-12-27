@@ -983,3 +983,4 @@ mod queue_element_semantics;
 mod static_type_param_new;
 mod conditional_handle_arms;
 mod conditional_class_handle_width;
+mod static_struct_collection_init;
