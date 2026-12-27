@@ -1914,10 +1914,22 @@ fn check_stream_legality(
             // inspect a stream's slice size and elements
             ExprKind::StreamOp(so) => {
                 if let Some(slice_expr) = &so.slice_size {
-                    if let Some(v) = xezim_core::elaborate::const_eval_i64_with_params(
-                        slice_expr,
-                        Some(&elab.parameters),
-                    ) && v <= 0
+                    // A member-access slice size (`obj.N`, `C#(...)::T`) is a
+                    // class/qualified TYPE reference, not an integer constant:
+                    // const-eval folds it to its type's default value (0),
+                    // which would falsely trip the positive-slice check. A
+                    // type as a slice size means "slice into that type's packed
+                    // width" (LRM 1800-2023 §11.4.14.2), always positive, so
+                    // skip it here.
+                    if !matches!(
+                        slice_expr.kind,
+                        ExprKind::MemberAccess(_) | ExprKind::TypeLiteral(_)
+                    ) && let Some(v) =
+                        xezim_core::elaborate::const_eval_i64_with_params(
+                            slice_expr,
+                            Some(&elab.parameters),
+                        )
+                        && v <= 0
                     {
                         let msg = format!(
                             "streaming concatenation slice size must be positive, got {v} \
@@ -1960,11 +1972,19 @@ fn check_stream_legality(
                     let ExprKind::RangeSelect(rs) = &opnd.kind else {
                         continue;
                     };
-                    // A RangeSelect operand with an explicit slice size
-                    // (`{<<8{v32[31:0]}}`) is a packed part-select, not a
-                    // `with [range]` — only the `with` form (no slice size)
-                    // imposes the one-dimensional unpacked-base rule.
-                    if so.slice_size.is_some() {
+                    // Only a `with [range]` operand (`{>>{arr with [0 +: 2]}}`)
+                    // imposes the one-dimensional-unpacked-base rule — the
+                    // parser keeps it as an IndexedUp/IndexedDown (`+:`/`-:`)
+                    // select. A plain packed part-select operand like
+                    // `data[15:8]` (a Constant `:` range) is always legal, and
+                    // a RangeSelect with an explicit slice size
+                    // (`{<<8{v32[31:0]}}`) is likewise a packed part-select.
+                    let is_with_range = matches!(
+                        rs.kind,
+                        xezim_core::ast::expr::RangeKind::IndexedUp
+                            | xezim_core::ast::expr::RangeKind::IndexedDown
+                    );
+                    if !is_with_range || so.slice_size.is_some() {
                         continue;
                     }
                     let base_name = match &rs.expr.kind {
@@ -3866,6 +3886,16 @@ fn check_lvalue_concat_legality(
                     && strings.contains(&h.path[0].name.name)
             }
             ExprKind::Paren(x) => is_string(x, strings),
+            // A nested replication of strings (`{{s, "!"}}`) or a
+            // concatenation of strings (`{s, "!"}`) is itself a string; a
+            // variable multiplier on it is legal.
+            ExprKind::Replication(rd) => {
+                !rd.exprs.is_empty()
+                    && rd.exprs.iter().all(|x| is_string(x, strings))
+            }
+            ExprKind::Concatenation(xs) => {
+                !xs.is_empty() && xs.iter().all(|x| is_string(x, strings))
+            }
             _ => false,
         }
     }
@@ -4452,6 +4482,16 @@ fn check_replication_legality(
                     && strings.contains(&h.path[0].name.name)
             }
             ExprKind::Paren(x) => is_string(x, strings),
+            // A nested replication of strings (`{{s, "!"}}`) or a
+            // concatenation of strings (`{s, "!"}`) is itself a string; a
+            // variable multiplier on it is legal.
+            ExprKind::Replication(rd) => {
+                !rd.exprs.is_empty()
+                    && rd.exprs.iter().all(|x| is_string(x, strings))
+            }
+            ExprKind::Concatenation(xs) => {
+                !xs.is_empty() && xs.iter().all(|x| is_string(x, strings))
+            }
             _ => false,
         }
     }
