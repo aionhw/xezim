@@ -244,6 +244,7 @@ mod queue_front_shift;
 mod stream_with_range_1197;
 mod stream_with_range_unpack;
 mod pattern_self_read;
+mod pattern_self_read_dynamic;
 mod pattern_self_read_scopes;
 mod queue_pop_drain_loop_1210;
 mod unpacked_concat_targets;
