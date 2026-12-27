@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - UPF isolation with `-isolation_supply {}` checks the primary rails at
   the cell location, including `-location parent` (IEEE 1801 §6.48).
   Cyclic supply handle references now produce a diagnostic.
+- An assignment pattern that reads its own queue, dynamic or associative
+  array (`q = '{q[1], q[0]}`) keeps the members of struct elements and the
+  contents of array elements (§10.4.1, §10.9.1). A pattern item selected by
+  `$` or by a method call (`q[$]`, `q[q.size() - 1]`) copies its struct.
 - A wide numeric index and its equivalent integer select the same element
   of a fixed-size class array in both interpreted and compiled methods (§7.4.6).
 - `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in

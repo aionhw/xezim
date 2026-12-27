@@ -23,10 +23,13 @@ pub(super) enum ItemShape {
 
 impl Simulator {
     /// The shape of `lvalue` for its pattern: a fixed unpacked array, a row
-    /// or element of one, or an unpacked struct variable. None for anything
-    /// else (queues, dynamic and associative arrays, slices, member paths),
-    /// whose items keep their own width.
+    /// or element of one, an unpacked struct variable, or a whole queue,
+    /// dynamic or associative array (`intra_collection_shape`). None for
+    /// anything else (slices, member paths), whose items keep their own width.
     pub(super) fn intra_target_shape(&mut self, lvalue: &Expression) -> Option<ItemShape> {
+        if let Some(shape) = self.intra_collection_shape(lvalue) {
+            return Some(shape);
+        }
         let mut selects = 0usize;
         let mut cur = lvalue;
         while let ExprKind::Index { expr, index } = &cur.kind {
@@ -64,6 +67,42 @@ impl Simulator {
         }
         let shape = self.array_shape(elem, depth.checked_sub(selects)?);
         (!matches!(shape, ItemShape::Leaf(_))).then_some(shape)
+    }
+
+    /// §7.5, §7.8, §7.10, §10.9.1: the shape of a whole queue, dynamic or
+    /// associative array, whose items are its elements. An unpacked struct
+    /// element has no value of its own, so an item captured without this
+    /// shape (`q = '{q[1], q[0]}`) lost its members. None for elements that
+    /// are arrays themselves, and for a class property of another element
+    /// type, which may name a type parameter.
+    fn intra_collection_shape(&mut self, lvalue: &Expression) -> Option<ItemShape> {
+        if !matches!(lvalue.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_)) {
+            return None;
+        }
+        let name = self
+            .expr_assoc_name(lvalue)
+            .or_else(|| self.pending_coll_dst(lvalue))
+            .or_else(|| self.flat_member_name(lvalue))?;
+        if !(self.has_dynamic_array(&name)
+            || self.has_queue_var(&name)
+            || self.class_queue_prop(&name)
+            || self.is_associative_array(&name))
+            || !self.concat_has_non_array_elements(&name)
+        {
+            return None;
+        }
+        if let Some(su) = self.queue_elem_struct(&name) {
+            return Some(ItemShape::Array {
+                elem: DataType::Struct(su),
+                depth: 1,
+            });
+        }
+        let elem = self.p_elem_type(&name)?;
+        if self.class_member_coll_type(&name).is_some() || self.concat_element_type_is_array(&elem)
+        {
+            return None;
+        }
+        Some(ItemShape::Array { elem, depth: 1 })
     }
 
     /// The shape of one element of the array stored at `name`.

@@ -1072,6 +1072,10 @@ impl Simulator {
                 // element of an array of them) is the element's value: its
                 // members are copied one by one, read now. Spread as a
                 // default, each member received the whole struct.
+                // §7.10.1, §11.4.2: a select that is not a plain read
+                // (`q[$]`, `q[q.size() - 1]`) names its element once first.
+                let folded = self.rewrite_lvalue_index_side_effects(e);
+                let e = folded.as_ref().unwrap_or(e);
                 if self.assign_whole_struct_item(target, &su, e) {
                     return;
                 }
@@ -1308,7 +1312,7 @@ impl Simulator {
         }
     }
 
-    fn expr_is_struct_pattern_item(
+    pub(super) fn expr_is_struct_pattern_item(
         &mut self,
         e: &Expression,
         su: &crate::ast::types::StructUnionType,
