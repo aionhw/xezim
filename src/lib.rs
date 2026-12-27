@@ -239,7 +239,7 @@ fn design_cache_key_for(
     // packed shape keeps its own net; re-elaborate designs cached before
     // the shape guard (core #461).
     hash.text("port-actual-packed-shape-guard-v1");
-    hash.text("constant-enum-cast-width-and-lazy-nettype-array-drivers-v1");
+    hash.text("constant-enum-cast-width-and-lazy-nettype-array-drivers-v2");
     // Re-elaborate designs validated before duplicate package/typedef/interface
     // diagnostics (§3.13, §6.18, §25.3, §26.2) were added.
     hash.text("qualified-package-array-storage-and-pr-validation-v3");

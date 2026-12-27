@@ -5117,6 +5117,7 @@ impl Simulator {
                 value,
                 resolved_id: None,
                 slow: Some(Box::new(NbaSlow {
+                    specialization: self.current_spec.clone(),
                     elements: None,
                     root_frame: None,
                     lhs: key.is_none().then(|| root.into_owned()),
@@ -5259,10 +5260,12 @@ impl Simulator {
                 if let Some(h) = slow.this_handle {
                     self.this_stack.push(Some(h));
                 }
+                let previous_spec = std::mem::replace(&mut self.current_spec, slow.specialization.clone());
                 if let Some(ref cls) = slow.class_context {
                     self.class_context_stack.push(Some(cls.clone()));
                 }
                 self.partial_nba_signal_ids(lhs, &mut ids);
+                self.current_spec = previous_spec;
                 if slow.class_context.is_some() {
                     self.class_context_stack.pop();
                 }
@@ -5793,6 +5796,7 @@ impl Simulator {
             if let Some(h) = slow.this_handle {
                 self.this_stack.push(Some(h));
             }
+            let previous_spec = std::mem::replace(&mut self.current_spec, slow.specialization);
             if let Some(ref cls) = slow.class_context {
                 self.class_context_stack.push(Some(cls.clone()));
             }
@@ -5859,6 +5863,7 @@ impl Simulator {
             if pushed_root {
                 self.pop_local_frame();
             }
+            self.current_spec = previous_spec;
             if slow.class_context.is_some() {
                 self.class_context_stack.pop();
             }
@@ -7720,7 +7725,10 @@ impl Simulator {
         if merged == self.signal_table[id] {
             self.cancel_delayed(id);
         } else {
-            self.schedule_delayed_transition(id, merged, delay, None, None, hdl);
+            // §28.16: the slice driver has already chosen the edge delay.
+            // Re-evaluating the merged vector can turn a falling bit into
+            // a rise when a neighboring bit is still high.
+            self.schedule_delayed_transition(id, merged, delay, None, Some((None, None)), hdl);
             if !self.module_paths.as_ref().is_some_and(|mp| mp.table_of(id).is_some()) {
                 // Scheduling left `id` exactly one pending update.
                 if let Some(k) = self.delayed_updates.first_of(id) {

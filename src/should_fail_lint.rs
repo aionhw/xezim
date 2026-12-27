@@ -74,7 +74,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
     }
     for def in defs {
         match def {
-            SourceDefinition::Class(c) => check_class(c, &global, &mut errs),
+            SourceDefinition::Class(c) => check_class(c, &global, elab, &mut errs),
             SourceDefinition::Typedef(t) => {
                 // §3.12.1: `$unit` folds in the top's table.
                 let unit = ConstScope {
@@ -263,7 +263,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 }
                 for it in &p.items {
                     match it {
-                        PackageItem::Class(c) => check_class(c, &pkg_classes, &mut errs),
+                        PackageItem::Class(c) => check_class(c, &pkg_classes, elab, &mut errs),
                         PackageItem::Data(d) => check_enum_type(&d.data_type, scope, &mut errs),
                         PackageItem::Typedef(td) => {
                             check_enum_type(&td.data_type, scope, &mut errs)
@@ -441,7 +441,7 @@ fn check_module_item<'a>(
     errs: &mut Vec<String>,
 ) {
     match item {
-        ModuleItem::ClassDeclaration(c) => check_class(c, classes, errs),
+        ModuleItem::ClassDeclaration(c) => check_class(c, classes, scope.elab, errs),
         ModuleItem::TypedefDeclaration(t) => check_typedef(t, scope, local_types, errs),
         ModuleItem::DataDeclaration(d) => {
             check_enum_type(&d.data_type, scope, errs);
@@ -1266,12 +1266,15 @@ impl<'a> ConstScope<'a> {
         }
     }
 
-    /// The self-determined width of `e` (§11.6.1) and its value, read with
-    /// its own signedness (§11.8.1), by the evaluator that gives an enum
-    /// member its value. None for a real, an x/z or more than 126 bits. Only
-    /// for an expression that `fold` finds a value for.
-    fn sized_value(&self, e: &Expression) -> Option<(u32, i128)> {
-        let v = xezim_core::elaborate::eval_const_expr_val_env(e, &self.params());
+    /// §6.19: evaluate in the base width, keeping any wider expression
+    /// intact until the representability check has examined discarded bits.
+    fn sized_value(&self, e: &Expression, width: u32) -> Option<(u32, i128)> {
+        let v = xezim_core::elaborate::eval_const_expr_val_ctx(e, &self.params(), width);
+        let v = if !v.is_real && (v.width < width || v.is_fill) {
+            v.resize_for_assign(width)
+        } else {
+            v
+        };
         if v.is_real || v.has_xz() || !(1..=126).contains(&v.width) {
             return None;
         }
@@ -1333,6 +1336,7 @@ impl<'a> ConstScope<'a> {
                     && pkg.selects.is_empty()
                     && self.elab.packages.contains(&pkg.name.name)
             }
+            ExprKind::Concatenation(parts) => parts.iter().all(only),
             ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => only(x),
             ExprKind::Binary { left, right, .. } => only(left) && only(right),
             ExprKind::Conditional {
@@ -1981,7 +1985,7 @@ fn check_enum_values(et: &EnumType, scope: ConstScope, errs: &mut Vec<String>) {
             let val: i128 = if slot == 0 {
                 if let Some(init) = &m.init {
                     match scope.fold(init) {
-                        Folded::Value(v) => match scope.sized_value(init) {
+                        Folded::Value(v) => match scope.sized_value(init, width) {
                             Some((w, value)) => {
                                 init_width = Some(w);
                                 value
@@ -2013,9 +2017,6 @@ fn check_enum_values(et: &EnumType, scope: ConstScope, errs: &mut Vec<String>) {
             // an unsigned base, one unlike the result's sign bit for a signed
             // base. An initializer as wide as the base loses none: `3'(R)` is
             // -4 for a signed `R` of 4, and the member of a 3-bit base is 4.
-            // A negative value narrower than an unsigned base loses none
-            // either, but the elaborator does not sign-extend the member
-            // (§6.24.1), so accepting it would give it a wrong value.
             // A sized literal that fits is legal (`-4'sd1` in a 4-bit base);
             // the sized-literal check above rejects a size *mismatch*.
             let fits = match init_width {
@@ -2080,8 +2081,19 @@ fn check_enum_values(et: &EnumType, scope: ConstScope, errs: &mut Vec<String>) {
 fn check_class(
     c: &ClassDeclaration,
     classes: &HashMap<&str, &ClassDeclaration>,
+    elab: &ElaboratedModule,
     errs: &mut Vec<String>,
 ) {
+    // §6.19 applies inside classes too. Only fold constants independent
+    // of the active specialization and of names in the enclosing module.
+    let scope = ConstScope { elab, top: false, inst: None };
+    for item in &c.items {
+        match item {
+            ClassItem::Typedef(td) => check_enum_type(&td.data_type, scope, errs),
+            ClassItem::Property(prop) => check_enum_type(&prop.data_type, scope, errs),
+            _ => {}
+        }
+    }
     if !c.virtual_kw && !c.is_interface {
         for item in &c.items {
             if let ClassItem::Method(m) = item {
@@ -2479,7 +2491,7 @@ fn check_class(
     // Recurse into nested classes regardless of this class's kind.
     for item in &c.items {
         if let ClassItem::Class(nested) = item {
-            check_class(nested, classes, errs);
+            check_class(nested, classes, elab, errs);
         }
     }
 }

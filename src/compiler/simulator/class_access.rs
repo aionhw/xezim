@@ -2056,13 +2056,8 @@ impl Simulator {
             if self.forced_signals.is_empty() || !self.forced_signals.contains_key(&id) {
                 let mut range = Value::new(width as u32);
                 range.set_inline_bits((new_v & mask) >> dst.lo, (new_x & mask) >> dst.lo);
-                self.schedule_delayed_slice(
-                    id,
-                    dst.lo,
-                    width as u32,
-                    &range,
-                    self.sdf_delays[id],
-                    false,
+                self.schedule_delayed_bits(
+                    id, dst.lo, width as u32, &range, 0, None, None, false,
                 );
             }
             return false;

@@ -7322,6 +7322,44 @@ pub fn lower_two_state(
             idx_map[pc as usize] = ix;
         }
     }
+    // §21.2: output cannot be rolled back when a later X/Z read makes
+    // the VM retry the block. Probe those inputs before the first effect.
+    // LoadSig already performs that check in each two-state executor.
+    // A wait resumes at a different entry, and dynamic reads have no
+    // fixed signal to probe. Keep those cases on the four-state path.
+    if let Some(first) = out.iter().position(|op| matches!(op, TsInsn::Fallback(..))) {
+        let start = if back_branch { 0 } else { first + 1 };
+        let mut probes = Vec::new();
+        for op in &out[start..] {
+            match op {
+                TsInsn::Fallback(..) | TsInsn::CovHit(..) | TsInsn::RealTime { .. }
+                | TsInsn::TimeInt { .. } | TsInsn::DelayNba(..) => continue,
+                TsInsn::Abort => gate!("abort after a fallback"),
+                _ => {}
+            }
+            let Some((reads, _)) = ts_read_masks(std::slice::from_ref(op), signal_widths) else {
+                gate!("unbounded read after a fallback");
+            };
+            for (sig, _) in reads {
+                if signal_real.get(sig as usize) == Some(&true) {
+                    continue;
+                }
+                if has_wait || !sig_ok(sig as usize) {
+                    gate!("unprobed read after a fallback");
+                }
+                probes.push(sig);
+            }
+        }
+        if !probes.is_empty() {
+            probes.sort_unstable();
+            probes.dedup();
+            scratch_used = true;
+            for ix in &mut idx_map {
+                *ix += probes.len() as u32;
+            }
+            out.splice(0..0, probes.into_iter().map(|sig| TsInsn::LoadSig { d: s0, sig }));
+        }
+    }
     // Fixup: branch targets were recorded as 4-state indices.
     for insn in out.iter_mut() {
         match insn {

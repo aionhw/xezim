@@ -3038,6 +3038,7 @@ impl Simulator {
                     value: Value::zero(1),
                     resolved_id: None,
                     slow: Some(Box::new(NbaSlow {
+                        specialization: self.current_spec.clone(),
                         elements: None,
                         lhs: Some(self.freeze_lvalue_indices(&target)),
                         static_key: None,
@@ -3100,6 +3101,7 @@ impl Simulator {
                     value: Value::zero(1),
                     resolved_id: None,
                     slow: Some(Box::new(NbaSlow {
+                        specialization: self.current_spec.clone(),
                         elements: Some(elements),
                         lhs: Some(frozen),
                         static_key: None,
@@ -3472,6 +3474,7 @@ impl Simulator {
                     value: val.resize_for_assign(w),
                     resolved_id: None,
                     slow: Some(Box::new(NbaSlow {
+                        specialization: self.current_spec.clone(),
                         elements: None,
                         lhs: None,
                         static_key: Some(key),
@@ -3528,6 +3531,7 @@ impl Simulator {
                     value: qval,
                     resolved_id: None,
                     slow: Some(Box::new(NbaSlow {
+                        specialization: self.current_spec.clone(),
                         elements: None,
                         lhs: Some(frozen),
                         static_key,
@@ -3565,6 +3569,7 @@ impl Simulator {
                     value: qval,
                     resolved_id: None,
                     slow: Some(Box::new(NbaSlow {
+                        specialization: self.current_spec.clone(),
                         elements: None,
                         lhs: Some(frozen),
                         static_key,

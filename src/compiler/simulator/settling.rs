@@ -1394,7 +1394,7 @@ impl Simulator {
     /// §10.3.3: schedule bits `lo..lo + width` of `id` to take `value`, with
     /// the fall and turn-off delays that apply to this slice.
     #[allow(clippy::too_many_arguments)]
-    fn schedule_delayed_bits(
+    pub(super) fn schedule_delayed_bits(
         &mut self,
         id: usize,
         lo: u32,
@@ -1407,6 +1407,11 @@ impl Simulator {
     ) {
         let value = self.two_state_fit(id, value.resize(width));
         let rise = if rise == 0 { self.sdf_delays.get(id).copied().unwrap_or(0) } else { rise };
+        let rise = if !hdl && runtime.is_none() {
+            self.interconnect_rise(id, rise)
+        } else {
+            rise
+        };
         let fall_off = runtime
             .or(target.and_then(|t| t.select_delays))
             .or_else(|| {

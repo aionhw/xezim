@@ -610,6 +610,7 @@ impl Simulator {
                                 value: val.resize_for_assign(w),
                                 resolved_id: None,
                                 slow: Some(Box::new(NbaSlow {
+                                    specialization: self.current_spec.clone(),
                                     elements: None,
                                     lhs: None,
                                     static_key: Some(key),

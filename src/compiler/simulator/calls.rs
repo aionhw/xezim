@@ -262,6 +262,20 @@ impl Simulator {
             }
             _ => None,
         };
+        // §8.23, §8.25: resolve a scoped class alias before considering
+        // built-in collection methods with the same spelling.
+        if let Some((cls, method)) = &scoped_static_call {
+            let bound = self.resolve_type_param_binding(cls);
+            let name = bound.as_deref().unwrap_or(cls);
+            if let Some((base, sig)) = self.typedef_class_spec(name)
+                .or_else(|| self.extract_spec_from_string(name))
+                .or_else(|| bound.map(|n| (n, String::new())))
+                && self.is_static_method(&base, method)
+                && let Some(value) = self.exec_static_in_spec(&base, sig, method, args)
+            {
+                return value;
+            }
+        }
         if let Some((cls, mname)) = scoped_static_call
             && self.module.classes.contains_key(&cls)
             && self.is_static_method(&cls, &mname)

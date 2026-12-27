@@ -300,6 +300,9 @@ impl ModulePaths {
 /// then decides.
 fn path_enable_expr(cond: Expression) -> Arc<Expression> {
     let span = cond.span;
+    // §30.4.4.1: a concatenation keeps the condition self-determined
+    // before comparison with zero, including for bitwise negation.
+    let cond = Expression::new(ExprKind::Concatenation(vec![cond]), span);
     let zero = Expression::new(
         ExprKind::Number(Box::new(NumberLiteral::Integer {
             size: None,

@@ -115,7 +115,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §31: TcCold::site, shared by the checks of an instance.
 // §13.5.2: PreboundCompiledMethod::frame_leaves.
 // Pending assertion scopes, delayed bit samples and sequence endpoint windows.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xaa";
+// §10.4.2: pending class writes carry their scheduling specialization.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xab";
 
 #[derive(Default)]
 struct Session {

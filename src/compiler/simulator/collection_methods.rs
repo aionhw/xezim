@@ -2919,6 +2919,16 @@ impl Simulator {
         }
         let (arr, mname) = match &target.kind {
             ExprKind::MemberAccess(bx_member_access7) => {let (expr, member) = (&bx_member_access7.expr, &bx_member_access7.member);
+                // §8.10, §8.23: a specialization's static handle can
+                // declare its own min/max. A storage key containing '#'
+                // alone does not identify a collection in this case.
+                if Self::is_locator_method(&member.name)
+                    && let ExprKind::MemberAccess(recv) = &expr.kind
+                    && let Some((class, _)) = Self::extract_call_spec(&recv.expr)
+                    && self.class_declares_static_scalar(&class, &recv.member.name)
+                {
+                    return None;
+                }
                 let arr = match flatten_dotted(self, expr) {
                     Some(a) => a,
                     // Chained locator receiver: `a.find(x) with (...).unique()`
