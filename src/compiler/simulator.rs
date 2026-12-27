@@ -432,6 +432,11 @@ const SAMPLED_DEFAULT_MARKER: &str = "$__xz_sampled_default";
 /// A signal of a concurrent assertion resolved at registration: `(<id>)`
 /// reads `signal_table[id]` (see `sva_resolve_signals`).
 const SVA_SIG_MARKER: &str = "$__xz_sva_sig";
+/// §16.9.11 / §16.13.5: a `triggered` / `matched` application in an
+/// assertion body, rewritten to this marker: the end-point site,
+/// whether it is `matched`, and the actuals the match values flow out
+/// into (§16.10).
+const SEQ_ENDPOINT_MARKER: &str = "$__xz_seq_endpoint";
 /// The index of a compiled dynamic-array or queue element store
 /// (`Insn::StoreDynElem`): reads `Simulator::vm_store_index`.
 pub(crate) const VM_INDEX_MARKER: &str = "$__xz_vm_index";

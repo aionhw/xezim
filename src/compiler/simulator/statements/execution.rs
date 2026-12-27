@@ -2192,7 +2192,7 @@ impl Simulator {
                         let idx = match existing {
                             Some(i) => i,
                             None => {
-                                self.register_sva_site(a, events, body, site_label.as_deref());
+                                self.register_sva_site(a, events, body, site_label.as_deref(), &[]);
                                 self.sva_sites.len() - 1
                             }
                         };

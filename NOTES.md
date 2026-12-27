@@ -32,6 +32,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   Cyclic supply handle references now produce a diagnostic.
 - A wide numeric index and its equivalent integer select the same element
   of a fixed-size class array in both interpreted and compiled methods (§7.4.6).
+- Sequence methods `triggered` and `matched` now report the end point of
+  unclocked and argument-carrying sequence instances, formal-argument
+  sequences and procedural readings, with local variables flowing out of
+  the application (§16.9.11, §16.10, §16.13.5, §16.13.6). Checkpoints
+  from older builds must be regenerated.
 - `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in
   the same time slot (§15.5.4). Static properties in assertions and
   `$sampled` keep their value before the first write in each slot (§16.5.1).

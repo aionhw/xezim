@@ -567,7 +567,10 @@ impl Simulator {
             SvaEdge::Check(e, to) => SvaEdge::Check(self.sva_fold_leaf(e, consts), *to),
             SvaEdge::Assign(items, to) => SvaEdge::Assign(self.sva_fold_items(items, consts), *to),
             SvaEdge::Sub(c, to) => SvaEdge::Sub(Box::new(self.sva_fold_compound(c, consts)), *to),
-            SvaEdge::Eps(_) | SvaEdge::Tick(_) | SvaEdge::Sync(_) => edge.clone(),
+            SvaEdge::Eps(_)
+            | SvaEdge::Tick(_)
+            | SvaEdge::Sync(_)
+            | SvaEdge::Endpoint { .. } => edge.clone(),
         }
     }
 

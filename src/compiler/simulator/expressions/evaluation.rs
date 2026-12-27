@@ -483,6 +483,13 @@ impl Simulator {
             ExprKind::SystemCall(bx_system_call) if bx_system_call.name == SVA_SIG_MARKER => {let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
                 return self.sva_sig_read(args);
             }
+            // §16.9.11 / §16.13.5: a `triggered` / `matched` application
+            // in a boolean context reads its end-point site.
+            ExprKind::SystemCall(bx_system_call)
+                if bx_system_call.name == SEQ_ENDPOINT_MARKER =>
+            {
+                return self.seq_endpoint_marker_value(&bx_system_call.args);
+            }
             ExprKind::SystemCall(bx_system_call1) if bx_system_call1.name == VM_INDEX_MARKER => {let _name = &bx_system_call1.name;
                 return self.vm_store_index.clone();
             }

@@ -69,6 +69,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §32.4.4: SDF receiver-bit interconnect delays.
 // §16.13: SvaClockedSite::sub_clocks, SvaNfa::clk and SvaEdge::Sync (multiclocked sequences).
 // §16.13.6: SvaClockedSite::seq_endpoint (a sequence's end-point record) and ::seq_reads.
+// §16.9.11 / §16.13.5: SeqEndpoint::ends and ::consumed windows; SvaEdge::Endpoint.
 // §38.34: PendingPut::sticky and active sticky deposits.
 // §6.21: block scopes retain reference-formal bindings hidden by local declarations.
 // §15.4: Expanded type records for queued and parked mailbox messages.
@@ -113,7 +114,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §13.5.2: PreboundCompiledMethod::frame_formals and the call insns' frame_args.
 // §31: TcCold::site, shared by the checks of an instance.
 // §13.5.2: PreboundCompiledMethod::frame_leaves.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xa8";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xa9";
 
 #[derive(Default)]
 struct Session {

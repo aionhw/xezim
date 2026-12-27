@@ -84,14 +84,36 @@ pub(super) struct SvaGuardMemo {
 /// match's end, which the methods read instead of a sampled value.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct SeqEndpoint {
-    /// The sequence's `property_decls` key.
+    /// The tracked instance's identity: a named sequence's
+    /// `property_decls` key when it is clocked and read without arguments,
+    /// else the reading scope, the clock and the instance body.
     pub(super) key: String,
     /// The time step in which the last match ended.
     pub(super) last_end: Option<u64>,
-    /// `matched`: per reading site, the last match end and the reader's
-    /// first tick at or after it, recorded at the reader's ticks whether or
-    /// not it reads the method there. `matched` is true at that tick only.
-    pub(super) consumed: Vec<(usize, u64, u64)>,
+    /// Recent match ends with the local-variable valuations of each match
+    /// thread that ended then (§16.10: the values that flow out of a
+    /// `triggered` / `matched` application), oldest first, capped.
+    #[serde(default)]
+    pub(super) ends: Vec<(u64, Vec<SvaEnv>)>,
+    /// `matched`: per reading site, the window of match ends it reports
+    /// at its latest tick: `(reader, watermark, tick, last_end_at_tick)`,
+    /// where the ends in `(watermark, last_end_at_tick]` are the ones the
+    /// reader's tick at `tick` sees. Recorded at the reader's ticks
+    /// whether or not it reads the method there (§16.13.5: the result is
+    /// stored until the first destination tick at or after the match).
+    pub(super) consumed: Vec<(usize, Option<u64>, u64, Option<u64>)>,
+}
+
+/// §16.10: where one value flowing out of a `triggered` / `matched`
+/// application lands in the reading thread.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) enum SvaEndpointFlow {
+    /// A local-variable slot of the reading site.
+    Local(usize),
+    /// A signal-table cell (a module variable passed as the actual).
+    Signal(usize),
+    /// A variable by resolved name.
+    Name(String),
 }
 
 /// LRM §16.5 SVA clocked property site. Registered once when an
@@ -288,6 +310,15 @@ pub(super) enum SvaSeq {
     /// §16.13.1: the rest of a multiclocked sequence, on clock `k` (an index
     /// into the site's clocks, 0 the leading one).
     Clocked(u8, Box<SvaSeq>),
+    /// §16.9.11 / §16.13.5: a maximal `s.triggered` / `s.matched`
+    /// application: holds at a cycle the tracked end-point site reports,
+    /// forking the thread over the matches' local valuations, which flow
+    /// into the `(end-point slot, target)` pairs.
+    Endpoint {
+        site: usize,
+        matched: bool,
+        flow: Vec<(usize, SvaEndpointFlow)>,
+    },
 }
 
 /// The local variable values of one thread of an attempt (§16.10), indexed
@@ -340,6 +371,15 @@ pub(super) enum SvaEdge {
     /// §16.13.1 `##0 @(c) s`: follow within this time step if the state's
     /// clock ticked in it, else at that clock's next tick.
     Sync(usize),
+    /// §16.9.11 / §16.13.5: follow, once per match valuation the
+    /// end-point site reports at this cycle, with the flowing values
+    /// written into the thread (see `SvaSeq::Endpoint`).
+    Endpoint {
+        site: usize,
+        matched: bool,
+        flow: Vec<(usize, SvaEndpointFlow)>,
+        target: usize,
+    },
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -804,6 +844,24 @@ impl SvaNfaBuilder {
                 let s = self.state();
                 let t = self.state();
                 self.add(s, SvaEdge::Assign(items.clone(), t));
+                (s, t)
+            }
+            SvaSeq::Endpoint {
+                site,
+                matched,
+                flow,
+            } => {
+                let s = self.state();
+                let t = self.state();
+                self.add(
+                    s,
+                    SvaEdge::Endpoint {
+                        site: *site,
+                        matched: *matched,
+                        flow: flow.clone(),
+                        target: t,
+                    },
+                );
                 (s, t)
             }
             SvaSeq::NonCon { cond, min, max } => {
