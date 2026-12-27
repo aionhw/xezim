@@ -41,6 +41,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   retain their integral key types (§8.25, §20.6.1).
 - Deleted queue and dynamic array elements return their struct members'
   type defaults. Member writes leave the collection empty (§7.4.6, §7.10.1).
+- Bits of an SDF-delayed net that have drivers of their own each take the
+  rise or fall delay of their own transition (§28.16, §32.4.4).
 - UPF isolation with `-isolation_supply {}` checks the primary rails at
   the cell location, including `-location parent` (IEEE 1801 §6.48).
   Cyclic supply handle references now produce a diagnostic.

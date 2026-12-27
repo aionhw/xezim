@@ -7617,6 +7617,20 @@ impl Simulator {
         self.push_delayed_update((target_time, id, val, None), delay, hdl);
     }
 
+    /// §28.16, §32.4.4: the annotated delay of net `id` for the change of its
+    /// bits from `lo` on to `new`.
+    pub(super) fn annotated_slice_delay(&self, id: usize, lo: u32, new: &Value) -> u64 {
+        let old = self.signal_table[id].range_select((lo + new.width - 1) as usize, lo as usize);
+        Self::transition_delay(
+            new,
+            &old,
+            self.interconnect_rise(id, self.sdf_delays.get(id).copied().unwrap_or(0)),
+            self.gate_fall_delay_by_id.get(&id).copied(),
+            self.gate_off_delay_by_id.get(&id).copied(),
+            false,
+        )
+    }
+
     /// Schedule a delayed update to a SLICE of `id`, composing against the
     /// PENDING delayed value when one exists (else the current value).
     ///
@@ -7633,7 +7647,8 @@ impl Simulator {
     /// §10.3.3 / §28.16: select drivers of one net may choose different
     /// delays (a bit falling beside a bit rising). An update due at another
     /// time than the net's pending one joins it as a second update instead
-    /// of moving it (`schedule_delayed_slice_chain`).
+    /// of moving it (`schedule_delayed_slice_chain`). `delay` is the delay of
+    /// the slice's own transition.
     ///
     /// §6.11.2: the bits of a 2-state target take 0 for x and z here, as
     /// `schedule_delayed_transition` does for a whole value, so every update
@@ -7720,7 +7735,9 @@ impl Simulator {
         if merged == self.signal_table[id] {
             self.cancel_delayed(id);
         } else {
-            self.schedule_delayed_transition(id, merged, delay, None, None, hdl);
+            // `delay` is that of the slice's own transition; the whole value
+            // may make another one.
+            self.schedule_delayed_transition(id, merged, delay, None, Some((None, None)), hdl);
             if !self.module_paths.as_ref().is_some_and(|mp| mp.table_of(id).is_some()) {
                 // Scheduling left `id` exactly one pending update.
                 if let Some(k) = self.delayed_updates.first_of(id) {

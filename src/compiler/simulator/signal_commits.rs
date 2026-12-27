@@ -273,7 +273,8 @@ impl Simulator {
         if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
             let mut bit = Value::new(1);
             bit.set_bit_code(0, new_bit);
-            self.schedule_delayed_slice(id, dst.bit, 1, &bit, self.sdf_delays[id], false);
+            let delay = self.annotated_slice_delay(id, dst.bit, &bit);
+            self.schedule_delayed_slice(id, dst.bit, 1, &bit, delay, false);
             return false;
         }
         if self.signal_table[id].set_bit_code(dst.bit as usize, new_bit) {

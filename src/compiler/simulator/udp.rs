@@ -1104,6 +1104,13 @@ impl Simulator {
         } else if self.time > 0 && self.sdf_delays.get(id).is_some_and(|&delay| delay > 0) {
             // §30.4/§30.5: a UDP that directly drives a module output is
             // subject to its specify (or back-annotated) path delay.
+            if !self.module_paths.as_ref().is_some_and(|mp| mp.is_path_net(id)) {
+                let mut sel = Value::new(1);
+                sel.set_bit_code(0, new_code);
+                let delay = self.annotated_slice_delay(id, bit as u32, &sel);
+                self.schedule_delayed_slice(id, bit as u32, 1, &sel, delay, false);
+                return;
+            }
             let mut value = self
                 .delayed_updates
                 .first_of(id)
