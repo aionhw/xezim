@@ -358,6 +358,7 @@ mod checkpoint_forked_process_bodies;
 mod checkpoint_jit_display;
 
 mod block_local_array_for_loop;
+mod case_matches_first_match;
 mod array_formal_element_types;
 
 mod struct_resolver_scalarized;
