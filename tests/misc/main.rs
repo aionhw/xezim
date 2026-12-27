@@ -388,6 +388,7 @@ mod scope_randomize_without_std;
 mod interconnect_array_drivers_1098;
 mod scanf_end_of_input;
 mod signed_array_cells;
+mod signed_named_packed_array_elements;
 mod replication_signedness_1095;
 mod localparam_self_determined_1143;
 mod comb_timescale;
