@@ -688,7 +688,12 @@ impl Simulator {
             } else {
                 Value::new(ret_w)
             }
-        } else if super::elaborate::is_type_two_state(&fd.return_type) {
+        } else if self
+            .return_var_two_state(&fd.return_type, None, pkg_scope.as_deref())
+            .unwrap_or_else(|| super::elaborate::is_type_two_state(&fd.return_type))
+        {
+            // §6.18: a typedef'd 2-state type (`function int_t f()`) starts
+            // at 0 too, through the typedefs of the function's own scope.
             Value::zero(ret_w)
         } else {
             Value::new(ret_w)

@@ -121,6 +121,12 @@ pub(crate) struct MethodAdmission {
     /// the context width of a compiled `recv.field = rhs`. Strings, reals,
     /// handles and parameter-sized fields are absent (stored self-determined).
     pub instance_field_widths: HashMap<String, HashMap<String, u32>>,
+    /// §7.2.1, §7.4.1: how the declared range of each integral instance
+    /// field places a select through a handle, per declared class
+    /// (`class_prop_range`): `Some((left, right))`, or None for a `[W-1:0]`
+    /// range whose width is fixed per specialization. A field missing here
+    /// has a range the compiler does not place.
+    pub instance_field_ranges: HashMap<String, HashMap<String, Option<(i64, i64)>>>,
     /// Declared width of each UNPACKED-STRUCT instance-property member cell
     /// (`p.<member>`) per declared class, for the struct-member fast path
     /// (`p.a` read/write loads a `ClassMemberRef::struct_cell`). Only
@@ -799,6 +805,11 @@ pub struct BytecodeCompiler<'a> {
     insns: Vec<Insn>,
     next_reg: u32,
     register_overflow: bool,
+    /// §11.5.1, §11.6.1: set when `infer_lhs_width` met a part-select
+    /// target whose bounds it could not fold. The assignment's context width
+    /// is then unknown, so the statement must not compile; the per-statement
+    /// driver and the continuous-assignment entry refuse it.
+    lhs_width_unresolved: std::cell::Cell<bool>,
     signal_name_to_id: &'a NameMap,
     signal_signed: &'a [bool],
     signal_widths: &'a [u32],
@@ -1034,6 +1045,7 @@ pub struct BytecodeCompiler<'a> {
     /// Formal declarations supply the same local select metadata as body locals.
     method_formal_types: Option<&'a [crate::ast::decl::FunctionPort]>,
     /// The implicit result is a local of the declared return type too.
+    pub(crate) method_return_two_state: Option<bool>,
     method_return_type: Option<&'a crate::ast::types::DataType>,
     /// Register holding the (implicit) function result cell, so `return` and
     /// `f = ...` writes land where the method-mode prologue reads the result.
@@ -1280,6 +1292,15 @@ pub struct BytecodeCompiler<'a> {
     local_var_struct_elems: HashMap<String, (RegId, FormalStructElems)>,
     /// Packed geometry follows a local's register through inlined frames.
     local_packed_types: HashMap<RegId, crate::ast::types::DataType>,
+    /// §13.4: the declared type of each register-backed formal and local
+    /// that can hold a member (a named or a struct type), by its register.
+    /// A member select chain rooted in it places its labels by this type
+    /// (`member_chain_dims`), never by a design variable of the same name.
+    local_decl_types: HashMap<RegId, crate::ast::types::DataType>,
+    /// §13.5.1: an input formal copied from a whole design signal of its own
+    /// type, by its register: that signal's id (`note_formal_actual`). For
+    /// the whole call a read of the signal is a read of the formal.
+    formal_actual_signals: HashMap<RegId, usize>,
     /// §6.11.1, §7.2.1: register-backed locals of a 2-state packed type
     /// that `local_kinds` does not type (`bit [3:0][7:0]`, a packed struct
     /// of `bit` members); `emit_local_fit` drops their x and z.
@@ -1515,6 +1536,7 @@ impl<'a> BytecodeCompiler<'a> {
             insns: Vec::with_capacity(64),
             next_reg: 0,
             register_overflow: false,
+            lhs_width_unresolved: std::cell::Cell::new(false),
             signal_name_to_id,
             signal_signed,
             signal_widths,
@@ -1575,6 +1597,7 @@ impl<'a> BytecodeCompiler<'a> {
             this_field_widths: HashMap::default(),
             this_field_signed: HashSet::default(),
             method_formal_types: None,
+            method_return_two_state: None,
             method_return_type: None,
             method_result_reg: None,
             method_return_val_reg: None,
@@ -1632,6 +1655,8 @@ impl<'a> BytecodeCompiler<'a> {
             local_var_struct: HashMap::default(),
             local_var_struct_elems: HashMap::default(),
             local_packed_types: HashMap::default(),
+            local_decl_types: HashMap::default(),
+            formal_actual_signals: HashMap::default(),
             two_state_packed_locals: HashSet::default(),
             local_array_types: HashMap::default(),
             cast_widths: None,
@@ -2099,6 +2124,12 @@ impl<'a> BytecodeCompiler<'a> {
         if !self.local_packed_types.is_empty() {
             self.local_packed_types.remove(&r);
         }
+        if !self.local_decl_types.is_empty() {
+            self.local_decl_types.remove(&r);
+        }
+        if !self.formal_actual_signals.is_empty() {
+            self.formal_actual_signals.remove(&r);
+        }
         if !self.local_array_types.is_empty() {
             self.local_array_types.remove(&r);
         }
@@ -2174,6 +2205,9 @@ impl<'a> BytecodeCompiler<'a> {
         let result = self.compile_expr(expr, 0);
         if self.register_overflow {
             self.bail("bytecode_register_limit");
+            None
+        } else if self.lhs_width_unresolved.get() {
+            self.bail("lhs_range_unresolved");
             None
         } else {
             // OBSERVABLE RESULT MARKER (see `compile_class_method`): the
@@ -2446,6 +2480,31 @@ pub(crate) fn signed_named_packed_elem_depth(
         }
     }
     None
+}
+
+/// §7.4.1: whether `dt`, followed through its typedefs one at a time, is a
+/// packed array of a named type (`s5_t [1:0]`, or a typedef of one) or of an
+/// enum, which is unsigned as a whole whatever its element's sign. Following
+/// the whole typedef chain at once reaches the element and loses the
+/// dimensions a step added.
+pub(crate) fn is_named_packed_array<'t>(
+    dt: &'t crate::ast::types::DataType,
+    mut lookup: impl FnMut(&'t crate::ast::types::DataType) -> Option<&'t crate::ast::types::DataType>,
+) -> bool {
+    use crate::ast::types::DataType as D;
+    let mut cur = dt;
+    for _ in 0..64 {
+        match cur {
+            D::TypeReference { dimensions, .. } if !dimensions.is_empty() => return true,
+            D::Enum(en) => return !en.dimensions.is_empty(),
+            D::TypeReference { .. } => match lookup(cur) {
+                Some(next) => cur = next,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
 }
 
 pub(crate) fn system_function_result(name: &str) -> Option<(u32, bool)> {

@@ -1344,6 +1344,80 @@ impl Simulator {
         None
     }
 
+    /// §7.2.1, §7.4.1: how the declared range of the integral property
+    /// `prop` of `class_name` places a select through a handle, where `w` is
+    /// its fixed width when known (`class_prop_width_fixed`):
+    /// `Some(Some((left, right)))` for a vector of one packed dimension
+    /// (`logic [8:1]`) and `[w-1:0]` for an integral type with no packed
+    /// dimension; `Some(None)` for a vector declared `[L:0]` whose width is
+    /// fixed per specialization, whose labels count from 0 in each. None for
+    /// any other type: more than one packed dimension, a packed array of
+    /// structs, a real or a string.
+    pub(super) fn class_prop_range(
+        &self,
+        class_name: &str,
+        prop: &str,
+        w: Option<u32>,
+    ) -> Option<Option<(i64, i64)>> {
+        use crate::ast::types::PackedDimension;
+        use crate::elaborate::const_eval_i64_with_params as eval;
+        let owners = self.prop_owners(class_name);
+        let (_, cd) = owners.get(prop)?;
+        let sig = cd.properties.get(prop)?;
+        if sig.is_real || cd.string_properties.contains(prop) {
+            return None;
+        }
+        // Through typedefs to the type the property is, as long as none on
+        // the way adds dimensions of its own.
+        let mut dt = self.class_prop_decl_type(cd, prop)?;
+        for _ in 0..16 {
+            let DataType::TypeReference {
+                name,
+                dimensions,
+                type_args,
+                ..
+            } = dt
+            else {
+                break;
+            };
+            if !dimensions.is_empty() || !type_args.is_empty() {
+                return None;
+            }
+            dt = if name.has_scope() {
+                crate::compiler::elaborate::lookup_scoped_type(name, &self.module.typedef_types)?
+            } else {
+                self.module.typedef_types.get(&name.name.name)?
+            };
+        }
+        let zero_based = |w: u32| (w > 0).then_some(Some((i64::from(w) - 1, 0)));
+        match dt {
+            DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. } => {
+                match dimensions.as_slice() {
+                    [] => Some(Some((0, 0))),
+                    [PackedDimension::Range { left, right, .. }] => {
+                        match (eval(left, None), eval(right, None), w) {
+                            (Some(l), Some(r), w) => (w
+                                .is_none_or(|w| l.abs_diff(r) + 1 == u64::from(w)))
+                            .then_some(Some((l, r))),
+                            (None, Some(0), Some(w)) => zero_based(w),
+                            (None, Some(0), None) => Some(None),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            DataType::IntegerAtom { .. } => zero_based(crate::elaborate::resolve_type_width(
+                dt,
+                None,
+                Some(&self.module.typedefs),
+            )),
+            DataType::Enum(_) => zero_based(w?),
+            DataType::Struct(su) if su.packed => zero_based(w?),
+            _ => None,
+        }
+    }
+
     /// `class_prop_width_impl`'s answer when it cannot depend on the instance
     /// (the class tables are fixed at run time): `Some(answer)`, or `None`
     /// for a type-parameter-typed property or a packed range sized by a

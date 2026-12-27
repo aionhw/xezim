@@ -991,6 +991,26 @@ impl<'a> BytecodeCompiler<'a> {
         self.lookup_signal_id(hier)
     }
 
+    /// Number of unpacked dimensions declared for `hier`'s dense array. The
+    /// returned count lets width analysis distinguish a fully indexed whole
+    /// element from one further packed/bit select.
+    pub(super) fn unpacked_dim_count(&self, hier: &HierarchicalIdentifier) -> usize {
+        let raw = Self::hier_raw_name(hier);
+        if let Some(nd) = self.arrays_nd.and_then(|m| m.get(&raw)) {
+            return nd.0.len();
+        }
+        if let Some(dims) = self.unpacked_decl_dims.and_then(|m| m.get(&raw)) {
+            return dims.len();
+        }
+        if self.arrays_2d.and_then(|m| m.get(&raw)).is_some() {
+            return 2;
+        }
+        if self.lookup_array_name(hier).is_some() {
+            return 1;
+        }
+        0
+    }
+
     /// True when `hier`'s base name is a registered 2D/ND unpacked array.
     pub(super) fn is_multi_dim_array(&self, hier: &HierarchicalIdentifier) -> bool {
         let Some(set) = self.multi_dim_arrays else {

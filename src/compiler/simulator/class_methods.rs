@@ -1572,22 +1572,26 @@ impl Simulator {
         }
     }
 
-    /// The call plan of `method` (see `MethodCallPlan`).
+    /// The call plan of `method`, which `class` defines (see `MethodCallPlan`).
     pub(super) fn method_call_plan(
         &self,
+        class: &str,
         method: &Arc<crate::ast::decl::ClassMethod>,
     ) -> std::rc::Rc<MethodCallPlan> {
         let key = Arc::as_ptr(method) as usize;
         if let Some(p) = self.method_plans.borrow().get(&key) {
             return p.clone();
         }
-        let plan = std::rc::Rc::new(self.build_method_call_plan(method));
+        let plan = std::rc::Rc::new(self.build_method_call_plan(class, method));
         self.method_plans.borrow_mut().insert(key, plan.clone());
         plan
     }
 
+    /// The call plan of `method`, which class `cname` defines, built anew;
+    /// `method_call_plan` keeps it.
     pub(super) fn build_method_call_plan(
         &self,
+        cname: &str,
         method: &Arc<crate::ast::decl::ClassMethod>,
     ) -> MethodCallPlan {
         use crate::ast::decl::ClassMethodKind;
@@ -1685,8 +1689,12 @@ impl Simulator {
                     // too; a path that falls off the end must yield null, not
                     // x (UVM's `find_wrapper_by_name` does this for an unknown
                     // name).
-                    two_state: super::elaborate::is_type_two_state(rt)
-                        || class.is_some()
+                    // §6.18: a typedef'd 2-state type starts at 0, through the
+                    // typedefs of the class that declares the method.
+                    two_state: class.is_some()
+                        || self
+                            .return_var_two_state(rt, Some(cname), None)
+                            .unwrap_or_else(|| super::elaborate::is_type_two_state(rt))
                         || Self::dt_is_class_handle(rt, &self.module),
                     class,
                     collection: self.fn_returns_collection(rt),
@@ -2476,7 +2484,7 @@ impl Simulator {
                         self.method_plans
                             .borrow_mut()
                             .remove(&(Arc::as_ptr(&method) as usize));
-                        let p = self.method_call_plan(&method);
+                        let p = self.method_call_plan(cname, &method);
                         if let Some(c) = found_plan.as_ref() {
                             *c.borrow_mut() = Some(p.clone());
                         }

@@ -69,6 +69,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §32.4.4: SDF receiver-bit interconnect delays.
 // §16.13: SvaClockedSite::sub_clocks, SvaNfa::clk and SvaEdge::Sync (multiclocked sequences).
 // §16.13.6: SvaClockedSite::seq_endpoint (a sequence's end-point record) and ::seq_reads.
+// §16.9.11 / §16.13.5: SeqEndpoint::ends and ::consumed windows; SvaEdge::Endpoint.
 // §38.34: PendingPut::sticky and active sticky deposits.
 // §6.21: block scopes retain reference-formal bindings hidden by local declarations.
 // §15.4: Expanded type records for queued and parked mailbox messages.
@@ -113,8 +114,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §13.5.2: PreboundCompiledMethod::frame_formals and the call insns' frame_args.
 // §31: TcCold::site, shared by the checks of an instance.
 // §13.5.2: PreboundCompiledMethod::frame_leaves.
-// Pending assertion scopes and delayed bit samples.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xa9";
+// Pending assertion scopes, delayed bit samples and sequence endpoint windows.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xaa";
 
 #[derive(Default)]
 struct Session {
@@ -1285,6 +1286,11 @@ impl Simulator {
         self.proc_assign_refresh_done_gen = self.force_epoch_gen;
         // §10.6.2: the writers index is built from the restored entry table.
         self.comb_writer_index = None;
+        // §16.5: the clock cells of the restored sites are indexed again.
+        self.sva_scan = SvaScan::default();
+        // §16.5.1: the restored samples are compared with every cell at the
+        // next slot (the watch flags are not saved).
+        self.sva_preponed_watched = false;
         // Caches keyed by an address in the run that wrote the checkpoint.
         self.recv_call_memo.clear();
         // §23.10: the scopes that have parameters come from the restored table.
@@ -1307,6 +1313,9 @@ impl Simulator {
         self.rehook_cond_waiter_signals();
         self.build_mux_guards();
         self.method_plans.borrow_mut().clear();
+        self.two_state_name_memo.borrow_mut().clear();
+        self.class_scope_memo.borrow_mut().clear();
+        *self.type_name_index.borrow_mut() = None;
         self.fsm_clobber_cache.clear();
         // Annex D.9 / §8.3: this derived index borrows the class table.
         // Serializing its Arc values duplicates every declaring class for

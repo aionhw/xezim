@@ -3907,6 +3907,19 @@ impl Simulator {
             self.sva_edge_counts[2]
         );
         chatter!(
+            "[PROF] sva_preponed cells={} full={} taken={}",
+            self.sva_preponed.len(),
+            self.sva_preponed_counts[0],
+            self.sva_preponed_counts[1]
+        );
+        chatter!(
+            "[PROF] sva_scan sites={} clock_cells={} every_pass={} loud_guards={}",
+            self.sva_scan.writes.len(),
+            self.sva_scan.cells.len(),
+            self.sva_scan.every.len(),
+            self.sva_scan.loud.len()
+        );
+        chatter!(
             "[PROF] timing_conds compiled={} interpreted={}",
             self.timing_cond_evals[0],
             self.timing_cond_evals[1]

@@ -89,6 +89,7 @@ impl<'a> BytecodeCompiler<'a> {
         let start_reg = self.next_reg;
         let saved_reason = self.bail_reason;
         let saved_overflow = self.register_overflow;
+        let saved_unresolved = self.lhs_width_unresolved.replace(false);
         let loop_depth = (
             self.loop_break_patches.len(),
             self.loop_continue_patches.len(),
@@ -96,7 +97,10 @@ impl<'a> BytecodeCompiler<'a> {
         self.bail_reason = None;
         self.register_overflow = false;
         let strict_ok = self.compile_stmt_strict(stmt);
-        if strict_ok && !self.register_overflow {
+        // §11.5.1, §11.6.1: a target whose part-select bounds did not fold
+        // has no known context width; the statement compiled against a guess.
+        let unresolved = self.lhs_width_unresolved.replace(saved_unresolved);
+        if strict_ok && !self.register_overflow && !unresolved {
             self.bail_reason = saved_reason;
             self.register_overflow = saved_overflow;
             return true;
@@ -106,6 +110,9 @@ impl<'a> BytecodeCompiler<'a> {
         self.loop_continue_patches.truncate(loop_depth.1);
         if self.register_overflow {
             self.bail("bytecode_register_limit");
+        }
+        if unresolved && strict_ok && !self.register_overflow {
+            self.bail_reason = Some("lhs_range_unresolved");
         }
         // Same guard as emit_fallback: inside a loop whose counter lives in
         // a VM register, a per-statement fallback reads the loop var as a

@@ -9,6 +9,8 @@
 //! three from it. `log_file` receives one line for each annotated construct.
 use super::sdf::{DelaySelect, DelayTriple, SdfDelay, SdfFile, SdfTimingPort};
 use std::io::{self, Write};
+use std::sync::Arc;
+use xezim_core::hasher::HashMap;
 
 /// Which SDF value the scale factors apply to (Table 32-6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,26 +109,49 @@ fn scale_triple(t: &DelayTriple, f: [f64; 3], ty: ScaleType) -> DelayTriple {
     }
 }
 
-/// Scale delays and timing checks in place so a large SDF stays one copy.
+/// Transform each interned list once. A list shared with an unscaled
+/// PATHPULSE percentage or another file must retain its original values there.
+fn scale_list<T: Clone>(
+    values: &mut Arc<Vec<T>>,
+    scaled: &mut HashMap<*const Vec<T>, Arc<Vec<T>>>,
+    scale: impl FnOnce(&mut [T]),
+) {
+    let key = Arc::as_ptr(values);
+    if let Some(done) = scaled.get(&key) {
+        *values = Arc::clone(done);
+    } else if let Some(unique) = Arc::get_mut(values) {
+        scale(unique);
+    } else {
+        let mut copy = values.as_ref().clone();
+        scale(&mut copy);
+        *values = Arc::new(copy);
+        scaled.insert(key, Arc::clone(values));
+    }
+}
+
+/// §32: all entries of one annotation share the same scale factors.
 pub(super) fn scale_sdf(sdf: &mut SdfFile, f: [f64; 3], ty: ScaleType) {
+    let mut delays = HashMap::default();
+    let mut checks = HashMap::default();
     for cell in &mut sdf.cells {
         for d in &mut cell.delays {
             match d {
-                SdfDelay::IoPath { values, .. } | SdfDelay::Interconnect { values, .. } => {
-                    for value in values {
-                        *value = scale_triple(value, f, ty);
-                    }
-                }
-                SdfDelay::PathPulse { values, percent: false, .. } => {
-                    for value in values {
-                        *value = scale_triple(value, f, ty);
-                    }
+                SdfDelay::IoPath { values, .. }
+                | SdfDelay::Interconnect { values, .. }
+                | SdfDelay::PathPulse { values, percent: false, .. } => {
+                    scale_list(values, &mut delays, |list| {
+                        for value in list {
+                            *value = scale_triple(value, f, ty);
+                        }
+                    });
                 }
                 SdfDelay::PathPulse { percent: true, .. } => {}
                 SdfDelay::TimingCheck { values, .. } => {
-                    for value in values.iter_mut().flatten() {
-                        *value = scale_triple(value, f, ty);
-                    }
+                    scale_list(values, &mut checks, |list| {
+                        for value in list.iter_mut().flatten() {
+                            *value = scale_triple(value, f, ty);
+                        }
+                    });
                 }
             }
         }
@@ -283,5 +308,20 @@ mod tests {
         };
         let r = scale_triple(&empty, f, ScaleType::Min);
         assert_eq!((r.min, r.typ, r.max), (None, None, None));
+    }
+
+    /// §32: sharing must survive scaling, including the last reference.
+    #[test]
+    fn repeated_delay_lists_scale_once() {
+        let mut sdf = xezim_core::sdf::parse_sdf(r#"(DELAYFILE (SDFVERSION "3.0")
+          (CELL (CELLTYPE "BUF") (INSTANCE a) (DELAY (ABSOLUTE (IOPATH i o (2)))))
+          (CELL (CELLTYPE "BUF") (INSTANCE b) (DELAY (ABSOLUTE (IOPATH i o (2))))))"#).unwrap();
+        scale_sdf(&mut sdf, [3.0; 3], ScaleType::Mtm);
+        let lists: Vec<_> = sdf.cells.iter().map(|cell| {
+            let SdfDelay::IoPath { values, .. } = &cell.delays[0] else { panic!() };
+            values
+        }).collect();
+        assert!(Arc::ptr_eq(lists[0], lists[1]));
+        assert_eq!(lists[1][0].typ, Some(6.0));
     }
 }

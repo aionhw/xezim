@@ -214,9 +214,10 @@ pub(super) struct FastCallEntry {
     /// write-back temps, `\0vmargN` seeding) seeing the same values the
     /// AST path would have bound.
     pub(super) coerce: Vec<(Box<str>, u32, Option<bool>)>,
-    /// Seed for a void/class result cell the body never writes (the
+    /// Seed for an implicit result cell a body can read before writing (the
     /// interpreter's implicit-return init, computed from the return type).
     pub(super) seed: Value,
+    pub(super) seed_result: bool,
     pub(super) result_width: u32,
     pub(super) result_signed: bool,
     pub(super) is_class_result: bool,

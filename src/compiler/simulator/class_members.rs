@@ -2264,6 +2264,15 @@ impl Simulator {
         e: &Expression,
         whole: bool,
     ) -> Option<Expression> {
+        // Every rebuild below needs a package-declared class: the flattened
+        // 2- and 1-segment shapes ask `is_mangled_pkg_class` and the
+        // 3-segment one `pkg_class_static_member`, both of which match a
+        // `class_decl_pkg` entry. Without one (a design with no package
+        // classes) no expression is rewritten, and the probe, which runs
+        // on every select read, is skipped.
+        if self.module.class_decl_pkg.is_empty() {
+            return None;
+        }
         // Peel the select/member wrappers above the qualified base.
         enum Wrap<'a> {
             Index(&'a Expression),
@@ -4285,6 +4294,13 @@ impl Simulator {
             cur = self.member_handle(cur, &seg.name.name)?;
         }
         Some(cur)
+    }
+
+    /// §8.23: whether the path `h` is `C::...` for a class `C`, whatever
+    /// variable has the name `C`.
+    pub(super) fn starts_with_class(&self, h: &HierarchicalIdentifier) -> bool {
+        h.path.get(1).is_some_and(|s| s.scoped)
+            && self.module.classes.contains_key(&h.path[0].name.name)
     }
 
     /// Does `head` name a class (or a typedef of one) rather than a variable,
@@ -7207,7 +7223,7 @@ impl Simulator {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(Self::strip_spec_shape(expr)),
                     member: member.clone(),
-                    scoped: false,
+                    scoped: bx_member_access33.scoped,
                 })),
                 e.span,
             ) },

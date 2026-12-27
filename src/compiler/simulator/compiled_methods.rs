@@ -2951,6 +2951,24 @@ impl Simulator {
                 }
                 formals.push((port.name.name.clone(), w));
             }
+            // §8.25: a type parameter can shadow a class in T::member.
+            // Leave ambiguous integral results to the activation frame. A
+            // fixed two-state conversion could erase its four-state default.
+            if !is_class_result && !is_string_result && !is_collection_result
+                && !is_real_result && !is_type_param_result
+                && matches!(&_f.return_type, DataType::TypeReference { .. })
+            {
+                let pkg = cname.strip_prefix("__free_fn__");
+                if self.return_var_two_state(
+                    &_f.return_type,
+                    pkg.is_none().then_some(cname),
+                    pkg.filter(|p| !p.is_empty()),
+                ).is_none() {
+                    trace_decline("ambiguous-result-type");
+                    self.compiled_method_skip.insert((cid, mid, spec_id));
+                    return None;
+                }
+            }
             // Parameterized result width must resolve to the actual instance.
             // Only a param-bounded packed return (`logic [W-1:0]` with param W,
             // non-literal bounds) needs the INSTANCE's param scope — flagged so
@@ -3834,6 +3852,15 @@ impl Simulator {
                             .cloned()
                             .collect();
                         facts.instance_field_signed.insert(class.clone(), signed);
+                        let ranges = fields
+                            .iter()
+                            .filter_map(|f| {
+                                let range =
+                                    self.class_prop_range(class, f, widths.get(f).copied())?;
+                                Some((f.clone(), range))
+                            })
+                            .collect();
+                        facts.instance_field_ranges.insert(class.clone(), ranges);
                         facts.instance_field_widths.insert(class.clone(), widths);
                         if let Some(cd) = self.module.classes.get(class.as_str()) {
                             let mut chain = vec![std::sync::Arc::clone(cd)];
@@ -4306,6 +4333,12 @@ impl Simulator {
                     compiler.set_method_formal_types(ports);
                     if let CompiledBodyKind::Function(function) = kind {
                         compiler.set_method_return_type(&function.return_type);
+                        let pkg = cname.strip_prefix("__free_fn__");
+                        compiler.method_return_two_state = self.return_var_two_state(
+                            &function.return_type,
+                            pkg.is_none().then_some(cname),
+                            pkg.filter(|p| !p.is_empty()),
+                        );
                     }
                     compiler.set_local_typedef_types(local_typedef_types);
                     compiler.set_unresolved_type_names(unresolved_type_names);
@@ -4648,6 +4681,11 @@ impl Simulator {
             || pre.is_class_result
             || pre.is_type_param_result
             || pre.is_real_result
+            // §13.4.2: free functions may have a persistent result.
+            || (cname.starts_with("__free_fn__") && !pre.is_string_result && !pre.is_collection_result)
+            // §13.4.1: a named return type can be four-state even if a
+            // same-named type elsewhere in the design is two-state.
+            || matches!(&*pre.return_type, DataType::TypeReference { .. })
         {
             let reg = result_reg as usize;
             if reg < block.num_regs as usize {
@@ -5112,7 +5150,10 @@ impl Simulator {
             .max(1);
             if self.dt_is_real(&pre.return_type) {
                 Value::from_f64(0.0)
-            } else if super::elaborate::is_type_two_state(&pre.return_type) {
+            } else if pre.is_class_result || pre.is_void_result || self
+                .return_var_two_state(&pre.return_type, Some(dclass), None)
+                .unwrap_or_else(|| super::elaborate::is_type_two_state(&pre.return_type))
+            {
                 Value::zero(rw)
             } else {
                 Value::new(rw)
@@ -5279,6 +5320,8 @@ impl Simulator {
             result_signed: pre.result_signed,
             is_class_result: pre.is_class_result,
             is_void_result: pre.is_void_result,
+            seed_result: pre.is_void_result || pre.is_class_result
+                || matches!(&*pre.return_type, DataType::TypeReference { .. }),
             accessor,
             writeback,
             is_pure_leaf,
@@ -5433,7 +5476,10 @@ impl Simulator {
             .max(1);
             if self.dt_is_real(&pre.return_type) {
                 Value::from_f64(0.0)
-            } else if super::elaborate::is_type_two_state(&pre.return_type) {
+            } else if pre.is_class_result || pre.is_void_result || self
+                .return_var_two_state(&pre.return_type, None, self.subroutine_decl_scope(&fd.name.name.name, fd.span, false).as_deref())
+                .unwrap_or_else(|| super::elaborate::is_type_two_state(&pre.return_type))
+            {
                 Value::zero(rw)
             } else {
                 Value::new(rw)
@@ -5449,6 +5495,8 @@ impl Simulator {
             result_signed: pre.result_signed,
             is_class_result: pre.is_class_result,
             is_void_result: pre.is_void_result,
+            seed_result: pre.is_void_result || pre.is_class_result
+                || matches!(&*pre.return_type, DataType::TypeReference { .. }),
             accessor: FastAccessor::None,
             writeback: Box::new([]),
             is_pure_leaf: false,
@@ -5528,7 +5576,7 @@ impl Simulator {
                 self.vm_regs[reg] = v;
             }
         }
-        if (entry.is_void_result || entry.is_class_result)
+        if entry.seed_result
             && (entry.result_reg as usize) < entry.block.num_regs as usize
         {
             self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
@@ -5669,11 +5717,19 @@ impl Simulator {
             this_reg: rc_entry.this_reg,
             result_reg: rc_entry.result_reg,
             coerce: Vec::new(), // no-arg only
-            seed: Value::zero(32),
+            seed: if pre.is_class_result || pre.is_void_result {
+                Value::zero(32)
+            } else if self.return_var_two_state(&pre.return_type, Some(dclass), None) == Some(true) {
+                Value::zero(pre.static_result_width.max(1))
+            } else {
+                Value::new(pre.static_result_width.max(1))
+            },
             result_width: pre.static_result_width,
             result_signed: pre.result_signed,
             is_class_result: pre.is_class_result,
             is_void_result: pre.is_void_result,
+            seed_result: pre.is_void_result || pre.is_class_result
+                || matches!(&*pre.return_type, DataType::TypeReference { .. }),
             accessor: FastAccessor::None,
             writeback: Box::new([]),
             is_pure_leaf: false,
@@ -5758,7 +5814,7 @@ impl Simulator {
         // local seed writes callee registers.
         let caller_regs = self.vm_regs.push_frame(entry.block.num_regs as usize);
         self.vm_regs[entry.this_reg as usize] = Value::from_u64(0, 32);
-        if (entry.is_void_result || entry.is_class_result)
+        if entry.seed_result
             && (entry.result_reg as usize) < entry.block.num_regs as usize
         {
             self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
@@ -6365,7 +6421,7 @@ impl Simulator {
                 self.vm_regs[reg] = v;
             }
         }
-        if (entry.is_void_result || entry.is_class_result) && (entry.result_reg as usize) < num_regs {
+        if entry.seed_result && (entry.result_reg as usize) < num_regs {
             self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
         self.in_function_depth += 1;
@@ -6470,7 +6526,7 @@ impl Simulator {
         if n > ports.len() {
             return false;
         }
-        let plan = self.method_call_plan(&md.method);
+        let plan = self.method_call_plan(&md.class, &md.method);
         if plan.type_gen != self.type_tables_gen || plan.ports.len() < n {
             return false;
         }

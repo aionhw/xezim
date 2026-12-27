@@ -2080,6 +2080,7 @@ impl Simulator {
                             self.sva_default_disable.insert(scope, g);
                             // It governs the whole scope, so assertions
                             // registered before it are covered too.
+                            self.sva_sites_gen += 1;
                             for i in 0..self.sva_sites.len() {
                                 if !self.sva_sites[i].explicit_disable {
                                     let key = self.sva_sites[i].disable_scope.clone();
@@ -2187,7 +2188,7 @@ impl Simulator {
                         let idx = match existing {
                             Some(i) => i,
                             None => {
-                                self.register_sva_site(a, events, body, site_label.as_deref());
+                                self.register_sva_site(a, events, body, site_label.as_deref(), &[]);
                                 self.sva_sites.len() - 1
                             }
                         };

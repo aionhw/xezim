@@ -2251,7 +2251,34 @@ impl Simulator {
                 }
             }
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                stmts.iter().for_each(walk)
+                // §6.19: a packed bound can depend on an enumerator
+                // introduced by an earlier typedef in this lexical block.
+                // Hoisting before the typedef would pick up an outer value.
+                // A typedef in a sibling block must not suppress hoisting.
+                let mut enum_names = Vec::new();
+                for child in stmts {
+                    if let StatementKind::Typedef(td) = &child.kind
+                        && let DataType::Enum(e) = &td.data_type
+                    {
+                        enum_names.extend(e.members.iter().map(|m| m.name.name.as_str()));
+                    }
+                    if !enum_names.is_empty()
+                        && let StatementKind::VarDecl { data_type, .. } = &child.kind
+                        && let DataType::IntegerVector { dimensions, .. }
+                            | DataType::Implicit { dimensions, .. }
+                            | DataType::TypeReference { dimensions, .. } = data_type
+                        && dimensions.iter().any(|dim| match dim {
+                            crate::ast::types::PackedDimension::Range { left, right, .. } => {
+                                enum_names.iter().any(|n| Self::expr_may_name(left, n)
+                                    || Self::expr_may_name(right, n))
+                            }
+                            _ => false,
+                        })
+                    {
+                        continue;
+                    }
+                    walk(child);
+                }
             }
             StatementKind::If {
                 then_stmt,

@@ -3,8 +3,38 @@
 use super::*;
 
 impl<'a> BytecodeCompiler<'a> {
-    pub fn infer_lhs_width_pub(&self, lhs: &Expression) -> u32 {
-        self.infer_lhs_width(lhs)
+    fn array_root_indexes(expr: &Expression) -> Option<(&HierarchicalIdentifier, usize)> {
+        let mut current = expr;
+        let mut selects = 0usize;
+        loop {
+            match &current.kind {
+                ExprKind::Index { expr: base, .. } => {
+                    selects += 1;
+                    current = base;
+                }
+                ExprKind::Paren(inner) => current = inner,
+                ExprKind::Ident(hier) => return Some((hier, selects)),
+                _ => return None,
+            }
+        }
+    }
+
+    /// The context width of a continuous assignment's target, or 0 when it
+    /// is unknown and the assignment must stay in the interpreter (a
+    /// part-select whose bounds do not fold, §11.5.1).
+    pub fn infer_lhs_width_pub(&mut self, lhs: &Expression) -> u32 {
+        let w = self.infer_lhs_width(lhs);
+        if self.lhs_width_unresolved.get() {
+            self.bail("lhs_range_unresolved");
+            return 0;
+        }
+        w
+    }
+
+    /// True when a target met since the compiler was made had a part-select
+    /// whose bounds did not fold (see `infer_lhs_width`).
+    pub fn lhs_width_unresolved(&self) -> bool {
+        self.lhs_width_unresolved.get()
     }
 
     pub(super) fn infer_lhs_width(&self, lhs: &Expression) -> u32 {
@@ -236,7 +266,15 @@ impl<'a> BytecodeCompiler<'a> {
                         Some(ew) => n.saturating_mul(ew),
                         None => n,
                     },
-                    None => 32,
+                    // §11.5.1, §11.6.1: the bounds are constant expressions
+                    // this compiler cannot fold (a size or type cast, a
+                    // parameter wider than 64 bits). A 32-bit guess filled
+                    // `'1` and cut the right-hand side to 32 bits while the
+                    // store wrote the whole range; the statement is refused.
+                    None => {
+                        self.lhs_width_unresolved.set(true);
+                        32
+                    }
                 }
             }
             ExprKind::Concatenation(parts) => parts.iter().map(|p| self.infer_lhs_width(p)).sum(),
@@ -531,25 +569,15 @@ impl<'a> BytecodeCompiler<'a> {
                 if let Some(v) = self.member_constant(e) {
                     return Some(v.is_signed);
                 }
-                self.handle_member_width(base, &member.name)?;
+                if self.handle_member_width(base, &member.name).is_none() {
+                    // Not a class member: a packed member read, which
+                    // stamps the sign `packed_member_read_signed` gives.
+                    return self.packed_member_read_signed(e);
+                }
                 let class = self.method_handle_chain_class(base)?;
                 Some(self.class_field_signed(&class, &member.name))
             }
-            // §7.2.1: a member of a packed-structure element (`a[0].f`) has
-            // its declared type's sign, as the direct member read gives it.
-            ExprKind::MemberAccess(bx_member_access5) => {let (base, member) = (&bx_member_access5.expr, &bx_member_access5.member);
-                let mut root = base.as_ref();
-                while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &root.kind {
-                    root = &**expr;
-                }
-                let ExprKind::Ident(hier) = &root.kind else {
-                    return None;
-                };
-                let (key, layout) = self.packed_struct_layout_for_hier(hier)?;
-                layout.get(&member.name)?;
-                self.packed_member_signed(&key, &member.name)
-                    .or_else(|| self.packed_member_signed(&Self::hier_raw_name(hier), &member.name))
-            }
+            ExprKind::MemberAccess(_) => self.packed_member_read_signed(e),
             // Part-selects, concatenations and replications are UNSIGNED
             // regardless of their operands (§11.8.1).
             ExprKind::Index { .. } if self.packed_named_select_signed(e) => Some(true),
@@ -564,6 +592,12 @@ impl<'a> BytecodeCompiler<'a> {
                     let first = self.array_nd_first_id.and_then(|m| m.get(key.as_str()).map(|x| x.0))
                         .or_else(|| self.signal_name_to_id.get(format!("{key}[{lo}][{col}]").as_str()).copied())?;
                     return Some(self.array_elem_signed(&key, first));
+                }
+                // §7.4.1, §11.8.1: a select of a member reached through
+                // member selects (`a.R[k].d[2]`, `a.R[k].ts[1]`), as its read
+                // stamps it.
+                if let Some(signed) = self.member_select_signed(e) {
+                    return Some(signed);
                 }
                 // §11.8.1: a select inside an element of a one-dimensional
                 // unpacked array (`q[i][3]`) is unsigned, whatever the
@@ -603,6 +637,29 @@ impl<'a> BytecodeCompiler<'a> {
                     && let Some((_, signed)) = self.local_coll_elem_of(h)
                 {
                     return signed;
+                }
+                if let Some((root, selects)) = Self::array_root_indexes(e) {
+                    let dims = self.unpacked_dim_count(root);
+                    if dims > 0 {
+                        let raw = Self::hier_raw_name(root);
+                        if selects > dims {
+                            return Some(false);
+                        }
+                        if selects == dims {
+                            let first = self
+                                .array_first_id
+                                .and_then(|m| m.get(raw.as_str()))
+                                .map(|entry| entry.0)
+                                .or_else(|| {
+                                    self.array_nd_first_id
+                                        .and_then(|m| m.get(raw.as_str()))
+                                        .map(|entry| entry.0)
+                                });
+                            if let Some(first) = first {
+                                return Some(self.array_elem_signed(&raw, first));
+                            }
+                        }
+                    }
                 }
                 if let Some(id) = self.const_multi_dim_array_elem_signal_id(e) {
                     return self.signal_signed.get(id).copied();
@@ -650,6 +707,47 @@ impl<'a> BytecodeCompiler<'a> {
                 // unsigned or unknown.
                 _ => None,
             } },
+            // §11.4.13: a set membership is a 1-bit unsigned result, as an
+            // equality is, whatever the signedness of its operands.
+            ExprKind::Inside(_) => Some(false),
+            // §11.4.14, §11.8.1: a streaming concatenation is unsigned, as
+            // any concatenation is.
+            ExprKind::StreamOp(_) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// §7.2.1, §11.8.1: the sign of a packed member read (`a[0].f`,
+    /// `a.R[k].sd`): its declared type's, from the structure layout of the
+    /// name the container is an element of, or else from the declared-type
+    /// walk. None when neither resolves it. The compiled read
+    /// stamps the sign this gives, so a mixed expression sees the same sign
+    /// at compile time as the value carries at run time.
+    pub(super) fn packed_member_read_signed(&mut self, e: &Expression) -> Option<bool> {
+        let ExprKind::MemberAccess(m) = &e.kind else {
+            return None;
+        };
+        if let Some(hier) = Self::member_base_name(&m.expr)
+            && let Some((key, layout)) = self.packed_struct_layout_for_hier(hier)
+            && layout.get(&m.member.name).is_some()
+            && let Some(signed) = self
+                .packed_member_signed(&key, &m.member.name)
+                .or_else(|| self.packed_member_signed(&Self::hier_raw_name(hier), &m.member.name))
+        {
+            return Some(signed);
+        }
+        self.member_chain_signed(e)
+    }
+
+    /// The name a member's container is an element of (`a` of `a[0]`, or
+    /// of `a` itself), or None when the container is a member (`a.R[k]`).
+    pub(super) fn member_base_name(base: &Expression) -> Option<&HierarchicalIdentifier> {
+        let mut root = base;
+        while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &root.kind {
+            root = &**expr;
+        }
+        match &root.kind {
+            ExprKind::Ident(h) => Some(h),
             _ => None,
         }
     }
@@ -867,6 +965,27 @@ impl<'a> BytecodeCompiler<'a> {
                             .map(|n| (n as u32).max(1))
                     })
             }),
+            // §6.24.1: `int'(x)`, `logic [7:0]'(x)` is as wide as its
+            // integral target type. Without it the width oracle had 0 for
+            // the cast, and a shift took its left operand at that unknown
+            // width: `int'(sb) >> 1` into 64 bits shifted at 32 and
+            // zero-filled the top (§11.4.10, §11.6.1). How the cast is then
+            // extended follows the sign of the whole expression (§11.8.2).
+            "$__xz_type_cast" => match args.first().map(|a| &a.kind) {
+                Some(ExprKind::TypeLiteral(dt))
+                    if matches!(
+                        dt.as_ref(),
+                        crate::ast::types::DataType::IntegerAtom { .. }
+                            | crate::ast::types::DataType::IntegerVector { .. }
+                    ) =>
+                {
+                    Some(
+                        crate::compiler::elaborate::resolve_type_width(dt, self.params, None)
+                            .max(1),
+                    )
+                }
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1260,6 +1379,8 @@ impl<'a> BytecodeCompiler<'a> {
                     .member_coll_elem_index_width(root)
                     .or_else(|| self.multi_dim_unpacked_elem_width(expr).filter(|&w| w > 0))
                     .or_else(|| self.unpacked_elem_select_width(base, index))
+                    // §7.4.1: an element of a member (`a.R[1].t[1][2]`).
+                    .or_else(|| self.member_chain_width(expr))
                     .unwrap_or(1),
                 // `this.base[i]`: the same width sources as the bare
                 // spelling, in the same order — multi-dim packed dims
@@ -1275,7 +1396,12 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 // A collection reached through a handle has the element
                 // width of the receiver's declared class.
-                ExprKind::MemberAccess(_bx_member_access11) => { self.member_coll_elem_width(base).unwrap_or(1) },
+                // §7.4.1: an element of a member with several packed
+                // dimensions (`a.R[1].m[1]`) is that element.
+                ExprKind::MemberAccess(_bx_member_access11) => self
+                    .member_coll_elem_width(base)
+                    .or_else(|| self.member_chain_width(expr))
+                    .unwrap_or(1),
                 _ => 1,
             },
             ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
@@ -1286,8 +1412,10 @@ impl<'a> BytecodeCompiler<'a> {
             // `base.member` in MemberAccess spelling — the same packed-struct
             // member width as the dotted-Ident form above.
             ExprKind::MemberAccess(bx_member_access12) => {let (base, member) = (&bx_member_access12.expr, &bx_member_access12.member);
+                // §7.2.1: a member reached through an element select
+                // (`a.R[k].d`, `u[1].n.h`) has its declared type's width.
                 let ExprKind::Ident(bh) = &base.kind else {
-                    return self.packed_elem_member_width(expr).unwrap_or(0);
+                    return self.member_chain_width(expr).or_else(|| self.packed_elem_member_width(expr)).unwrap_or(0);
                 };
                 let mut h = bh.clone();
                 h.path.push(crate::ast::expr::HierPathSegment {

@@ -483,6 +483,13 @@ impl Simulator {
             ExprKind::SystemCall(bx_system_call) if bx_system_call.name == SVA_SIG_MARKER => {let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
                 return self.sva_sig_read(args);
             }
+            // §16.9.11 / §16.13.5: a `triggered` / `matched` application
+            // in a boolean context reads its end-point site.
+            ExprKind::SystemCall(bx_system_call)
+                if bx_system_call.name == SEQ_ENDPOINT_MARKER =>
+            {
+                return self.seq_endpoint_marker_value(&bx_system_call.args);
+            }
             ExprKind::SystemCall(bx_system_call1) if bx_system_call1.name == VM_INDEX_MARKER => {let _name = &bx_system_call1.name;
                 return self.vm_store_index.clone();
             }
@@ -1310,6 +1317,7 @@ impl Simulator {
                 if hier.path.len() == 2
                     && hier.path[1].selects.is_empty()
                     && !self.module.classes.is_empty()
+                    && !self.starts_with_class(hier)
                     && self
                         .class_member_names()
                         .statics
@@ -1441,8 +1449,15 @@ impl Simulator {
                     && self.bare_name_is_class_channel(hier.path[0].name.name.as_str())
                 {
                     let head = hier.path[0].name.name.as_str();
+                    // §8.23: `C::p.x` starts at the static property of the
+                    // class, not at the variable `C`.
+                    let first = if self.starts_with_class(hier) { 2 } else { 1 };
                     let head_handle = if head == "this" {
                         self.this_stack.last().copied().flatten()
+                    } else if first == 2 {
+                        self.static_prop_key(head, &hier.path[1].name.name)
+                            .and_then(|key| self.class_statics.get(&key)?.to_u64())
+                            .and_then(|h| usize::try_from(h).ok())
                     } else {
                         self.eval_ident_handle(head)
                     };
@@ -1451,11 +1466,11 @@ impl Simulator {
                         let last = hier.path.len() - 1;
                         // (owner, property) when the final hop holds null.
                         let mut null_in: Option<(usize, &str)> = None;
-                        for (k, seg) in hier.path[1..last].iter().enumerate() {
+                        for (k, seg) in hier.path[..last].iter().enumerate().skip(first) {
                             if !ok {
                                 break;
                             }
-                            if k == last - 2 {
+                            if k == last - 1 {
                                 null_in = Some((h, seg.name.name.as_str()));
                             }
                             // §8.9: a static property is a hop too.
@@ -1722,7 +1737,9 @@ impl Simulator {
                     // the declared default instead (e.g.
                     // `object_registry#(T,"base_class")::get_type_name()`
                     // must return the string param `Tname`, not `<unknown>`).
-                    if let Some(v) = self.resolve_value_param_from_spec(name) {
+                    if self.plain_constant_scope(name).is_none()
+                        && let Some(v) = self.resolve_value_param_from_spec(name)
+                    {
                         return v;
                     }
                     // §6.19: an enum member declared in THIS class (or an
@@ -3569,7 +3586,13 @@ impl Simulator {
                         // §11.4.14.1: an unpacked struct streams its members
                         // in declaration order.
                         if let Some((name, su)) = self.stream_struct_operand(p) {
-                            pieces.push(self.stream_struct_bits(&name, &su));
+                            // §6.24.3: a dynamically sized member streams
+                            // its current contents, not one leaf.
+                            pieces.push(if self.struct_streams_member_wise(&su, 0) {
+                                self.struct_member_stream_packed(p, &su)
+                            } else {
+                                self.stream_struct_bits(&name, &su)
+                            });
                             continue;
                         }
                         // An array, a collection or a class object may hold

@@ -3939,7 +3939,7 @@ impl Simulator {
         // a hash of `pkg_ambiguous_names` for every bare name it resolves.
         let pkg_ambiguous_filter = pkg_ambiguous_names
             .iter()
-            .map(|n| crate::compiler::simulator::write_tracking::name_bits(n))
+            .map(|n| crate::compiler::simulator::write_tracking::shape_bits(n))
             .fold(0u64, |acc, bits| acc | bits);
 
         // §9.7: register built-in `process::state` / `std::process::state`
@@ -5874,7 +5874,12 @@ impl Simulator {
             sva_sample_depth: 0,
             sva_preponed_slot: None,
             sva_preponed_sites: 0,
+            sva_preponed_watched: false,
+            sva_preponed_retake: Vec::new(),
+            sva_preponed_counts: [0; 2],
             sva_edge_counts: [0; 3],
+            sva_scan: SvaScan::default(),
+            sva_sites_gen: 0,
             sva_owed: false,
             sva_clk_mask: u64::MAX,
             sva_mc_clocks: None,
@@ -6610,6 +6615,7 @@ impl Simulator {
             prop_width_memo: std::cell::RefCell::new(HashMap::default()),
             struct_member_offset_memo: std::cell::RefCell::new(HashMap::default()),
             instance_packed_types: std::cell::RefCell::new((0, HashMap::default())),
+            top_packed_types: std::cell::RefCell::new((0, HashMap::default())),
             packed_struct_member_memo: std::cell::RefCell::new(HashMap::default()),
             formal_parts_pool: Vec::new(),
             queue_save_pool: Vec::new(),
@@ -6617,6 +6623,9 @@ impl Simulator {
             queue_name_pool: Vec::new(),
             spec_buf_pool: Vec::new(),
             method_plans: std::cell::RefCell::new(HashMap::default()),
+            two_state_name_memo: std::cell::RefCell::new(HashMap::default()),
+            class_scope_memo: std::cell::RefCell::new(HashMap::default()),
+            type_name_index: std::cell::RefCell::new(None),
             meta_frames: Vec::new(),
             meta_pending: 0,
             declaration_typedefs: None,

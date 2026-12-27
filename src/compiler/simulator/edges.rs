@@ -982,6 +982,33 @@ impl Simulator {
         n: usize,
     ) -> (Value, Option<Value>) {
         let sampled_this_slot = self.sampled_watches[widx].last_sample_time == Some(self.time);
+        // §16.13.6: `triggered` samples as its current value, which the
+        // end-point site sets in this slot's Observed region, after the
+        // sampler ran: read the operand live (its other signals at their
+        // Preponed values) rather than from the history front.
+        if Self::sampled_reads_triggered(operand) {
+            let mut saved = self.sampled_watches[widx].slot_values.clone();
+            for (sid, v) in &mut saved {
+                std::mem::swap(&mut self.signal_table[*sid], v);
+            }
+            let op = operand.clone();
+            let cur = self.eval_expr(&op);
+            for (sid, v) in saved.into_iter().rev() {
+                self.signal_table[sid] = v;
+            }
+            let idx = if sampled_this_slot {
+                n
+            } else {
+                n.saturating_sub(1)
+            };
+            let past = if n == 0 {
+                Some(cur.clone())
+            } else {
+                let w = &self.sampled_watches[widx];
+                w.hist.get(idx).or(w.default.as_ref()).cloned()
+            };
+            return (cur, past);
+        }
         // Off the clock's tick the current sample is still the operand's
         // PREPONED value in this slot (§16.5.1), not its live one: an
         // operand written earlier in the slot must not count yet.
@@ -2323,6 +2350,59 @@ impl Simulator {
             .or_default()
             .push((scope.into(), i));
         Some(i)
+    }
+
+    /// §16.13.6: the sampled value of `triggered` is its current value,
+    /// set in the Observed region when the match is found — after the
+    /// Preponed sampler has run. An operand reading it is therefore
+    /// re-evaluated once the assertion sites have ticked.
+    pub(super) fn sampled_reads_triggered(e: &Expression) -> bool {
+        let mut hit = false;
+        Self::walk_operands(e, &mut |x| match &x.kind {
+            ExprKind::SystemCall(bx_system_call)
+                if bx_system_call.name == SEQ_ENDPOINT_MARKER =>
+            {
+                hit = true;
+            }
+            ExprKind::MemberAccess(bx_member_access)
+                if bx_member_access.member.name == "triggered" =>
+            {
+                hit = true;
+            }
+            ExprKind::Ident(h)
+                if h.path.len() >= 2
+                    && h.path.last().is_some_and(|s| s.name.name == "triggered") =>
+            {
+                hit = true;
+            }
+            _ => {}
+        });
+        hit
+    }
+
+    /// §16.13.6: correct this slot's sample of every watch whose operand
+    /// reads `triggered`, now that the end-point sites have ticked. The
+    /// operand's other signals keep their Preponed values.
+    pub(super) fn refresh_triggered_samples(&mut self) {
+        for i in 0..self.sampled_watches.len() {
+            let w = &self.sampled_watches[i];
+            if w.last_sample_time != Some(self.time)
+                || w.hist.is_empty()
+                || !Self::sampled_reads_triggered(&w.expr)
+            {
+                continue;
+            }
+            let mut saved = self.sampled_watches[i].slot_values.clone();
+            for (sid, v) in &mut saved {
+                std::mem::swap(&mut self.signal_table[*sid], v);
+            }
+            let e = self.sampled_watches[i].expr.clone();
+            let sample = self.eval_expr(&e);
+            for (sid, v) in saved.into_iter().rev() {
+                self.signal_table[sid] = v;
+            }
+            self.sampled_watches[i].hist[0] = sample;
+        }
     }
 
     /// Advance each sampled watch whose clock edged this delta: push the

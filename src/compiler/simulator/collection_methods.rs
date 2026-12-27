@@ -5410,17 +5410,31 @@ impl Simulator {
                 // §13.5: a class receiver owns its member even when a module
                 // array has the same leaf name. Hierarchical lookup can fall
                 // back to that leaf, which is not a binding for the full path.
+                // A head that is no variable names a scope: `top.a` is the
+                // top module's own `a` (§23.6).
+                let object = self.eval_ident_handle(head);
                 if !self.bare_name_is_class_channel(head) {
                     let path = self.resolve_hier_name(h);
-                    if path.as_ref() != leaf && self.has_dynamic_array(&path) {
+                    if (path.as_ref() != leaf || object.is_none()) && self.has_dynamic_array(&path)
+                    {
                         return Some(path.into_owned());
                     }
                 }
-                let mut handle = self.eval_ident_handle(head)?;
-                for seg in h.path.iter().take(h.path.len() - 1).skip(1) {
-                    handle = self.member_handle(handle, &seg.name.name)?;
+                let object = h.path[1..h.path.len() - 1]
+                    .iter()
+                    .fold(object, |obj, seg| self.member_handle(obj?, &seg.name.name));
+                if let Some(name) = object.and_then(|obj| self.handle_collection_name(obj, &leaf)) {
+                    name
+                } else {
+                    // §25.9: `o.v.a` of a virtual interface is in the
+                    // instance that is bound to it.
+                    let path = self.resolve_hier_name(h).into_owned();
+                    let (owner, _) = path.rsplit_once('.')?;
+                    if !self.is_interface_instance(owner) || !self.has_dynamic_array(&path) {
+                        return None;
+                    }
+                    path
                 }
-                self.handle_collection_name(handle, &leaf)?
             }
             ExprKind::MemberAccess(bx_member_access16) => {let (expr, member) = (&bx_member_access16.expr, &bx_member_access16.member);
                 if bx_member_access16.scoped

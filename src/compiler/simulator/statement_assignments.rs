@@ -609,13 +609,16 @@ impl Simulator {
             } else {
                 None
             };
-        // First pass: evaluate every item's pattern + guard exactly once,
-        // recording the passing verdicts (index + bindings) so the overlap /
-        // no-match report sees the true counts - the original loop returned on
-        // the first match and never reached the report block for an overlap.
+        // Only `unique`/`unique0` need to inspect every item so the overlap
+        // report can count the matching alternatives. A plain or `priority`
+        // case selects the first passing item (§12.6.1), so later guards must
+        // not be evaluated once that item has been found.
         let mut default_idx: Option<usize> = None;
         let mut match_count = 0usize;
-        let mut scan = unique_priority.is_some();
+        let scan = matches!(
+            unique_priority,
+            Some(UniquePriority::Unique) | Some(UniquePriority::Unique0)
+        );
         struct ItemVerdict {
             idx: usize,
             binds: Vec<(String, Value, Option<DataType>)>,
@@ -646,13 +649,10 @@ impl Simulator {
                 None => true,
             };
             self.pop_pattern_bindings_typed(st);
-            if pass && scan {
-                match_count += 1;
-                if matches!(unique_priority, Some(UniquePriority::Priority)) {
-                    scan = false;
-                }
-            }
             if pass {
+                // A priority match suppresses the no-match diagnostic even
+                // though it ends the scan immediately (§12.6.1).
+                match_count += 1;
                 verdicts.push(ItemVerdict { idx: i, binds });
                 // §12.6.3: later guards may have side effects.
                 if !scan {
@@ -1411,7 +1411,11 @@ impl Simulator {
             let n = self
                 .dyn_name_lookup(bare)
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| self.resolve_hier_name(h).into_owned());
+                .unwrap_or_else(|| {
+                    // §8.25: a specialization has its own static collections.
+                    let n = self.resolve_hier_name(h).into_owned();
+                    self.spec_static_coll_key(&n).into_owned()
+                });
             (self.has_dynamic_array(&n) || self.has_array_entry(&n))
                 .then_some(n)
         } else {

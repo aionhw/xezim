@@ -359,7 +359,11 @@ thread_local! {}
 // passes it whole to method calls, which bind it by name from the frame (§13.5.2, `frame_args`).
 // 5f52: a method reading members of an unpacked-struct input formal (declared, or a type parameter
 // bound to one) compiles, each read leaf a register seeded from the frame (§13.5.2, `frame_leaves`).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f52;
+// 5f53: `$bits` and `$clog2` of constant operands compile to constants (§20.6.2, §20.8.1), and
+// `int'(x)` as an operand of a shift has the width of its target type (§6.24.1).
+// 5f54: selects of members and class properties take their declared ranges, widths and signs, and a
+// local or a formal hides a design signal of its name (§7.4.1, §8.5, §11.8.1, §13.4).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f54;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -432,6 +436,11 @@ const SAMPLED_DEFAULT_MARKER: &str = "$__xz_sampled_default";
 /// A signal of a concurrent assertion resolved at registration: `(<id>)`
 /// reads `signal_table[id]` (see `sva_resolve_signals`).
 const SVA_SIG_MARKER: &str = "$__xz_sva_sig";
+/// §16.9.11 / §16.13.5: a `triggered` / `matched` application in an
+/// assertion body, rewritten to this marker: the end-point site,
+/// whether it is `matched`, and the actuals the match values flow out
+/// into (§16.10).
+const SEQ_ENDPOINT_MARKER: &str = "$__xz_seq_endpoint";
 /// The index of a compiled dynamic-array or queue element store
 /// (`Insn::StoreDynElem`): reads `Simulator::vm_store_index`.
 pub(crate) const VM_INDEX_MARKER: &str = "$__xz_vm_index";
@@ -918,7 +927,11 @@ macro_rules! write_sig {
 // §23.8: CallFreeFunction carries the callee instance scope.
 // §13.5.2: CallMethod and CallScopedMethod carry the actuals bound by name from the frame.
 // §10.6.2: a continuous assign to a select below a member lists its signal as a write.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T2";
+// §9.2.2.2: a struct member or whole array read listed second no longer depends on the slot of
+// the top-level instance it sits in.
+// §11.5.1: a part-select target whose bounds do not fold is not compiled.
+// §7.4.1, §11.8.1: a member reached through an element select has its declared range, width and sign.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T5";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1802,10 +1815,35 @@ pub struct Simulator {
     /// a site registered since adds its own at the next slot. Derived, not
     /// saved: a restored run takes every site's cells again.
     sva_preponed_sites: usize,
+    /// Every signal-table cell of `sva_preponed` is watched (`WATCH_SVA`)
+    /// and holds its value unless a write has queued it since, so a slot
+    /// takes again only the queued cells and `sva_preponed_retake` (§16.5.1).
+    /// Derived, not saved: the watch flags are not either.
+    #[serde(skip)]
+    sva_preponed_watched: bool,
+    /// The cells of `sva_preponed` that no write note reaches: those of the
+    /// memory arena, and the signal-table cells a variable select first
+    /// named once the others were watched whose writes could not be made
+    /// observable then. Taken again at every slot while the others are
+    /// watched.
+    #[serde(skip)]
+    sva_preponed_retake: Vec<usize>,
+    /// Preponed refresh work (`[PROF] sva_preponed cells=… full=… taken=…`):
+    /// slots that compared every cell, and the cells a watched slot took.
+    #[serde(skip)]
+    sva_preponed_counts: [u64; 2],
     /// Assertion edge pass work (`[PROF] sva_site_visits=… sva_event_evals=…
     /// sva_guard_evals=…`): the sites visited, those whose clock events were
     /// evaluated, and the `disable iff` guards evaluated (#1654).
     sva_edge_counts: [u64; 3],
+    /// The sites each assertion clock cell can tick (`SvaScan`). Derived,
+    /// not saved.
+    #[serde(skip)]
+    sva_scan: SvaScan,
+    /// Moves when a site's guard or clocks change after registration, so
+    /// `sva_scan` is built again.
+    #[serde(skip)]
+    sva_sites_gen: u64,
     /// A site's clock event is recorded (`fired`) and not evaluated yet.
     sva_owed: bool,
     /// §16.13: while a multiclocked site steps its attempts, the clocks
@@ -3205,8 +3243,8 @@ pub struct Simulator {
     /// only ones whose bare hoisted entry is ambiguous. Empty for a design
     /// without such a collision, which short-circuits the qualified lookup.
     pkg_ambiguous_names: HashSet<String>,
-    /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two FNV bits each
-    /// (see [`write_tracking::name_bits`]). A leaf whose two bits are not both
+    /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two bits each
+    /// (see [`write_tracking::shape_bits`]). A leaf whose two bits are not both
     /// set in this word names no ambiguous package name, so `resolve_hier_name`
     /// may take its memo without hashing the set. Only ever a false-positive
     /// filter: a saturated word falls back to the exact `contains` lookup.
@@ -4252,6 +4290,14 @@ pub struct Simulator {
     #[serde(skip)]
     #[allow(clippy::type_complexity)]
     instance_packed_types: std::cell::RefCell<(u64, HashMap<Box<str>, Option<LaidOutPackedType>>)>,
+    /// See `top_packed_type`: keyed by the address of a declared type the
+    /// entry holds, valid for the `type_tables_gen` of the first field.
+    #[serde(skip)]
+    #[allow(clippy::type_complexity)]
+    top_packed_types: std::cell::RefCell<(
+        u64,
+        HashMap<usize, (std::rc::Rc<crate::ast::types::DataType>, Option<LaidOutPackedType>)>,
+    )>,
     #[serde(skip)]
     #[allow(clippy::type_complexity)]
     packed_struct_member_memo: std::cell::RefCell<
@@ -4331,6 +4377,16 @@ pub struct Simulator {
     meta_pending: usize,
     /// Call plans by `Arc<ClassMethod>` address (see `MethodCallPlan`).
     method_plans: std::cell::RefCell<HashMap<usize, std::rc::Rc<MethodCallPlan>>>,
+    /// `design_two_state` by bare type name, with the `type_tables_gen` of
+    /// each answer.
+    two_state_name_memo: std::cell::RefCell<HashMap<String, (u64, Option<bool>)>>,
+    /// `class_scope_shared` by class name, with the `type_tables_gen` of
+    /// each answer.
+    class_scope_memo: std::cell::RefCell<HashMap<String, (u64, bool)>>,
+    /// The design's type names by their last name (`TypeNameIndex`), a
+    /// cache that a restored run builds again.
+    #[serde(skip)]
+    type_name_index: std::cell::RefCell<Option<Rc<method_types::TypeNameIndex>>>,
     /// Declaration-scope typedefs before a procedural typedef shadows a name.
     /// The tables share storage until a write (§6.18, §23.9).
     declaration_typedefs: Option<(
