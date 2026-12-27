@@ -810,6 +810,16 @@ impl Simulator {
         !su.packed && !matches!(su.kind, crate::ast::types::StructUnionKind::Union)
     }
 
+    /// Whether `su` is an unpacked struct (kept member-wise) OR an untagged
+    /// union (kept as one shared storage), i.e. any aggregate whose members
+    /// can be written or read individually below a collection element
+    /// (`au[k].m = v`). Tagged unions and packed aggregates are excluded.
+    #[inline]
+    pub(super) fn is_unpacked_agg_elem(su: &crate::ast::types::StructUnionType) -> bool {
+        Self::spreads_member_wise(su)
+            || (matches!(su.kind, crate::ast::types::StructUnionKind::Union) && !su.tagged)
+    }
+
     /// Whether the unpacked structs `a` and `b` have the same members — names,
     /// unpacked dimensions and widths in order — as two uses of one type do.
     pub(super) fn same_struct_shape(
@@ -4508,13 +4518,13 @@ impl Simulator {
         use std::borrow::Cow;
         if let Some(dt) = self.class_member_coll_type(obj_name) {
             return match self.resolve_dt_ref(dt) {
-                DataType::Struct(su) if Self::spreads_member_wise(su) => Some(Cow::Borrowed(su)),
+                DataType::Struct(su) if Self::is_unpacked_agg_elem(su) => Some(Cow::Borrowed(su)),
                 _ => None,
             };
         }
         if let Some(dt) = self.p_elem_type_ref(obj_name) {
             if let DataType::Struct(su) = self.resolve_dt_ref(dt) {
-                if Self::spreads_member_wise(su) {
+                if Self::is_unpacked_agg_elem(su) {
                     return Some(Cow::Borrowed(su));
                 }
             }
@@ -4542,7 +4552,7 @@ impl Simulator {
                             other => other.clone(),
                         };
                         if let DataType::Struct(su) = self.resolve_dt(&resolved) {
-                            if Self::spreads_member_wise(&su) {
+                            if Self::is_unpacked_agg_elem(&su) {
                                 return Some(Cow::Owned(su));
                             }
                         }
@@ -4579,7 +4589,7 @@ impl Simulator {
                                 other => other.clone(),
                             };
                             if let DataType::Struct(su) = self.resolve_dt(&resolved) {
-                                if Self::spreads_member_wise(&su) {
+                                if Self::is_unpacked_agg_elem(&su) {
                                     return Some(Cow::Owned(su));
                                 }
                             }

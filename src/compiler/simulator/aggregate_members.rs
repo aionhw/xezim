@@ -7127,6 +7127,19 @@ impl Simulator {
         if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
             return None;
         }
+        // A whole array or collection is not a single-struct variable: it must
+        // stream element by element through `struct_stream_packed`. Treating a
+        // whole `st_t sa [int]` as one `st_t` would pack its (absent) direct
+        // members as zeros instead of iterating the rows.
+        if let Some(flat) = self.flat_member_name(e) {
+            if self.has_array_entry(&flat)
+                || self.has_assoc_entry(&flat)
+                || self.has_dynamic_array(&flat)
+                || self.has_queue_var(&flat)
+            {
+                return None;
+            }
+        }
         if let Some(local) = self.frame_struct_local(e) {
             return Some(local);
         }
