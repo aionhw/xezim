@@ -281,6 +281,7 @@ mod queue_delete_rows;
 mod formal_shape_queries;
 
 mod assoc_struct_whole_write_entry;
+mod struct_array_member_single_bit_write;
 
 mod assoc_handle_long_keys;
 mod part_select_element_index;
