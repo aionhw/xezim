@@ -811,13 +811,17 @@ impl Simulator {
     }
 
     /// Whether `su` is an unpacked struct (kept member-wise) OR an untagged
-    /// union (kept as one shared storage), i.e. any aggregate whose members
-    /// can be written or read individually below a collection element
-    /// (`au[k].m = v`). Tagged unions and packed aggregates are excluded.
+    /// UNPACKED union (kept as one shared storage), i.e. any aggregate whose
+    /// members can be written or read individually below a collection element
+    /// (`au[k].m = v`). Tagged unions and packed aggregates (packed structs
+    /// and packed unions) are excluded — a packed aggregate is a single
+    /// scalar-like value, not a member-spread aggregate.
     #[inline]
     pub(super) fn is_unpacked_agg_elem(su: &crate::ast::types::StructUnionType) -> bool {
         Self::spreads_member_wise(su)
-            || (matches!(su.kind, crate::ast::types::StructUnionKind::Union) && !su.tagged)
+            || (matches!(su.kind, crate::ast::types::StructUnionKind::Union)
+                && !su.tagged
+                && !su.packed)
     }
 
     /// Whether the unpacked structs `a` and `b` have the same members — names,

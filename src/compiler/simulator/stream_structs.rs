@@ -226,7 +226,7 @@ impl Simulator {
         if !matches!(
             u.kind,
             crate::ast::types::StructUnionKind::Union
-        ) {
+        ) || u.packed {
             return None;
         }
         let fm = u.members.first()?;
