@@ -1731,6 +1731,11 @@ impl Simulator {
             // property, so dispatch to a same-named parameterless
             // function if the class declares one (e.g. `if (port.size < 1)`).
             let cls = self.heap[handle].as_ref().map(|i| i.class_name.to_string());
+            if let Some(cn) = cls.as_deref()
+                && let Some(value) = self.class_enum_member(cn, &member.name)
+            {
+                return value;
+            }
             match cls {
                 Some(cn) if self.class_bare_method(&cn, &member.name) => {
                     let res = self.exec_method_call(handle, &member.name, &[]);

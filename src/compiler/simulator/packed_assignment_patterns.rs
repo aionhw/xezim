@@ -560,6 +560,17 @@ impl Simulator {
         Some(self.exec_packed_assignment_pattern_plan(&plan))
     }
 
+    pub(super) fn type_operator_operand(&mut self, expr: &Expression) -> Option<DataType> {
+        let ExprKind::SystemCall(call) = &expr.kind else { return None };
+        if call.name != "$__xz_type_op" { return None; }
+        let arg = call.args.first()?;
+        match &arg.kind {
+            ExprKind::TypeLiteral(dt) => Some((**dt).clone()),
+            _ => self.expr_type(arg),
+        }
+    }
+
+
     /// Resolve `DataType::TypeReference` produced by `type(expr_or_type)'{...}`.
     pub(super) fn resolve_type_op_datatype(&mut self, ty: &DataType) -> Option<DataType> {
         let DataType::TypeReference {

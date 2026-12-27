@@ -466,6 +466,10 @@ impl Simulator {
                 }
             }
         }
+        // §18.14.1: dynamic threads draw their seeds at creation, before
+        // sibling scheduling can affect which child receives which seed.
+        let stream = self.process_rng(parent).child_stream();
+        self.proc_rng.insert(child, stream);
         self.parent_children.entry(parent).or_default().push(child);
     }
 
@@ -637,6 +641,7 @@ impl Simulator {
         if !self.process_parents.contains_key(&pid) {
             return;
         }
+        self.proc_rng.remove(&pid);
         // These diagnostics may attribute a queued write after its child
         // ends. Annex D.9: a restart can also revive it; origins are not saved.
         if self.checkpoint_requested

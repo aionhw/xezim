@@ -1705,21 +1705,6 @@ impl Simulator {
                 ..
             } = &stmt.kind
             {
-                // IEEE 1800-2023 §12.4.2/.2.1: the unique/unique0/priority
-                // violation check must fire even though the runner selects the
-                // branch directly below (it does not re-enter `exec_statement`).
-                if sv_parser::is_sv2023()
-                    && unique_priority.is_some()
-                    && !Self::cond_uses_pattern_match(condition)
-                    && self.unique_check_enabled(unique_priority.as_ref())
-                {
-                    self.report_unique_priority_if(
-                        unique_priority.as_ref(),
-                        condition,
-                        else_stmt.as_deref(),
-                        stmt.span,
-                    );
-                }
                 // `if (e matches p)` / `if (... &&& ...)` binds pattern variables,
                 // which only `exec_statement` does; evaluating it here would
                 // produce the match result without the bindings. Leave it alone.
@@ -1731,13 +1716,19 @@ impl Simulator {
                     // `$urandom()`, a VPI `$systf`, `i++`) happened twice.
                     // The compiled-condition cache preserves the once-only
                     // contract: the bytecode runs once per activation.
-                    let cond_true = self
-                        .try_eval_process_cond_bytecode(pid, condition)
-                        .unwrap_or_else(|| self.eval_expr(condition).is_true());
-                    let chosen: Option<&Statement> = if cond_true {
+                    let chosen = if sv_parser::is_sv2023()
+                        && unique_priority.is_some()
+                        && self.unique_check_enabled(unique_priority.as_ref())
+                    {
+                        self.select_qualified_if(
+                            unique_priority.as_ref(), condition, then_stmt, else_stmt.as_deref(), stmt.span,
+                        )
+                    } else if self.try_eval_process_cond_bytecode(pid, condition)
+                        .unwrap_or_else(|| self.eval_expr(condition).is_true())
+                    {
                         Some(then_stmt.as_ref())
                     } else {
-                        else_stmt.as_ref().map(|b| b.as_ref())
+                        else_stmt.as_deref()
                     };
                     match chosen {
                         Some(branch) if self.stmt_is_blocking(branch) => {

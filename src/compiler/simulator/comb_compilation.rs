@@ -1176,7 +1176,7 @@ impl Simulator {
         Some(Self::flat_name_ident(name, expr.span))
     }
 
-    fn constant_path_spelling(&self, expr: &Expression) -> Option<(String, bool)> {
+    pub(super) fn constant_path_spelling(&self, expr: &Expression) -> Option<(String, bool)> {
         fn append(
             e: &Expression,
             module: &ElaboratedModule,
@@ -1301,7 +1301,7 @@ impl Simulator {
                 .contains_key(&stored)
                 .then_some(stored);
         }
-        let stored = if rooted.is_none() && self.signal_name_to_id.contains_key(name) {
+        let stored = if self.signal_name_to_id.contains_key(name) {
             name
         } else {
             let short = name.strip_prefix(&self.module.name)?.strip_prefix('.')?;
@@ -2998,6 +2998,27 @@ impl Simulator {
             let frame_local_reads = Self::with_frame_local_reads(|| {
                 Self::collect_expr_reads(&ca.rhs, &self.module, &mut reads)
             });
+            // Lower a constant sequence of member selects once, using the
+            // same declared dimensions and bit offsets as procedural writes.
+            let inner = match &ca.lhs.kind {
+                ExprKind::Index { expr, .. } => Some(expr),
+                ExprKind::RangeSelect(r) => Some(&r.expr),
+                _ => None,
+            };
+            if inner.is_some_and(|e| matches!(e.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_)))
+                && Self::select_indices_all(&ca.lhs, |e| matches!(e.kind, ExprKind::Number(_)))
+                && let Some(Some(bits)) = self.packed_member_select_bits(&ca.lhs)
+                && bits.skip == 0 && bits.width == bits.value_width && bits.width > 0
+            {
+                let span = ca.lhs.span;
+                let base = Self::flat_name_ident(self.name_for_id(bits.id).to_string(), span);
+                ca.lhs = Expression::new(ExprKind::RangeSelect(Box::new(crate::ast::expr::RangeSelectData {
+                    expr: Box::new(base),
+                    kind: crate::ast::expr::RangeKind::Constant,
+                    left: Box::new(Self::int_literal_expr((bits.lo + bits.width - 1) as i64, span)),
+                    right: Box::new(Self::int_literal_expr(bits.lo as i64, span)),
+                })), span);
+            }
             Self::collect_lhs_writes(&ca.lhs, &self.module, &mut writes);
             // Substituted port actuals whose bare name collides with a child
             // declaration arrive ROOT-marked (core rewrite_expr_impl, issue
@@ -3963,24 +3984,26 @@ impl Simulator {
                         }
                     }
                 }
-                // #1284, §10.3.2: an element read of an array stored without
-                // element names (`u.mem[5]`, one of the reads a dynamic index
-                // `u.mem[idx]` stands for) changes at run time, but no
-                // dependency edge can name its cell: the entry re-evaluates
-                // at every settle, as an always block reading one does and
-                // as a top-level read already did. The member-strip fallback
-                // below took it for a member of the instance `u` and
-                // depended on `u`, which no write dirties, so the
-                // assignment kept its first value.
-                if !found
-                    && self.read_names_unnamed_cell(
-                        r,
-                        scope_hint.as_deref(),
-                        ca_lhs_scope.unwrap_or_default(),
-                    )
-                {
-                    unresolved_count += 1;
-                    continue;
+                // Large arrays omit individual names. Resolve literal
+                // indices arithmetically so a same-delta write wakes its reader.
+                if !found && r.ends_with(']') {
+                    let resolve = |name: &str| {
+                        super::signal_map::resolve_array_elem_id(name, &self.array_first_id)
+                            .or_else(|| super::signal_map::resolve_nd_array_elem_id(name, &self.array_nd_first_id))
+                    };
+                    if let Some(id) = resolve(r).or_else(|| scopes.iter().flatten()
+                        .find_map(|scope| resolve(&format!("{scope}.{r}")))) {
+                        if is_packed_id(id) {
+                            read_packed_segs.push(packed_mem::packed_seg_idx(id));
+                        } else {
+                            rids.push(id);
+                        }
+                        continue;
+                    }
+                    if self.read_names_unnamed_cell(r, scope_hint.as_deref(), ca_lhs_scope.unwrap_or_default()) {
+                        unresolved_count += 1;
+                        continue;
+                    }
                 }
                 // Top-prefix strip fallback: `<top>.<rest>` → `<rest>`. Fixes
                 // E902 cross-hierarchical refs that prefix-rewriting in

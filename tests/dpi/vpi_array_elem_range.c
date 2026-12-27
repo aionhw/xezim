@@ -56,6 +56,16 @@ static PLI_INT32 start(p_cb_data d) {
     down = vpi_handle_by_name("top.down", NULL);
     grid = vpi_handle_by_name("top.grid", NULL);
     CHECK(ids && down && grid, "array handles");
+    vpiHandle top = vpi_handle_by_name("top", NULL);
+    vpiHandle it = vpi_iterate(vpiRegArray, top), h;
+    int matched = 0;
+    while (it && (h = vpi_scan(it))) {
+        const char *name = vpi_get_str(vpiFullName, h);
+        if (strcmp(name, "top.descending") && strcmp(name, "top.ascending")) continue;
+        vpiHandle named = vpi_handle_by_name((PLI_BYTE8 *)name, NULL);
+        if (vpi_compare_objects(named, h)) matched++;
+    }
+    CHECK(matched == 2, "array identity in both directions");
     if (!ids || !down || !grid) return 0;
     check_bounds(ids, 0, 3, "ids");
     check_bounds(down, 3, 0, "down");

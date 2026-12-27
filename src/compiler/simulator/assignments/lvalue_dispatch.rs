@@ -131,6 +131,27 @@ impl Simulator {
             }
             return true;
         }
+        // §26.3: a packed member in a package routine belongs to the
+        // declaring package even when the caller has its own struct.
+        if let Some(Some(pkg)) = self.pkg_scope_stack.last()
+            && !self.contested_pkg_vars.is_empty()
+            && matches!(lhs.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
+        {
+            let pkg = pkg.clone();
+            if let Some(flat) = self.flat_member_name(lhs)
+                && let Some((head, field)) = flat.split_once('.')
+                && !self.locals_may_hide(head)
+                && let Some(key) = self.pkg_var_storage(&pkg, head)
+                && let Some((base, off, width)) =
+                    self.packed_struct_member_named(&format!("{key}.{field}"))
+                && let Some(&id) = self.signal_name_to_id.get(base.as_str())
+            {
+                let piece = self.packed_member_piece(&base, field, val.resize_for_assign(width));
+                if let Some(changed) = self.splice_signal_bits(id, off as usize, &piece) {
+                    return changed;
+                }
+            }
+        }
         if !self.module.packages.is_empty() {
             if let Some(stripped) = self.strip_package_lvalue(lhs) {
                 return self.assign_value_inner(&stripped, val);
@@ -2269,6 +2290,22 @@ impl Simulator {
                     }
                     return changed;
                 }
+                // §11.5.1: fit the RHS to the full select before clipping.
+                // A negative starting bit drops the corresponding low bits.
+                let fitted;
+                let val = if !matches!(kind, RangeKind::Constant)
+                    && (matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() > 1)
+                        || matches!(&expr.kind, ExprKind::MemberAccess(_)))
+                {
+                    if msb_i < 0 { return false; }
+                    let width = u32::try_from(ri).unwrap_or(0);
+                    if width == 0 || width > crate::compiler::elaborate::max_packed_width() { return false; }
+                    let full = val.resize_for_assign(width);
+                    fitted = if src_base < 0 {
+                        full.range_select(width as usize - 1, src_base.unsigned_abs() as usize)
+                    } else { full };
+                    &fitted
+                } else { val };
                 // Fall-through for LHS range-select on storage NOT backed by
                 // signal_table — local-stack vars (`logic [3:0] r; r[3:0] = ...`
                 // inside an initial/task), this.<prop> instance fields, and

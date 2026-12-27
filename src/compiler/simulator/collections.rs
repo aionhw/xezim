@@ -1763,6 +1763,28 @@ impl Simulator {
         else {
             return None;
         };
+        // Follow aliases of the whole specialization and of its outer
+        // class before associating positional arguments with parameters.
+        if name.scopes.is_empty() && type_args.is_empty()
+            && let Some(target @ DataType::TypeReference { name: leaf, .. }) =
+                self.module.typedef_types.get(&name.name.name)
+            && leaf.has_scope()
+        {
+            return self.scoped_class_type_args(target);
+        }
+        if let Some(first) = name.scopes.first()
+            && first.type_args.is_empty()
+            && let Some(DataType::TypeReference { name: outer, type_args: args, .. }) =
+                self.module.typedef_types.get(&first.name.name)
+            && !args.is_empty()
+        {
+            let mut expanded = data_type.clone();
+            if let DataType::TypeReference { name, .. } = &mut expanded {
+                name.scopes[0].name = outer.name.clone();
+                name.scopes[0].type_args = args.clone();
+            }
+            return self.scoped_class_type_args(&expanded);
+        }
         if !name.scopes.iter().any(|s| !s.type_args.is_empty()) {
             return None;
         }
@@ -2597,10 +2619,16 @@ impl Simulator {
             ..
         } = dt
         {
+            let scoped = self.scoped_class_type_args(dt);
+            let type_args = scoped.as_ref().unwrap_or(type_args);
             if type_args.is_empty() {
                 return None;
             }
-            let base = tn.name.name.clone();
+            let base = if tn.has_scope() && self.module.classes.contains_key(&tn.qualified()) {
+                tn.qualified()
+            } else {
+                tn.name.name.clone()
+            };
             // The base must resolve to a real class (directly or after one
             // typedef hop, e.g. `this_type` -> `Wrapper`).
             let base = if self.module.classes.contains_key(&base) {
@@ -4723,16 +4751,14 @@ impl Simulator {
     ///      stream (`srandom`/`set_randstate` was called on it). Its sequence is
     ///      therefore independent of the calling thread's — reseeding a thread
     ///      must not perturb an object's stream (§18.14.1);
-    ///   2. the CURRENT PROCESS, if it owns a private stream. This backs
+    ///   2. the CURRENT PROCESS, with its own stream. This backs
     ///      `$urandom`, `$urandom_range`, `shuffle()` and the randcase /
     ///      randsequence draws, so a `process::self().srandom(s)` makes the
     ///      thread's whole subsequent sequence a function of `s` alone,
     ///      independent of the scheduling order of sibling threads;
-    ///   3. otherwise the simulator-wide default stream (historical behaviour:
-    ///      entropy-seeded, or `+seed=<n>`).
     ///
     /// An object with NO private stream draws from the CURRENT PROCESS's stream
-    /// (priority 2, else 3): `process::self().srandom(s)` therefore makes a
+    /// (priority 2): `process::self().srandom(s)` therefore makes a
     /// fresh, otherwise-unseeded object's subsequent `randomize()` reproducible
     /// from `s` alone, exactly as an unseeded object's draw is attributed to its
     /// calling thread (§18.14.1). Only an object with its OWN stream is immune
@@ -4753,11 +4779,11 @@ impl Simulator {
             return self.obj_rng.get_mut(&h).unwrap();
         }
         // No private stream — fall through to the calling process's stream.
-        let pid = self.current_pid;
-        if self.proc_rng.contains_key(&pid) {
-            return self.proc_rng.get_mut(&pid).unwrap();
-        }
-        &mut self.rng
+        self.process_rng(self.current_pid)
+    }
+
+    pub(super) fn process_rng(&mut self, pid: usize) -> &mut SvRng {
+        self.proc_rng.entry(pid).or_insert_with(|| self.rng.process_stream(pid))
     }
 
     /// §18.5.4, §18.13: the `dist` schedules of an object are dealt from its
@@ -4812,7 +4838,7 @@ impl Simulator {
                     self.obj_rng.get(&key).copied()
                 };
                 let stream = existing.unwrap_or_else(|| {
-                    if is_process { self.rng } else { *self.cur_rng() }
+                    if is_process { *self.process_rng(key) } else { *self.cur_rng() }
                 });
                 let state = if is_process {
                     stream.to_state_string()

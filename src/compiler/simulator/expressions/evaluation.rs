@@ -1898,6 +1898,13 @@ impl Simulator {
                     }
                     if hier.path.len() == 2 {
                         let prop = &hier.path[1].name.name;
+                        if !hier.path[1].scoped && hier.path[0].selects.is_empty()
+                            && !self.module.classes.is_empty()
+                            && let Some(class) = self.class_of_var(&hier.path[0].name.name)
+                            && let Some(value) = self.class_enum_member(&class, prop)
+                        {
+                            return value;
+                        }
                         // §8.25: the leading segment may be a class TYPE
                         // PARAMETER (e.g. `T::m_type_name` inside a
                         // parameterized-class method). Resolve it
@@ -2552,6 +2559,14 @@ impl Simulator {
                 }
             }
             ExprKind::Binary { op, left, right } => {
+                // §6.23 Type operator comparisons use matching types.
+                if matches!(op, BinaryOp::Eq | BinaryOp::Neq | BinaryOp::CaseEq | BinaryOp::CaseNeq)
+                    && let Some(lhs) = self.type_operator_operand(left)
+                    && let Some(rhs) = self.type_operator_operand(right)
+                {
+                    let negated = matches!(op, BinaryOp::Neq | BinaryOp::CaseNeq);
+                    return Value::from_u64((self.pattern_type_matches(&lhs, &rhs) ^ negated) as u64, 1);
+                }
                 if matches!(op, BinaryOp::Add | BinaryOp::Sub)
                     && let Some(value) =
                         self.plain_literal_add_sub(*op, left, right, ctx_width, unsigned_context)

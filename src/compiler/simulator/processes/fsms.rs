@@ -411,7 +411,7 @@ impl Simulator {
                             || self
                                 .pending_unique_violations
                                 .iter()
-                                .any(|(p, _, _, _)| *p == pid)
+                                .any(|(p, ..)| *p == pid)
                         {
                             self.delay_pids.insert(pid, t > 0);
                         }
@@ -540,7 +540,7 @@ impl Simulator {
                             || self
                                 .pending_unique_violations
                                 .iter()
-                                .any(|(p, _, _, _)| *p == pid)
+                                .any(|(p, ..)| *p == pid)
                         {
                             self.delay_pids.insert(pid, t > 0);
                         }

@@ -981,6 +981,80 @@ impl<'a> BytecodeCompiler<'a> {
         Some(self.emit_dyn_slice(root_value, lo_reg, width))
     }
 
+    /// §7.4.1: resolve fields below a multidimensional packed member
+    /// at the least-significant element. Every other element has the
+    /// same field offset relative to its own packed slot.
+    pub(super) fn compile_indexed_leaf(&mut self, expr: &Expression) -> Option<RegId> {
+        let mut tail = Vec::new();
+        let mut cur = expr;
+        while let ExprKind::MemberAccess(m) = &cur.kind {
+            tail.push(m.member.name.as_str());
+            cur = &m.expr;
+        }
+        let mut indices = Vec::new();
+        while let ExprKind::Index { expr, index } = &cur.kind {
+            indices.push(index.as_ref());
+            cur = expr;
+        }
+        if tail.is_empty() || indices.len() < 2 || self.frame_bound_target(expr) {
+            return None;
+        }
+        let (hier, member) = match &cur.kind {
+            ExprKind::Ident(h) if h.path.len() > 1 => {
+                let mut root = h.clone();
+                let member = root.path.pop()?.name.name;
+                (*root, member)
+            }
+            ExprKind::MemberAccess(m) => {
+                let ExprKind::Ident(h) = &m.expr.kind else { return None };
+                ((**h).clone(), m.member.name.clone())
+            }
+            _ => return None,
+        };
+        let (key, layout) = self.packed_struct_layout_for_hier(&hier)?;
+        let id = self.lookup_signal_id(&hier)?;
+        if self.lookup_signal_id_by_name(&key) != Some(id) || self.lookup_array_name(&hier).is_some() {
+            return None;
+        }
+        let dims = self.packed_full_dims?.get(&format!("{key}.{member}"))?.to_vec();
+        if dims.len() <= indices.len() { return None; }
+        tail.reverse();
+        let leaf = tail.join(".");
+        let signed = self.packed_member_signed(&key, &format!("{member}.{leaf}"))?;
+        let mut path = member.clone();
+        for &(_, right) in &dims[..indices.len()] {
+            path.push_str(&format!("[{right}]"));
+        }
+        let f = layout.get(&format!("{path}.{leaf}"))?;
+        let stride = dims[indices.len()..].iter()
+            .try_fold(1u64, |a, &(l,r)| a.checked_mul(l.abs_diff(r) + 1))?;
+        let field = layout.get(&member)?;
+        if f.width == 0 || f.offset < field.offset
+            || u64::from(f.offset - field.offset + f.width) > stride
+            || dims.iter().try_fold(1u64, |a, &(l,r)| a.checked_mul(l.abs_diff(r) + 1))?
+                != u64::from(field.width)
+        {
+            return None;
+        }
+        let mut regs = Vec::new();
+        for index in indices.into_iter().rev() {
+            regs.push((index, self.compile_expr(index, 0)?));
+        }
+        let mut offset = self.emit_packed_chain_offset(&dims, regs, false)?;
+        if f.offset != 0 {
+            let base = self.alloc_reg();
+            self.emit(Insn::LoadConst(base, Box::new(Value::from_u64(f.offset as u64, 32))));
+            let sum = self.alloc_reg();
+            self.emit(Insn::Add(sum, base, offset));
+            offset = sum;
+        }
+        let root = self.alloc_reg();
+        self.emit(Insn::LoadSignal(root, as_sig_id(id)));
+        let dest = self.emit_dyn_slice(root, offset, f.width);
+        if signed { self.emit(Insn::SetSigned(dest)); }
+        Some(dest)
+    }
+
     /// Emit a dynamic element/field slice from a packed struct container.
     fn emit_packed_member_slice(
         &mut self,
@@ -1749,11 +1823,16 @@ impl<'a> BytecodeCompiler<'a> {
         if h.root.is_some()
             || h.path.iter().any(|s| !s.selects.is_empty())
             || self.local_var_reg_of(h).is_some()
-            || self.lookup_array_name(h).is_some()
-            || self.is_multi_dim_array(h)
         {
             return false;
         }
+        // Unpacked selectors reach the element and consume none of the
+        // dimensions wrapped around its signed typedef (§7.4.1).
+        let rank = if self.arrays_2d_entry(h).is_some() { 2 }
+            else if self.is_multi_dim_array(h) { return false; }
+            else { usize::from(self.lookup_array_name(h).is_some()) };
+        if selects <= rank { return false; }
+        selects -= rank;
         let raw = Self::hier_raw_name(h);
         if let Some(&depth) = self.named_elem_depth.get(&raw) {
             return depth == Some(selects);

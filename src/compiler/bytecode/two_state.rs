@@ -5214,6 +5214,11 @@ pub fn lower_two_state(
                 } else {
                     gate!("casez pattern not const");
                 };
+                // MaskEq zero-extends. Signed operands of unequal widths
+                // need sign extension in both planes before matching.
+                if sw != pw && sg[*a as usize] && sg[*b as usize] {
+                    gate!("signed wildcard width extension");
+                }
                 let m = ts_mask(sw.max(pw));
                 // Z (val=1,xz=1) is the wildcard for casez; casex also
                 // treats X (val=0,xz=1) as one. A literal X in a casez
@@ -5250,6 +5255,11 @@ pub fn lower_two_state(
                 } else {
                     gate!("casez pattern not const");
                 };
+                // MaskEq zero-extends. Signed operands of unequal widths
+                // need sign extension in both planes before matching.
+                if sw != pw && sg[*a as usize] && sg[*b as usize] {
+                    gate!("signed wildcard width extension");
+                }
                 let m = ts_mask(sw.max(pw));
                 // Z (val=1,xz=1) is the wildcard for casez; casex also
                 // treats X (val=0,xz=1) as one. A literal X in a casez

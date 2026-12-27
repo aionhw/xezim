@@ -113,7 +113,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §13.5.2: PreboundCompiledMethod::frame_formals and the call insns' frame_args.
 // §31: TcCold::site, shared by the checks of an instance.
 // §13.5.2: PreboundCompiledMethod::frame_leaves.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xa8";
+// Pending assertion scopes and delayed bit samples.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xa9";
 
 #[derive(Default)]
 struct Session {
@@ -1547,6 +1548,7 @@ checkpoint_state!(
     queue_elem_ids,
     await_waiters,
     bit_sens_pending,
+    delayed_bit_reads,
     block_scope_saves,
     case_ctl,
     case_ctl_by_entry,

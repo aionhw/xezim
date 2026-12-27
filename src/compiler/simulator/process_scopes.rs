@@ -821,15 +821,19 @@ impl Simulator {
     /// Whether `rename_nested_shadowed` may rename anything in `stmt`: some
     /// collection local named like a claimed name or like an earlier local
     /// of the body (a read-only scan, so a body without one is not cloned).
-    pub(super) fn shadow_rename_possible(stmt: &Statement, claims: &dyn Fn(&str) -> bool) -> bool {
+    pub(super) fn shadow_rename_possible(stmts: &[Statement], claims: &dyn Fn(&str) -> bool) -> bool {
         let mut seen: Vec<&str> = Vec::new();
         let mut hit = false;
-        Self::for_each_decl_name(stmt, &mut |n, dims| {
-            if dims && !hit && (seen.contains(&n) || claims(n)) {
-                hit = true;
-            }
-            seen.push(n);
-        });
+        // The subroutine's outer declarations and inner blocks are
+        // siblings in its item list. Keep their names across statements.
+        for stmt in stmts {
+            Self::for_each_decl_name(stmt, &mut |n, dims| {
+                if dims && !hit && (seen.contains(&n) || claims(n)) {
+                    hit = true;
+                }
+                seen.push(n);
+            });
+        }
         hit
     }
 

@@ -1152,10 +1152,8 @@ impl Simulator {
                     && entry.cold.write_signal_ids.iter().any(|&id| {
                         self.sdf_delays.get(id as usize).copied().unwrap_or(0) > 0
                     });
-                // A packed-array read is polled on every settle because its
-                // cell has no dependency epoch. An implicit array-port
-                // connection still drives only when its source changes;
-                // otherwise polling erases a deposited net value (§38.34).
+                // A packed segment wakes all of its readers. Only redrive
+                // cells whose source changed, preserving deposits (§38.34).
                 let copy_ids = if delay == 0 && matches!(rhs.kind, ExprKind::Index { .. }) {
                     let cell = |e: &Expression| {
                         let (base, idx) = Self::const_elem_ref(e, &self.module)?;
@@ -1166,6 +1164,12 @@ impl Simulator {
                         .filter(|&(_, src)| is_packed_id(src))
                 } else {
                     None
+                };
+                // A parent actual can share its leaf name with the formal.
+                // Use the resolved cell rather than the destination scope.
+                let val = match copy_ids {
+                    Some((_, src)) if !*hdl_delay && runtime.is_none() => self.cell_read(src),
+                    _ => val,
                 };
                 if let Some(ids) = copy_ids {
                     if self.packed_array_copy_values.get(&ids) == Some(&val) {
@@ -3718,6 +3722,14 @@ impl Simulator {
                     {
                         triggered[eidx] = true;
                         next_list.push(eidx);
+                    }
+                }
+                if !self.delayed_bit_reads.is_empty()
+                    && let Some((src, previous)) = self.delayed_bit_reads.get_mut(&eidx)
+                {
+                    let bit = self.signal_table[src.sig_id as usize].get_bit(src.bit as usize);
+                    if previous.replace(bit) == Some(bit) {
+                        continue;
                     }
                 }
                 evaluated_any = true;

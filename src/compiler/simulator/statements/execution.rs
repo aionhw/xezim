@@ -412,21 +412,16 @@ impl Simulator {
                     }
                     return;
                 }
-                // IEEE 1800-2023 §12.4.2/.2.1: the unique/unique0/priority
-                // qualifier applies to the whole if-else-if chain. Pre-pass the
-                // conditions (= the case pre-pass below): report whether more
-                // than one is true (violated unless priority) and whether none
-                // is true with no trailing else (violated for unique/priority).
                 if sv_parser::is_sv2023()
                     && unique_priority.is_some()
                     && self.unique_check_enabled(unique_priority.as_ref())
                 {
-                    self.report_unique_priority_if(
-                        unique_priority.as_ref(),
-                        condition,
-                        else_stmt.as_deref(),
-                        stmt.span,
-                    );
+                    if let Some(selected) = self.select_qualified_if(
+                        unique_priority.as_ref(), condition, then_stmt, else_stmt.as_deref(), stmt.span,
+                    ) {
+                        self.exec_statement(selected);
+                    }
+                    return;
                 }
                 if self.eval_expr(condition).is_true() {
                     self.exec_statement(then_stmt);
@@ -3631,55 +3626,41 @@ impl Simulator {
         self.abort_run();
     }
 
-    /// IEEE 1800-2023 §12.4.2/.2.1: unique/unique0/priority-if violation
-    /// reporting over the whole else-if chain. Called by both the interpreter's
-    /// `StatementKind::If` handler and the process statement runner so a check
-    /// is not lost when the runner selects a branch directly. Evaluates every
-    /// chain condition once (mirroring the `case` pre-pass) and reports an
-    /// overlap (unique/unique0 only) or a no-true-with-no-trailing-else
-    /// (unique/priority only). Pattern-matching chains are left to the
-    /// pattern-if binding path and reported nothing here.
-    pub(crate) fn report_unique_priority_if(
+    /// §12.4.2: share each condition evaluation between selection and
+    /// diagnostics. Only unique/unique0 need to look past a successful arm.
+    pub(crate) fn select_qualified_if<'a>(
         &mut self,
         unique_priority: Option<&UniquePriority>,
-        condition: &Expression,
-        else_stmt: Option<&Statement>,
+        condition: &'a Expression,
+        then_stmt: &'a Statement,
+        else_stmt: Option<&'a Statement>,
         span: crate::ast::Span,
-    ) {
+    ) -> Option<&'a Statement> {
         let mut true_count = 0usize;
-        let mut has_final_else = false;
-        let mut any_matches = false;
-        let (mut c_cond, mut c_else) = (condition, else_stmt);
+        let mut selected = None;
+        let (mut cond, mut arm, mut tail) = (condition, then_stmt, else_stmt);
         loop {
-            if Self::cond_uses_pattern_match(c_cond) {
-                any_matches = true;
-            }
-            if self.eval_expr(c_cond).is_true() {
+            if self.eval_expr(cond).is_true() {
                 true_count += 1;
-            }
-            match c_else {
-                Some(Statement {
-                    kind:
-                        StatementKind::If {
-                            condition: ic,
-                            else_stmt: inner_else,
-                            ..
-                        },
-                    ..
-                }) => {
-                    c_cond = ic;
-                    c_else = inner_else.as_deref();
+                selected.get_or_insert(arm);
+                if matches!(unique_priority, Some(UniquePriority::Priority)) {
+                    return selected;
                 }
-                Some(_) => {
-                    has_final_else = true;
-                    break;
-                }
-                None => break,
             }
+            let Some(Statement {
+                kind: StatementKind::If {
+                    unique_priority: None, condition: next, then_stmt, else_stmt,
+                }, ..
+            }) = tail else { break };
+            // Let the regular statement handler install any pattern bindings.
+            if Self::cond_uses_pattern_match(next) {
+                break;
+            }
+            cond = next;
+            arm = then_stmt;
+            tail = else_stmt.as_deref();
         }
-        if any_matches {
-            return;
-        }
+        let has_final_else = tail.is_some();
         // Only unique/unique0 flag overlapping conditions; a priority-if may
         // overlap (first true wins).
         if true_count > 1
@@ -3726,5 +3707,6 @@ impl Simulator {
                 qual = qual
             ), atype);
         }
+        selected.or(tail)
     }
 }

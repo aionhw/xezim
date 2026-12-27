@@ -1239,10 +1239,15 @@ impl Simulator {
                 .flatten()
             })
             .collect();
+        // A scoped store from an instance must bypass its same-named signal.
+        let instance_leaves: HashSet<_> = module.signals.keys()
+            .filter_map(|key| key.rsplit_once('.').map(|(_, leaf)| leaf))
+            .filter(|leaf| owners.contains_key(leaf)).collect();
         let contested: HashSet<String> = owners
             .into_iter()
             .filter(|(base, n)| {
                 *n >= 2
+                    || instance_leaves.contains(*base)
                     || package_arrays.contains(*base)
                     || module.wildcard_shadowed.contains(*base)
                     || module.foreign_displaced.contains(*base)
@@ -3050,18 +3055,32 @@ impl Simulator {
                 });
                 out
             }
-            // §26.3: module and package subroutine bodies spell `P::m` the
-            // way the process bodies do (see `flatten_pkg_member_refs`).
-            if !module.packages.is_empty() {
-                let pkgs: std::collections::HashSet<String> =
+            // §23.8, §26.3: tasks and functions must use the same
+            // hierarchical signal paths as inlined process bodies.
+            if (!module.packages.is_empty() || !module.instances.is_empty())
+                && (!module.tasks.is_empty() || !module.functions.is_empty())
+            {
+                let mut heads: std::collections::HashSet<String> =
                     module.packages.iter().cloned().collect();
-                let flat = |items: &[Statement]| -> Vec<Statement> {
-                    crate::ast::cache::without_scope_caches(|| {
-                        items
-                            .iter()
-                            .map(|s| super::elaborate::flatten_pkg_member_refs(s, &pkgs))
+                heads.extend(module.instances.iter().filter(|inst| inst.parent.is_empty())
+                    .map(|inst| inst.path.to_string()));
+                let mut flat = |items: &[Statement], ports: &[crate::ast::decl::FunctionPort]| -> Vec<Statement> {
+                    let mut hidden = Vec::new();
+                    for port in ports {
+                        if let Some(n) = heads.take(&port.name.name) { hidden.push(n); }
+                    }
+                    for stmt in items {
+                        Simulator::for_each_decl_name(stmt, &mut |name, _| {
+                            if let Some(n) = heads.take(name) { hidden.push(n); }
+                        });
+                    }
+                    let result = crate::ast::cache::without_scope_caches(|| {
+                        items.iter()
+                            .map(|s| super::elaborate::flatten_scope_member_refs(s, &mut heads))
                             .collect()
-                    })
+                    });
+                    heads.extend(hidden);
+                    result
                 };
                 let mut flat_cache: HashMap<usize, crate::ast::shared_vec::SharedVec<Statement>> =
                     HashMap::default();
@@ -3072,7 +3091,7 @@ impl Simulator {
                     let ptr = std::sync::Arc::as_ptr(td.items.as_arc()) as usize;
                     td.items = flat_cache
                         .entry(ptr)
-                        .or_insert_with(|| flat(&td.items).into())
+                        .or_insert_with(|| flat(&td.items, &td.ports).into())
                         .clone();
                 }
                 let fnames: Vec<String> = module.functions.keys().cloned().collect();
@@ -3090,7 +3109,7 @@ impl Simulator {
                     if let Some(mut fd) = module.functions.remove(&n) {
                         fd.items = flat_cache
                             .entry(ptr)
-                            .or_insert_with(|| flat(&fd.items).into())
+                            .or_insert_with(|| flat(&fd.items, &fd.ports).into())
                             .clone();
                         module.functions.insert(n, fd);
                     }
@@ -3116,7 +3135,7 @@ impl Simulator {
                 bodies.extend(module.final_blocks.iter_mut().map(|b| &mut b.stmt));
                 let mut renamed: Vec<(usize, Statement)> = Vec::new();
                 for (k, b) in bodies.iter().enumerate() {
-                    if !Self::shadow_rename_possible(b, &claims) {
+                    if !Self::shadow_rename_possible(std::slice::from_ref(b), &claims) {
                         continue;
                     }
                     let mut st = (**b).clone();
@@ -3268,7 +3287,7 @@ impl Simulator {
                 let mut needs_shadow = |items: &crate::ast::shared_vec::SharedVec<Statement>| -> bool {
                     let ptr = std::sync::Arc::as_ptr(items.as_arc()) as usize;
                     *shadow_cache.entry(ptr).or_insert_with(|| {
-                        items.iter().any(|s| Self::shadow_rename_possible(s, &claims))
+                        Self::shadow_rename_possible(items, &claims)
                     })
                 };
                 let t_shadow_keys: Vec<String> = module
@@ -6822,6 +6841,7 @@ impl Simulator {
             comb_dep_entries: Vec::new(),
             comb_dep_edges: Vec::new(),
             bit_sens_pending: Vec::new(),
+            delayed_bit_reads: HashMap::default(),
             bit_sens_on: !matches!(std::env::var("XEZIM_BIT_SENS").as_deref(), Ok("0")),
             sens_check: sens_check::SensCheck::from_env(),
             sig_part_read: Vec::new(),

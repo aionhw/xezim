@@ -1324,7 +1324,7 @@ impl Simulator {
     pub(super) fn flush_deferred_reports(&mut self, pid: usize) {
         self.deferred_asserts.retain(|report| report.pid != pid);
         if !self.pending_unique_violations.is_empty() {
-            self.pending_unique_violations.retain(|(p, _, _, _)| *p != pid);
+            self.pending_unique_violations.retain(|(p, ..)| *p != pid);
         }
     }
 
@@ -1534,8 +1534,9 @@ impl Simulator {
         message: String,
         atype: u8,
     ) {
+        let scope = self.instance_relative_scope(&self.m_path());
         self.pending_unique_violations
-            .push((self.current_pid, span, message, atype));
+            .push((self.current_pid, span, message, atype, scope));
     }
 
     /// §12.4.2 / §12.5.3: queue a deferred unique/unique0/priority violation
@@ -1640,9 +1641,9 @@ impl Simulator {
             return;
         }
         let pending = std::mem::take(&mut self.pending_unique_violations);
-        for (_pid, span, msg, _atype) in pending {
+        for (_pid, span, msg, _atype, scope) in pending {
             let loc = self
-                .span_file_line_in(span, None)
+                .span_file_line_in(span, self.scope_src_file(Some(&scope)))
                 .map(|l| format!("{l}: "))
                 .unwrap_or_default();
             self.record_output(format!("{loc}{msg}"));

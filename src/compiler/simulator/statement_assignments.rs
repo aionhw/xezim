@@ -654,6 +654,10 @@ impl Simulator {
             }
             if pass {
                 verdicts.push(ItemVerdict { idx: i, binds });
+                // §12.6.3: later guards may have side effects.
+                if !scan {
+                    break;
+                }
             }
         }
         // Report BEFORE executing the matched arm so an overlapped case still

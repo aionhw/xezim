@@ -3513,6 +3513,13 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     return Some(dest);
                 }
+                let start = self.insns.len();
+                let reg = self.next_reg;
+                if let Some(r) = self.compile_indexed_leaf(expr) {
+                    return Some(r);
+                }
+                self.truncate_insns(start);
+                self.next_reg = reg;
                 if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "Expr_MemberAccess") {
                     return Some(r);
                 }

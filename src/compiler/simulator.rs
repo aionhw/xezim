@@ -1710,9 +1710,9 @@ pub struct Simulator {
     deferred_asserts: Vec<DeferredReport>,
     /// §12.4.2.1 / §12.5.3.1: pending unique/unique0/priority `if`/`case`
     /// violation reports awaiting maturity in the Observed region. Each entry
-    /// is `(pid, message)` so a flush point on `pid` discards only that
+    /// retains the originating scope for control and diagnostics, so a flush point on `pid` discards only that
     /// process's pending reports.
-    pending_unique_violations: Vec<(usize, crate::ast::Span, String, u8)>,
+    pending_unique_violations: Vec<(usize, crate::ast::Span, String, u8, String)>,
     /// §20.12: an assertion control is in force (the control log is not
     /// empty); every assertion path tests only this until then.
     assert_ctl_on: bool,
@@ -3314,16 +3314,10 @@ pub struct Simulator {
     /// class on every static-collection access.
     colliding_static_colls: HashSet<String>,
     colliding_static_colls_ready: bool,
-    /// Default random number generator — the stream used by any object or
-    /// process that has not been given a private one (§18.14).
+    /// Initialization seed for independent static processes (§18.14).
     rng: SvRng,
-    /// §18.14.1 per-PROCESS random stream. Populated lazily: a process only
-    /// gets a private stream once `process::self().srandom()` /
-    /// `.set_randstate()` / `.get_randstate()` is called on it. Until then it
-    /// draws from `rng`, preserving the historical (entropy) behaviour.
-    /// Keyed by pid, so forked threads are independent of each other and of
-    /// their parent — their `$urandom` sequence no longer depends on the
-    /// scheduling order of the other threads.
+    /// Static streams are materialized on demand. Fork children receive
+    /// a seed from their parent at creation.
     proc_rng: HashMap<usize, SvRng>,
     /// §18.14.1/§18.14.2 per-OBJECT random stream, keyed by class handle.
     /// Populated lazily by `obj.srandom(seed)` / `obj.set_randstate(s)` /
@@ -5191,6 +5185,8 @@ pub struct Simulator {
     comb_dep_edges: Vec<DepEdge>,
     /// Entries lowered since the masks were last refined.
     bit_sens_pending: Vec<u32>,
+    // Last evaluated RHS of constant bit-select delay stages (§10.3.3).
+    delayed_bit_reads: HashMap<usize, (BitRef, Option<LogicBit>)>,
     /// XEZIM_BIT_SENS=0 turns the masks off (every dependent triggers).
     bit_sens_on: bool,
     /// XEZIM_SENS_CHECK (debug): run the dependents a change mask skipped

@@ -98,6 +98,18 @@ impl SvRng {
         }
     }
 
+    /// Derive the static process seed from its creation order, independent
+    /// of which process runs first. Keep the first stream reproducible.
+    pub(super) fn process_stream(mut self, pid: usize) -> Self {
+        if pid == 0 { return self; }
+        self.state = self.state.wrapping_add((pid as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        Self::from_seed(self.next_state())
+    }
+
+    pub(super) fn child_stream(&mut self) -> Self {
+        Self::from_seed(self.next_state())
+    }
+
     /// SplitMix64 step.
     fn next_state(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);

@@ -1840,7 +1840,6 @@ impl Simulator {
         };
         if name.has_scope()
             || self.module.classes.contains_key(&name.name.name)
-            || self.module.typedef_types.contains_key(&name.name.name)
         {
             return None;
         }
@@ -2382,7 +2381,13 @@ impl Simulator {
         self.this_stack.push(Some(handle));
         let binding = self.type_param_concrete_in(dt, cname);
         self.this_stack.pop();
-        self.bound_typedef_dt(&binding?)
+        let bound = binding?;
+        self.bound_typedef_dt(&bound).or_else(|| {
+            // An unrelated outer typedef must not supply the formal's
+            // shape when the receiver binds a built-in type of its own.
+            self.module.typedefs.contains_key(&name.name.name)
+                .then(|| self.resolve_type_binding_dt(&bound)).flatten()
+        })
     }
 
     /// §8.25, §13.5.1: classify the method's declared type using its

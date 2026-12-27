@@ -554,6 +554,17 @@ impl<'a> BytecodeCompiler<'a> {
             // regardless of their operands (§11.8.1).
             ExprKind::Index { .. } if self.packed_named_select_signed(e) => Some(true),
             ExprKind::Index { expr, .. } => {
+                // Index expressions do not affect the declared element sign.
+                if let ExprKind::Index {expr: base, index} = &e.kind
+                    && let Some((h, indices)) = self.flatten_index_chain_exprs(base, index)
+                    && indices.len() >= 2
+                    && let Some((key, ((lo, _), (col, _), _))) = self.arrays_2d_entry(h)
+                {
+                    if indices.len() > 2 { return Some(false); }
+                    let first = self.array_nd_first_id.and_then(|m| m.get(key.as_str()).map(|x| x.0))
+                        .or_else(|| self.signal_name_to_id.get(format!("{key}[{lo}][{col}]").as_str()).copied())?;
+                    return Some(self.array_elem_signed(&key, first));
+                }
                 // §11.8.1: a select inside an element of a one-dimensional
                 // unpacked array (`q[i][3]`) is unsigned, whatever the
                 // element's sign: `q[i] + q[i][3]` of `logic signed [15:0]
@@ -1276,7 +1287,7 @@ impl<'a> BytecodeCompiler<'a> {
             // member width as the dotted-Ident form above.
             ExprKind::MemberAccess(bx_member_access12) => {let (base, member) = (&bx_member_access12.expr, &bx_member_access12.member);
                 let ExprKind::Ident(bh) = &base.kind else {
-                    return 0;
+                    return self.packed_elem_member_width(expr).unwrap_or(0);
                 };
                 let mut h = bh.clone();
                 h.path.push(crate::ast::expr::HierPathSegment {

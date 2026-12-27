@@ -53,6 +53,7 @@ fn vpi_array_element_ranges_and_error_record() {
     assert!(!text.contains("FAIL:"), "VPI check failed:\n{text}");
     for line in [
         "CHK|array handles",
+        "CHK|array identity in both directions",
         "CHK|ids [0:3]",
         "CHK|down [3:0]",
         "CHK|grid [0:1]",

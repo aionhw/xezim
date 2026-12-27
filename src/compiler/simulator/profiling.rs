@@ -2208,8 +2208,23 @@ impl Simulator {
                 })
                 .collect();
             self.bit_sens_pending.clear();
+            self.delayed_bit_reads.clear();
             if self.bit_sens_on {
                 for eidx in 0..self.comb_entries.len() {
+                    // Scheduler writes dirty a whole vector. Retain a
+                    // four-state sample for simple delayed bit drivers
+                    // so an unrelated bit cannot retrigger their delay.
+                    let entry = &self.comb_entries[eidx];
+                    if let CombItem::ContAssign { lhs, rhs, delay, delay_exprs: None, .. } = &entry.item
+                        && *delay > 0 && !self.preserve_sdf_wiring && self.sdf_delays.is_empty()
+                        && !entry.has_unresolved_reads && entry.cold.cov.is_none()
+                        && matches!(rhs.kind, ExprKind::Index { .. })
+                        && let Some(src) = self.static_bit_ref(rhs, entry.cold.scope_hint.as_deref())
+                        && entry.cold.read_signal_ids.as_slice() == [src.sig_id]
+                        && self.static_bit_ref(lhs, entry.cold.scope_hint.as_deref()).is_some()
+                    {
+                        self.delayed_bit_reads.insert(eidx, (src, None));
+                    }
                     self.bit_sens_patch(eidx);
                 }
             }

@@ -2114,12 +2114,16 @@ impl Simulator {
                         // dirtied on insertion, replacement and deletion.
                         let assoc_rows = !module.associative_arrays.is_empty()
                             && module.associative_arrays.contains_key(&format!("{name}[{lo}]"));
-                        let suffix = if assoc_rows { ".size" } else { "" };
+                        let collection_rows = assoc_rows || ((!module.queue_vars.is_empty() || !module.dynamic_arrays.is_empty()) && {
+                            let row = format!("{name}[{lo}]");
+                            module.queue_vars.contains(&row) || module.dynamic_arrays.contains(&row)
+                        });
+                        let suffix = if collection_rows { ".size" } else { "" };
                         if let Some(i) = Self::constant_array_index(index, module) {
                             if (*lo..=*hi).contains(&i) {
                                 reads.insert(format!("{name}[{i}]{suffix}"));
                             }
-                        } else if assoc_rows || lo.abs_diff(*hi) < 64 {
+                        } else if collection_rows || lo.abs_diff(*hi) < 64 {
                             for i in *lo..=*hi {
                                 reads.insert(format!("{name}[{i}]{suffix}"));
                             }
@@ -2133,7 +2137,7 @@ impl Simulator {
                     }
                 } else if let Some(elems) = Self::multi_dim_elem_names(base, index, module) {
                     for mut e in elems {
-                        if module.associative_arrays.contains_key(&e) {
+                        if module.associative_arrays.contains_key(&e) || module.queue_vars.contains(&e) || module.dynamic_arrays.contains(&e) {
                             e.push_str(".size");
                         }
                         reads.insert(e);
@@ -2793,6 +2797,15 @@ impl Simulator {
                 step,
                 body,
             } => {
+                // A loop declaration shadows the surrounding signal only in
+                // this frame. Keep free reads from called functions separate.
+                let locals: Vec<_> = init.iter().filter_map(|fi| match fi {
+                    ForInit::VarDecl {name, ..} => Some((&name.name, writes.contains(&name.name),
+                        reads.as_ref().is_some_and(|r| r.contains(&name.name)))),
+                    _ => None,
+                }).collect();
+                let isolate = !locals.is_empty() && reads.is_some() && CALLEE_READS.with(|c| c.borrow().is_none());
+                if isolate { CALLEE_READS.with(|c| c.replace(Some(HashSet::default()))); }
                 for fi in init {
                     match fi {
                         ForInit::Assign { lvalue, rvalue } => {
@@ -2844,6 +2857,14 @@ impl Simulator {
                     writes,
                     arrays.as_deref_mut(),
                 );
+                for (name, written, read) in locals {
+                    if !written { writes.remove(name); }
+                    if !read && let Some(r) = reads.as_deref_mut() { r.remove(name); }
+                }
+                if isolate {
+                    let free = CALLEE_READS.with(|c| c.take()).unwrap_or_default();
+                    if let Some(r) = reads.as_deref_mut() { r.extend(free); }
+                }
             }
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
                 for s in stmts {

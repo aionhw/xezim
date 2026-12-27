@@ -8,6 +8,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- Packed member selects preserve their declared dimensions through array
+  elements, hierarchical paths and reference arguments. Dynamic reads of
+  nested packed fields can run in bytecode. Delayed bit assignments skip
+  updates when another bit of the input vector changes.
+- Class specializations retain enclosing arguments and take precedence over
+  unrelated typedefs. Process random streams are independent. Assertion
+  controls respect scope and violation diagnostics report the source file.
+- UPF queries preserve creation scopes and supply identities. VPI element
+  lookup and iteration agree on descending array indices.
+
 - Coverage controls and queries select a module, instance or hierarchy by
   coverage type. Native JSON databases carry counts for `$coverage_merge`
   and covergroup samples for `$load_coverage_db` (§19.9, §40.3.2). UCIS XML

@@ -2416,6 +2416,20 @@ impl Simulator {
                 }
                 if h.path.len() == 1 {
                     let head = h.path[0].name.name.as_str();
+                    // A ref redirect spells the entire fixed-array cell as
+                    // one name. Its packed element still has the array's type.
+                    if below > 0 && head.ends_with(']')
+                        && let Some((base, label)) = head[..head.len()-1].rsplit_once('[')
+                        && self.has_array_entry(base)
+                        && let Ok(index) = label.parse::<i64>()
+                        && self.module.var_decl_types.contains_key(base)
+                    {
+                        let cell = Expression::new(ExprKind::Index {
+                            expr: Box::new(Self::flat_name_ident(base.to_owned(), expr.span)),
+                            index: Box::new(Self::int_literal_expr(index, expr.span)),
+                        }, expr.span);
+                        return self.declared_packed_access_at(&cell, below);
+                    }
                     if let Some((aname, canon)) = Self::aref_parts(head) {
                         let dt = self.assoc_elem_decl_type(aname)?.clone();
                         let mut unpacked_struct = None;
@@ -2640,7 +2654,10 @@ impl Simulator {
                                 },
                             }
                         }
-                        (None, true, DataType::Struct(su)) if !su.packed => {
+                        (None, _, DataType::Struct(su))
+                            if !su.packed && (is_assoc || self.has_array_entry(&name)
+                                || self.has_queue_var(&name) || self.has_dynamic_array(&name)) =>
+                        {
                             unpacked_struct = Some(su.clone());
                             (DataType::Struct(su.clone()).into(), Vec::new(), 0)
                         }
@@ -2692,6 +2709,7 @@ impl Simulator {
                 let storage = if !is_assoc
                     && !name.contains('.')
                     && (h.root.is_some() || h.path.len() > 1)
+                    && self.name_resolve_hint.borrow().is_some()
                 {
                     format!("{}.{}", self.module.name, name)
                 } else {
@@ -2719,6 +2737,10 @@ impl Simulator {
                     from_unpacked: unpacked > 0,
                     has_packed_or_member: false,
                 })
+            }
+            ExprKind::Ident(h) if self.root_member_select_shape(h) && !Self::hier_has_effect_select(h) => {
+                let chain = self.root_member_select_chain(h, expr.span, false, 0)?;
+                self.declared_packed_access_at(&chain, below)
             }
             ExprKind::Ident(_) => self.class_coll_packed_access(expr, below),
             ExprKind::Paren(inner) => self.declared_packed_access_at(inner, below),
@@ -2963,7 +2985,8 @@ impl Simulator {
                 // of an unpacked struct may also match that spelling, but
                 // must resolve through its own variable or call-frame root.
                 if Self::select_entered_member_shape(expr)
-                    && let Some(name) = self.constant_selected_storage(expr)
+                    && let Some(name) = self.query_hier_storage(expr)
+                        .or_else(|| self.constant_selected_storage(expr))
                     && let Some((owner, _)) = name.rsplit_once('.')
                     && !self.module.struct_members.contains_key(owner)
                     && let Some(access) = self
@@ -3000,9 +3023,27 @@ impl Simulator {
                     for m in &su.members {
                         for d in &m.declarators {
                             if d.name.name == member.name {
-                                if !d.dimensions.is_empty() {
+                                // Whole members of fixed or sequential struct
+                                // elements retain their own port and net storage.
+                                // Only descend into their layout for a further select.
+                                if below == 0 && access.assoc_struct_owner.is_none() {
                                     return None;
                                 }
+                                // Typedef-owned unpacked bounds are resolved by
+                                // the general array member path, in their package.
+                                if let DataType::TypeReference { name, .. } = &m.data_type
+                                    && self.typedef_unpacked_dims_of(&name.qualified()).is_some()
+                                {
+                                    return None;
+                                }
+                                // Unpacked member dimensions precede all packed
+                                // selects on the element, including for queue
+                                // and associative-array struct owners.
+                                access.unpacked_dims = d.dimensions.iter()
+                                    .map(|dim| self.fixed_dim_bounds(dim)
+                                        .map(|b| crate::compiler::elaborate::Dim::Fixed(Some(b))))
+                                    .collect::<Option<Vec<_>>>()?;
+                                access.unpacked = access.unpacked_dims.len();
                                 let next_storage = format!("{}.{}", access.storage, member.name);
                                 if let Some((elem_ty, dims, w)) =
                                     self.declared_packed_type(&m.data_type)
@@ -3219,7 +3260,7 @@ impl Simulator {
             return (self.this_prop_hides(head) && self.coll_member_possible(head))
                 || (has_member && self.chain_member_may_be_coll(expr));
         }
-        if has_member {
+        if has_member || self.root_member_select_shape(h) {
             return true;
         }
         if !self.no_class_objects()
@@ -5195,6 +5236,13 @@ impl Simulator {
                     if matches!(&arg.kind, ExprKind::StringLiteral(s) if s.is_empty()) {
                         return Value::from_u64(8, 32);
                     }
+                    if let ExprKind::Ident(h) = &arg.kind
+                        && h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty()
+                        && let Some(bound) = self.resolve_type_param_binding(&h.path[0].name.name)
+                        && let Some(width) = self.concrete_type_width(&bound)
+                    {
+                        return Value::from_u64(width as u64, 32);
+                    }
                     // §20.6.2, §11.4.14.1: a class type or class handle is
                     // sized by the data members of its object, an associative
                     // array or a collection of collections by its current
@@ -6726,7 +6774,7 @@ impl Simulator {
                 // §18.13.4: the RNG state as an implementation-defined
                 // string (16 hex digits here), round-trippable via
                 // $set_randstate.
-                Value::from_string(&self.rng.to_state_string())
+                Value::from_string(&self.process_rng(self.current_pid).to_state_string())
             }
             "$typename" | "$__xz_scoped_typename" => {
                 // §20.6.1: a typed pattern has the type that prefixes it.

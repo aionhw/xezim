@@ -585,6 +585,21 @@ impl Simulator {
                 while let ExprKind::Index { expr: inner, .. } = &member.kind {
                     member = inner;
                 }
+                // A task formal keeps its declaration even when its
+                // storage is redirected to an unpacked array element.
+                if let ExprKind::MemberAccess(m) = &rs_base.kind
+                    && matches!(m.expr.kind, ExprKind::Ident(_))
+                    && !self.local_stack.is_empty()
+                    && let Some(dt) = self.p_decl_type(&m.expr)
+                    && let DataType::Struct(su) = self.resolve_dt_ref(&dt)
+                    && su.packed
+                    && let Some(field) = su.members.iter().find(|f|
+                        f.declarators.iter().any(|d| d.name.name == m.member.name))
+                    && let Some((_, dims, width)) = self.declared_packed_type(&field.data_type)
+                    && let Some(&(l, r)) = dims.first()
+                {
+                    return count.saturating_mul(width / (l.abs_diff(r) + 1) as u32);
+                }
                 if matches!(member.kind, ExprKind::MemberAccess(_))
                     && self.needs_declared_packed_access(rs_base)
                     && let Some(access) = self.declared_packed_access(rs_base)

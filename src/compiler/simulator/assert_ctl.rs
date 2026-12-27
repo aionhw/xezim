@@ -621,14 +621,15 @@ impl Simulator {
         // priority violation reports of the selected assertion types that
         // have not yet matured (they are still in the process queue).
         if !self.pending_unique_violations.is_empty() {
-            let id = CtlIdent {
-                scope: self.instance_relative_scope(&self.m_path()),
-                label: None,
-                atype: e.atype,
-                dtype: DT_ASSERT,
-            };
-            self.pending_unique_violations
-                .retain(|(_, _, _, at)| !c.selects(e, &id) || *at != e.atype);
+            self.pending_unique_violations.retain(|(_, _, _, atype, scope)| {
+                let id = CtlIdent {
+                    scope: scope.clone(),
+                    label: None,
+                    atype: *atype,
+                    dtype: DT_ASSERT,
+                };
+                !c.selects(e, &id)
+            });
         }
         for i in killed {
             // Each attempt discarded is a cbAssertionKill (Clause 39.4.2).
