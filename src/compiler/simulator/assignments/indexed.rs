@@ -3,6 +3,30 @@
 use super::*;
 
 impl Simulator {
+    /// §7.8.6: a leaf write below a struct-valued associative element
+    /// (`aa[k].v[2] = x`, including a second fixed dimension) must allocate
+    /// that element before the member-leaf write runs. The scalar member path
+    /// initializes the same row; this covers the indexed receiver that path
+    /// does not see.
+    fn ensure_assoc_struct_member_row(&mut self, expr: &Expression) {
+        let row_expr = match &expr.kind {
+            ExprKind::MemberAccess(ma) => ma.expr.as_ref(),
+            ExprKind::Index { expr: inner, .. } => match &inner.kind {
+                ExprKind::MemberAccess(ma) => ma.expr.as_ref(),
+                _ => return,
+            },
+            _ => return,
+        };
+        let Some((elem, Some((base, key)), su)) = self.resolve_assoc_struct_elem(row_expr)
+        else {
+            return;
+        };
+        if !self.is_associative_array(&base) {
+            return;
+        }
+        self.init_assoc_struct_elem_defaults(&base, key, &elem, &su);
+    }
+
     /// Outlined from `assign_value_inner` (see `exec_stmt_blocking_assign`): keeps
     /// the dispatcher's stack frame small.
     #[inline(never)]
@@ -13,6 +37,7 @@ impl Simulator {
         expr: &Box<Expression>,
         index: &Box<Expression>,
     ) -> bool {
+        self.ensure_assoc_struct_member_row(expr);
         if let Some(r) = self.try_string_index_char_write(expr, index, val) {
             return r;
         }
