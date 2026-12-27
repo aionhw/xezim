@@ -1266,6 +1266,22 @@ impl<'a> ConstScope<'a> {
         }
     }
 
+    /// The self-determined width of `e` (§11.6.1) and its value, read with
+    /// its own signedness (§11.8.1), by the evaluator that gives an enum
+    /// member its value. None for a real, an x/z or more than 126 bits. Only
+    /// for an expression that `fold` finds a value for.
+    fn sized_value(&self, e: &Expression) -> Option<(u32, i128)> {
+        let v = xezim_core::elaborate::eval_const_expr_val_env(e, &self.params());
+        if v.is_real || v.has_xz() || !(1..=126).contains(&v.width) {
+            return None;
+        }
+        let mut value = v.to_u128() as i128;
+        if v.is_signed && (value >> (v.width - 1)) & 1 == 1 {
+            value -= 1i128 << v.width;
+        }
+        Some((v.width, value))
+    }
+
     fn value(&self, e: &Expression) -> Option<i64> {
         match self.fold(e) {
             Folded::Value(v) => Some(v),
@@ -1959,11 +1975,19 @@ fn check_enum_values(et: &EnumType, scope: ConstScope, errs: &mut Vec<String>) {
         };
 
         for slot in 0..count {
+            // The width of the initializer, when this slot has one.
+            let mut init_width = None;
             // The initializer applies to the first slot only.
             let val: i128 = if slot == 0 {
                 if let Some(init) = &m.init {
                     match scope.fold(init) {
-                        Folded::Value(v) => v as i128,
+                        Folded::Value(v) => match scope.sized_value(init) {
+                            Some((w, value)) => {
+                                init_width = Some(w);
+                                value
+                            }
+                            None => v as i128,
+                        },
                         Folded::Hidden => return,
                         Folded::NotConstant => {
                             if expr_contains_syscall(init) {
@@ -1984,17 +2008,31 @@ fn check_enum_values(et: &EnumType, scope: ConstScope, errs: &mut Vec<String>) {
             };
 
             let explicit = slot == 0 && m.init.is_some();
-            // A SIZED literal initializer whose declared size fits the base
-            // width is legal even if its signed value looks out of range — the
-            // bits simply wrap into the base type (e.g. `-4'sd1` in a 4-bit
-            // base == 4'b1111). Skip the numeric range check for it; the
-            // sized-literal-width check above already rejects a size *mismatch*.
-            let sized_fits = slot == 0
-                && m.init
-                    .as_ref()
-                    .and_then(sized_literal_size)
-                    .is_some_and(|s| s <= width);
-            if !sized_fits && (val > max || val < min) {
+            // The initializer is cast to the base type, and that is an error
+            // only if the cast discards a bit that matters: a nonzero one for
+            // an unsigned base, one unlike the result's sign bit for a signed
+            // base. An initializer as wide as the base loses none: `3'(R)` is
+            // -4 for a signed `R` of 4, and the member of a 3-bit base is 4.
+            // A negative value narrower than an unsigned base loses none
+            // either, but the elaborator does not sign-extend the member
+            // (§6.24.1), so accepting it would give it a wrong value.
+            // A sized literal that fits is legal (`-4'sd1` in a 4-bit base);
+            // the sized-literal check above rejects a size *mismatch*.
+            let fits = match init_width {
+                Some(w) if w == width => true,
+                Some(w) if w > width && signed => {
+                    let ones = (1i128 << (w - width + 1)) - 1;
+                    val >> (width - 1) == ones
+                }
+                _ => {
+                    slot == 0
+                        && m.init
+                            .as_ref()
+                            .and_then(sized_literal_size)
+                            .is_some_and(|s| s <= width)
+                }
+            };
+            if !fits && (val > max || val < min) {
                 if explicit {
                     if val < 0 {
                         errs.push(format!(
