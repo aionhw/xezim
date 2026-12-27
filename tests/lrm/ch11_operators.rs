@@ -837,6 +837,10 @@ endmodule
 //   * an UNTAGGED union streams/packs as its FIRST member: `{>>{su}}` for
 //     `struct {byte p; union {byte m; int n} u; byte r}` is `0a0b0c`
 //     (u=member m, not the widest member) (§11.4.14.1).
+//   * COLLECTIONS of untagged unions stream each element as that element's
+//     FIRST member: a fixed array `un2[1:0]` with .m=e1/.m=e0 packs
+//     `e1e0`, and an associative `au[int]` with au[7].m=77, au[2].m=22
+//     packs `2277` in index order (§11.4.14.1).
 #[test]
 fn c11_4_14_stream_dynamic_resize_and_union_semantics() {
     check(
@@ -851,6 +855,9 @@ module top;
   typedef struct { byte p; un_t u; byte r; } su_t;
   byte unsigned entries[1:4] = '{8'he1, 8'he2, 8'he3, 8'he4};
   su_t su;
+  logic [15:0] r16;
+  un_t un2[1:0];
+  un_t au [int];
   initial begin
     d = {>>{12'habc}};
     $display("T|resize %0d %h %h", d.size(), d[0], d[1]);
@@ -862,6 +869,12 @@ module top;
     $display("T|below %h %h %h rem=%h", entries[1], entries[2], entries[3], entries[4]);
     su.p = 8'h0a; su.u.m = 8'h0b; su.r = 8'h0c;
     $display("T|union %h", {>>{su}});
+    un2[1].m = 8'he1; un2[0].m = 8'he0;
+    r16 = {>>{un2}};
+    $display("T|fixedarr %h", r16);
+    au[7].m = 8'h77; au[2].m = 8'h22;
+    r16 = {>>{au}};
+    $display("T|assoc %h", r16);
   end
 endmodule
 "#,
@@ -872,6 +885,8 @@ endmodule
             "T|greedy hdr=01 tail=ff d1=4 d2=0 a1 a2 a3 a4",
             "T|below b2 b3 b4 rem=e4",
             "T|union 0a0b0c",
+            "T|fixedarr e1e0",
+            "T|assoc 2277",
         ],
         &[],
     );
