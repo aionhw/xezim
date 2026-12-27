@@ -184,10 +184,23 @@ impl Simulator {
         self.demote_delayed_copies();
     }
 
-    /// Turn the direct copies onto delayed nets into ones that look the
-    /// delay up.
+    /// Turn the direct copies and compiled assignments onto delayed nets into
+    /// ones that look the delay up.
     pub(super) fn demote_delayed_copies(&mut self) {
-        for e in self.comb_entries.iter_mut() {
+        let mut recompiled = Vec::new();
+        for (eidx, e) in self.comb_entries.iter_mut().enumerate() {
+            if let CombItem::CompiledContAssign { compiled } = &mut e.item {
+                let mut any = false;
+                let writes = &e.cold.write_signal_ids;
+                if writes.iter().any(|&w| self.sdf_delays.get(w as usize).is_some_and(|&d| d > 0)) {
+                    for insn in &mut compiled.instructions {
+                        any |= Self::delay_compiled_store(insn, &self.sdf_delays);
+                    }
+                }
+                if any {
+                    recompiled.push(eidx);
+                }
+            }
             if let CombItem::FastDirectCopy { dst_id, src_id } = e.item {
                 if self.sdf_delays.get(dst_id).copied().unwrap_or(0) > 0 {
                     let width = self.signal_widths[dst_id];
@@ -199,6 +212,69 @@ impl Simulator {
                 }
             }
         }
+        for eidx in recompiled {
+            self.drop_comb_plan(eidx);
+        }
+    }
+
+    /// Forget the faster forms of every entry that `delay_compiled_store`
+    /// changed: after a restore they come from the unchanged instructions.
+    pub(super) fn drop_annotated_plans(&mut self) {
+        use super::bytecode::{
+            BlockingAssignDelayedData, BlockingAssignDelayedSliceRegData, Insn,
+        };
+        let annotated = |insn: &Insn| match insn {
+            Insn::BlockingAssignDelayed(d) => d.delay == BlockingAssignDelayedData::ANNOTATED,
+            Insn::BlockingAssignDelayedSliceReg(d) => {
+                d.precision_diff == BlockingAssignDelayedSliceRegData::ANNOTATED
+            }
+            _ => false,
+        };
+        let changed: Vec<usize> = (self.comb_entries.iter().enumerate())
+            .filter(|(_, e)| {
+                matches!(&e.item, CombItem::CompiledContAssign { compiled }
+                    if compiled.instructions.iter().any(annotated))
+            })
+            .map(|(eidx, _)| eidx)
+            .collect();
+        for eidx in changed {
+            self.drop_comb_plan(eidx);
+        }
+    }
+
+    /// §32.9: make a compiled store to a delayed net one that schedules the
+    /// write. Whether it did.
+    fn delay_compiled_store(insn: &mut super::bytecode::Insn, delays: &[u64]) -> bool {
+        use super::bytecode::{
+            BlockingAssignDelayedData, BlockingAssignDelayedSliceRegData, Insn,
+        };
+        let delayed = |id: u32| delays.get(id as usize).is_some_and(|&d| d > 0);
+        let new = match insn {
+            Insn::BlockingAssign(id, value, _) if delayed(*id) => {
+                Insn::BlockingAssignDelayed(BlockingAssignDelayedData::boxed(
+                    *id,
+                    *value,
+                    BlockingAssignDelayedData::ANNOTATED,
+                ))
+            }
+            Insn::BlockingAssignRange(d) if delayed(d.signal_id) => {
+                let (lo, hi) = (d.lo.min(d.hi), d.lo.max(d.hi));
+                let (Ok(lo), Ok(width)) = (u16::try_from(lo), u16::try_from(hi - lo + 1)) else {
+                    return false;
+                };
+                Insn::BlockingAssignDelayedSliceReg(BlockingAssignDelayedSliceRegData::boxed(
+                    d.signal_id,
+                    d.value_reg,
+                    d.value_reg,
+                    lo,
+                    width,
+                    BlockingAssignDelayedSliceRegData::ANNOTATED,
+                ))
+            }
+            _ => return false,
+        };
+        *insn = new;
+        true
     }
 
     /// Every `$name` serviced somewhere by the two runtime dispatchers — the

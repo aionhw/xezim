@@ -39,6 +39,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
+- `$sdf_annotate` delays a net that a compiled continuous assignment or
+  part-select drives, as `--sdf` does (§32.4.4, §32.9).
 - Deleted queue and dynamic array elements return their struct members'
   type defaults. Member writes leave the collection empty (§7.4.6, §7.10.1).
 - Bits of an SDF-delayed net that have drivers of their own each take the

@@ -196,6 +196,42 @@ impl Simulator {
         }
     }
 
+    /// The instructions of entry `eidx` changed: run them on the four-state
+    /// VM, and forget every faster form made from the old ones.
+    pub(super) fn drop_comb_plan(&mut self, eidx: usize) {
+        if let Some(h) = self.ts_hdr.get_mut(eidx) {
+            h.len_kind = 0;
+        }
+        if let Some(slot) = self.ts_comb.get_mut(eidx) {
+            *slot = TsSlot::No;
+        }
+        if eidx >= self.comb_plan.len() {
+            self.comb_plan.resize(eidx + 1, CombPlan::Unresolved);
+        }
+        self.comb_plan[eidx] = CombPlan::Interp;
+        // A sleeping plan would come back when it wakes.
+        for rec in &mut self.ts_sleep_recs {
+            if let Some(r) = rec
+                && r.kind != 2
+                && r.idx as usize == eidx
+            {
+                (r.len_kind, r.plan, r.slot) = (0, None, None);
+            }
+        }
+        #[cfg(feature = "jit")]
+        {
+            if let Some(f) = self.ts_jit_fns.get_mut(eidx) {
+                *f = None;
+            }
+            if let Some(f) = self.comb_tpl_fns.get_mut(eidx) {
+                *f = None;
+            }
+            if let Some(f) = self.comb_jit_fns.get_mut(eidx) {
+                *f = None;
+            }
+        }
+    }
+
     #[inline]
     pub(super) fn note_comb_path(&mut self, eidx: usize, path: usize) {
         if eidx >= self.comb_path_counts.len() {

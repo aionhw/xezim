@@ -1232,6 +1232,8 @@ impl Simulator {
                     *plan = CombPlan::Unresolved;
                 }
             }
+            // This run's native code has no annotated net delays (§32.9).
+            self.drop_annotated_plans();
             self.refill_inline_bits(inline_bits)?;
             refill_in_place(&mut self.signal_has_xz, has_xz, "signal_has_xz")?;
             #[cfg(feature = "jit")]
