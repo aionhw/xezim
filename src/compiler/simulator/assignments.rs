@@ -37,6 +37,16 @@ impl Simulator {
         {
             return changed;
         }
+        // §7.3.2/§11.9: a dot-write into a member of a NAMED tagged union
+        // (`t.Byte = 8'h3C`) validates the active tag against the member at
+        // run time — a legal write replaces that member's payload in place,
+        // a mismatch is a run-time error (not a compile-time one).
+        if self.design_has_tagged_unions()
+            && let Some(changed) = self.try_tagged_union_member_write(lhs, val)
+        {
+            self.settle_after_proc_write();
+            return changed;
+        }
         if matches!(&lhs.kind, ExprKind::MemberAccess(__z)
                 if !matches!(&__z.expr.kind, ExprKind::Ident(h) if h.path.len() == 1))
             || matches!(&lhs.kind, ExprKind::Ident(h) if h.path.len() >= 3)
