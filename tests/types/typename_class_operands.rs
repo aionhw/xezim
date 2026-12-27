@@ -94,3 +94,50 @@ endmodule"#
         ]
     );
 }
+
+/// §8.25, §20.6.1: type queries depend on the declared specialization,
+/// even before construction and with two instances of the same class.
+#[test]
+fn property_type_and_packed_range_follow_specialization() {
+    let msgs = messages(r#"
+module top;
+  class C #(int N = 3, type T = int);
+    logic [N-1:0] pw;
+    T data;
+    function void show();
+      $display("%s %s %s %s", $typename(this.pw), $typename(this.data),
+               $typename(pw), $typename(data));
+    endfunction
+  endclass
+  C#(5, byte) c;
+  C#(7, shortint) b;
+  initial begin
+    $display("%s %s %s %s", $typename(c.pw), $typename(c.data),
+             $typename(b.pw), $typename(b.data));
+    c = new; b = new;
+    c.show(); b.show();
+  end
+endmodule"#);
+    assert_eq!(msgs, [
+        "reg[4:0] byte reg[6:0] shortint",
+        "reg[4:0] byte reg[4:0] byte",
+        "reg[6:0] shortint reg[6:0] shortint",
+    ]);
+}
+
+#[test]
+fn associative_property_retains_its_integral_key() {
+    let msgs = messages(r#"
+module top;
+  class C;
+    int m[int]; int n[byte]; static int s[shortint];
+  endclass
+  C c;
+  initial begin
+    c = new;
+    $display("%s %s %s %s", $typename(c.m), $typename(c.n),
+             $typename(C::s), $typename(c.n[1]));
+  end
+endmodule"#);
+    assert_eq!(msgs, ["int$[int] int$[byte] int$[shortint] int"]);
+}
