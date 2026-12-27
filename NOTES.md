@@ -38,6 +38,20 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Static handles use the owning specialization for construction and
   member access through typedefs (§8.25). `%p` quotes string results
   from built-in methods, conditional expressions and formatting calls.
+- Streaming `{<<S{...}} = rhs` unpack now distributes the INVERSE slice
+  permutation. `reverse_slices` is self-inverse only when the slice size
+  divides the stream width exactly; with a short final partial chunk (a
+  width not a multiple of S) packing and unpacking use genuinely
+different permutations, so a 97-bit stream with `{<<7{}}` previously
+landed the unpack target equal to the pack instead of its inverse
+(§11.4.14.2/§11.4.14.3). New `Value::inverse_slices` reduces to
+`reverse_slices` in the no-remainder case.
+- Collections (fixed arrays, associative arrays, queues) whose element
+type is an untagged union stream each element as its FIRST member only
+(the remaining members are alternate views of the same storage), and an
+assoc-array union element's member write `ua[k].m = v` persists (an
+untagged UNPACKED union is now a member-spread agg element; packed
+unions stay scalar-like) (§11.4.14.1, §7.10).
 
 - Queue element assignments append unpacked structs at the current size.
   Copied queue arguments retain their bounds and interface queues passed by
