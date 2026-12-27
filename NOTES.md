@@ -32,6 +32,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   Cyclic supply handle references now produce a diagnostic.
 - A wide numeric index and its equivalent integer select the same element
   of a fixed-size class array in both interpreted and compiled methods (§7.4.6).
+- Bit-stream casts pack and unpack dynamically sized members member by
+  member: the first queue or dynamic-array member of the destination
+  struct takes the bits the fixed members leave, and a cast from a
+  class handle or an associative array packs its members or entries
+  (§6.24.3, §11.4.14).
 - `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in
   the same time slot (§15.5.4). Static properties in assertions and
   `$sampled` keep their value before the first write in each slot (§16.5.1).

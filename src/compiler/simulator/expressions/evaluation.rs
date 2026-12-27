@@ -3554,7 +3554,13 @@ impl Simulator {
                         // §11.4.14.1: an unpacked struct streams its members
                         // in declaration order.
                         if let Some((name, su)) = self.stream_struct_operand(p) {
-                            pieces.push(self.stream_struct_bits(&name, &su));
+                            // §6.24.3: a dynamically sized member streams
+                            // its current contents, not one leaf.
+                            pieces.push(if self.struct_streams_member_wise(&su, 0) {
+                                self.struct_member_stream_packed(p, &su)
+                            } else {
+                                self.stream_struct_bits(&name, &su)
+                            });
                             continue;
                         }
                         // An array, a collection or a class object may hold

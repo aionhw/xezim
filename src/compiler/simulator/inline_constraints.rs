@@ -586,10 +586,11 @@ impl Simulator {
     }
 
     /// §6.24.3: the operand of a cast to an integral type may be an
-    /// UNPACKED array or queue (`int'(barr)`, `24'(q)`): its elements are
-    /// packed left to right, which is `{>>{operand}}`. The operand read the
-    /// array's container signal instead (0 / stale). None when the cast is
-    /// not such a cast.
+    /// UNPACKED array or queue (`int'(barr)`, `24'(q)`), an unpacked
+    /// struct, a class handle or an associative array: its elements or
+    /// members are packed left to right, which is `{>>{operand}}`. The
+    /// operand read the container signal or the handle id instead.
+    /// None when the cast is not such a cast.
     #[cold]
     #[inline(never)]
     pub(super) fn cast_of_unpacked_operand(
@@ -608,6 +609,46 @@ impl Simulator {
         let a = args.get(1)?;
         if !self.cast_operand_is_unpacked(a) && !self.cast_operand_is_member_wise(a) {
             return None;
+        }
+        // §6.24.3 packs a class handle or an associative array only for a
+        // bit-stream target: a cast to a class type is the §6.24.2 class
+        // cast (the handle itself), and a `string` or real target
+        // converts, it does not pack.
+        if self.assoc_operand_name(a).is_some()
+            || matches!(a.kind, ExprKind::This)
+            || self.operand_is_class_handle(a)
+        {
+            let packs = match name.as_str() {
+                "$__xz_size_cast" => true,
+                "$__xz_type_cast" => match args.first().map(|t| &t.kind) {
+                    Some(ExprKind::TypeLiteral(dt)) => {
+                        !self.dt_is_real(dt)
+                            && !Self::dt_is_class_handle(dt, &self.module)
+                            && !matches!(
+                                self.resolve_dt_ref(dt),
+                                DataType::Simple {
+                                    kind: crate::ast::types::SimpleType::String,
+                                    ..
+                                }
+                            )
+                    }
+                    _ => false,
+                },
+                _ => match args.first().and_then(|t| self.named_cast_key(t)) {
+                    Some(nm) => {
+                        !self.module.classes.contains_key(nm.as_str())
+                            && !self.named_cast_is_string(&nm)
+                            && !self.module.typedef_types.get(&nm).is_some_and(|dt| {
+                                self.dt_is_real(dt)
+                                    || Self::dt_is_class_handle(dt, &self.module)
+                            })
+                    }
+                    None => false,
+                },
+            };
+            if !packs {
+                return None;
+            }
         }
         let mut packed_args = args.to_vec();
         packed_args[1] = Expression::new(
