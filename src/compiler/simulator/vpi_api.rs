@@ -1270,8 +1270,12 @@ fn element_id(sim: &Simulator, view: &ArrayView, idx: &[i64]) -> Option<usize> {
 /// (as `vpi_handle_by_name` has always answered), vpiRegArray / vpiNetArray
 /// for a multi-dimensional array or a sub-array of one.
 fn array_handle(sim: &Simulator, view: &ArrayView) -> Option<VpiHandle> {
+    // Storage and the model iterator identify an unpacked array by its
+    // lowest-index element. A descending declaration must therefore select
+    // that element, not the declared left bound; otherwise the name handle
+    // and iterator handle point to different cells while representing one array.
     let mut first: Vec<i64> = view.fixed.clone();
-    first.extend(view.remaining().iter().map(|&(l, _)| l));
+    first.extend(view.remaining().iter().map(|&(l, r)| l.min(r)));
     let id = element_id(sim, view, &first)?;
     let is_net = sim.module.nets.contains(&view.base);
     let type_code = if view.dims.len() == 1 {

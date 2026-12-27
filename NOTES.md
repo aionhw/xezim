@@ -50,6 +50,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Compiled class methods preserve the handle width in conditional assignments
   and queue pops. A module task takes precedence over a package function
   of the same name, including with wildcard imports (§23.9, §26.3).
+- A descending fixed array found by name and one found by scope iteration use
+  the same lowest-index storage element, so `vpi_compare_objects` recognizes
+  them as the same array (§38.3).
 - Array query functions report the declared packed dimensions of queue,
   dynamic and associative array elements, and the declared range of string
   array properties (§20.7).
