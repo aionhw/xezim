@@ -609,13 +609,16 @@ impl Simulator {
             } else {
                 None
             };
-        // First pass: evaluate every item's pattern + guard exactly once,
-        // recording the passing verdicts (index + bindings) so the overlap /
-        // no-match report sees the true counts - the original loop returned on
-        // the first match and never reached the report block for an overlap.
+        // Only `unique`/`unique0` need to inspect every item so the overlap
+        // report can count the matching alternatives. A plain or `priority`
+        // case selects the first passing item (§12.6.1), so later guards must
+        // not be evaluated once that item has been found.
         let mut default_idx: Option<usize> = None;
         let mut match_count = 0usize;
-        let mut scan = unique_priority.is_some();
+        let scan = matches!(
+            unique_priority,
+            Some(UniquePriority::Unique) | Some(UniquePriority::Unique0)
+        );
         struct ItemVerdict {
             idx: usize,
             binds: Vec<(String, Value, Option<DataType>)>,
@@ -646,14 +649,14 @@ impl Simulator {
                 None => true,
             };
             self.pop_pattern_bindings_typed(st);
-            if pass && scan {
-                match_count += 1;
-                if matches!(unique_priority, Some(UniquePriority::Priority)) {
-                    scan = false;
-                }
-            }
             if pass {
+                if scan {
+                    match_count += 1;
+                }
                 verdicts.push(ItemVerdict { idx: i, binds });
+                if !scan {
+                    break;
+                }
             }
         }
         // Report BEFORE executing the matched arm so an overlapped case still
