@@ -250,3 +250,39 @@ fn loaded_covergroup_coverage_adds_to_type_coverage() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn full_load_validates_all_groups_before_merging_any() {
+    let dir = std::env::temp_dir().join(format!("xezim_cov_atomic_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#"
+module tb;
+  bit x, y;
+  string load, name;
+  initial begin
+    void'($value$plusargs("load=%s", load));
+    void'($value$plusargs("name=%s", name));
+    $load_coverage_db(load);
+    $set_coverage_db_name(name);
+    if (x) y = 1; else y = 0;
+    y = x == 0;
+    $finish;
+  end
+endmodule"#;
+    let flags = "--code-coverage=statement,branch,condition,expression";
+    run_source(&dir, src, &[flags, "+name=base.json"]);
+    let mut db: Value = serde_json::from_slice(&std::fs::read(dir.join("base.json")).unwrap()).unwrap();
+    db["xezim_counts"]["expressions"].as_array_mut().unwrap().push(Value::from(1));
+    std::fs::write(dir.join("bad.json"), serde_json::to_vec(&db).unwrap()).unwrap();
+    let msg = run_source(&dir, src, &[flags, "+name=rejected.json", "+load=bad.json"]);
+    assert!(msg.contains("cannot load 'bad.json'"), "{msg}");
+    run_source(&dir, src, &[flags, "+name=merged.json", "+load=base.json"]);
+    for key in ["statements", "branches", "conditions", "expressions"] {
+        let base = db_counts(&dir, "base.json", key);
+        assert!(base.iter().any(|&v| v > 0), "{key}");
+        assert_eq!(db_counts(&dir, "rejected.json", key), base, "{key}");
+        let doubled: Vec<_> = base.iter().map(|n| n * 2).collect();
+        assert_eq!(db_counts(&dir, "merged.json", key), doubled, "{key}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
