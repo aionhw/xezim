@@ -210,7 +210,7 @@ impl Simulator {
     /// `base #(sig)`. `class row_param #(int W = 16); bit [W-1:0] row;`
     /// declares `W` on the CLASS, so the module table alone cannot resolve
     /// the range. Same argument-then-default walk as `class_parameter_value`.
-    fn class_param_table(
+    pub(super) fn class_param_table(
         &self,
         base: &str,
         sig: &str,

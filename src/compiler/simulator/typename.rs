@@ -971,6 +971,11 @@ impl Simulator {
                     }
                     self.tn_member_of(op, name, &whole)?
                 };
+                if owners.is_empty() && !self.method_local_shadows(name)
+                    && let Some(class) = self.class_context_stack.last().and_then(Option::as_deref)
+                {
+                    self.tn_specialize_property(&mut op.dt, class, name, &whole);
+                }
                 for s in &last.selects {
                     Self::tn_select(&mut op, s);
                 }
@@ -1032,10 +1037,70 @@ impl Simulator {
             }
             _ => None,
         };
-        if let Some(member) = self.tn_member(op, m) {
-            return Some(member);
+        let mut member = self.tn_member(op, m)
+            .or_else(|| self.tn_class_store_operand(e, class.as_deref()?, m))?;
+        if let Some(class) = class {
+            self.tn_specialize_property(&mut member.dt, &class, m, e);
         }
-        self.tn_class_store_operand(e, &class?, m)
+        Some(member)
+    }
+
+    /// §8.25, §20.6.1: resolve the declaration without evaluating the
+    /// receiver. A null handle still has a declared specialization.
+    fn tn_specialize_property(&self, dt: &mut DataType, class: &str, prop: &str, e: &Expression) {
+        if !matches!(dt, DataType::TypeReference { .. } | DataType::IntegerVector { .. })
+            || !self.class_is_parameterized(class)
+        {
+            return;
+        }
+        let Some(cd) = self.module.classes.get(class) else { return };
+        if !cd.property_types.contains_key(prop) {
+            return;
+        }
+        let spec = match &e.kind {
+            ExprKind::Ident(h) if h.path.len() == 2 => {
+                let root = &h.path[0].name.name;
+                if root == "this" {
+                    self.lexical_value_spec()
+                } else {
+                    self.declared_class_spec(root, None).and_then(|(_, spec)| spec)
+                        .or_else(|| self.resolve_typedef_spec(root))
+                }
+            }
+            ExprKind::Ident(h) if h.path.len() == 1 => self.lexical_value_spec(),
+            ExprKind::MemberAccess(access) => match &access.expr.kind {
+                ExprKind::This => self.lexical_value_spec(),
+                ExprKind::Ident(h) if h.path.len() == 1 =>
+                    self.declared_class_spec(&h.path[0].name.name, None).and_then(|(_, spec)| spec),
+                ExprKind::Specialization(_) => Self::extract_call_spec(e)
+                    .map(|(_, sig)| (class.to_string(), self.canonicalize_spec_sig(class, &sig))),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((base, sig)) = spec.as_ref().filter(|(base, _)| base == class) else { return };
+        if let Some(bound) = self.bind_type_params_in(dt, &|n| {
+            cd.type_param_names.iter().any(|p| p == n)
+                .then(|| self.resolve_type_param_with(n, &spec)).flatten()
+        }) {
+            *dt = bound;
+        }
+        if let DataType::IntegerVector { dimensions, .. } = dt
+            && !dimensions.is_empty()
+            && let Some(params) = self.class_param_table(base, sig, class)
+        {
+            for dim in dimensions {
+                if let PackedDimension::Range { left, right, span } = dim
+                    && let (Some(l), Some(r)) = (
+                        super::elaborate::const_eval_i64_with_params(left, Some(&params)),
+                        super::elaborate::const_eval_i64_with_params(right, Some(&params)),
+                    )
+                {
+                    **left = Self::int_lit_expr(l, *span);
+                    **right = Self::int_lit_expr(r, *span);
+                }
+            }
+        }
     }
 
     /// Whether `class` declares or inherits `name` as a property with
@@ -1082,6 +1147,14 @@ impl Simulator {
                     || self.class_property_decl_type(cur?, m).is_some()
                 {
                     return None;
+                }
+                if let Some(key @ DataType::IntegerAtom { .. }) = cd.assoc_key_decl_types.get(m) {
+                    return Some(TnOperand {
+                        dt: cd.property_types.get(m)?.clone(),
+                        dims: vec![TnDim::Assoc(self.tn_base_text(key, false)?)],
+                        packed_member: false,
+                        vec_selects: Vec::new(),
+                    });
                 }
                 dt = cd.property_types.get(m).cloned();
                 break;
