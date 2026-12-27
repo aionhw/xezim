@@ -211,9 +211,8 @@ impl<'a> BytecodeCompiler<'a> {
         let slot = self.next_foreach_slot();
         let var_reg = self.alloc_reg();
         let ok = self.alloc_reg();
-        // A queue or dynamic array index is the 32-bit unsigned Value
-        // ForeachKeys makes for a store without key facts; typed, a
-        // statement fallback in the body can carry it.
+        // A queue or dynamic array index is an `int` (`foreach_key_type`);
+        // typed, a statement fallback in the body can carry it.
         let dense = !Self::split_local_coll_key(&coll).is_some()
             && self
                 .coll_owner_class(base_expr.as_ref())
@@ -224,7 +223,7 @@ impl<'a> BytecodeCompiler<'a> {
                 var_reg,
                 LocalKind::Int {
                     width: 32,
-                    signed: false,
+                    signed: true,
                     two_state: true,
                 },
             );

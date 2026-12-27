@@ -363,7 +363,8 @@ thread_local! {}
 // `int'(x)` as an operand of a shift has the width of its target type (§6.24.1).
 // 5f54: selects of members and class properties take their declared ranges, widths and signs, and a
 // local or a formal hides a design signal of its name (§7.4.1, §8.5, §11.8.1, §13.4).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f54;
+// 5f58: the variable of a `foreach` over a class's queue or dynamic array is an `int` (§12.7.3).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f58;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

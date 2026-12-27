@@ -3075,6 +3075,14 @@ impl Simulator {
         }
     }
 
+    /// §12.7.3: the width and signedness of a `foreach` variable over the
+    /// collection `name`: the index type of an associative array, else `int`.
+    /// Unsigned, `i - 1 < 0` was never true in a loop over a class's array.
+    pub(super) fn foreach_key_type(&self, name: &str) -> (u32, bool) {
+        self.assoc_index_width_for(name)
+            .unwrap_or_else(|| (32, !self.is_associative_array(name)))
+    }
+
     /// Resolve the declared INDEX (key) width + signedness for an
     /// associative array, whether it lives at module scope (`name` in
     /// `module.assoc_index_widths`) or as a per-instance class property
@@ -5683,7 +5691,7 @@ impl Simulator {
             } else {
                 None
             };
-            let kw = self.assoc_index_width_for(&an).unwrap_or((32, false));
+            let kw = self.foreach_key_type(&an);
             let store = self.is_associative_array(&an).then(|| an.clone());
             return Some((keys, is_str, None, live, kw, store));
         }
