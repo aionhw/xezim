@@ -94,3 +94,28 @@ endmodule
         ["ok=20 20 20 20 good=20 20 20 20", "mixed negative x: 1"]
     );
 }
+
+#[test]
+fn zero_product_respects_comparison_width() {
+    let src = r#"
+class factors;
+  rand bit [3:0] x, y;
+  constraint c {
+    y == 1;
+    x != 0;
+    (x - 4'd0) * (y + 4'd1) == 4'd0;
+    8'd0 == (y + 4'd1) * (x - 4'd8);
+  }
+endclass
+module top;
+  initial begin
+    factors f = new;
+    int ok = f.randomize();
+    $display("ok=%0d x=%0d y=%0d", ok, f.x, f.y);
+  end
+endmodule
+"#;
+    let sim = simulate(src, 1000).expect("simulate product constraints");
+    let out: Vec<_> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert_eq!(out, ["ok=1 x=8 y=1"]);
+}

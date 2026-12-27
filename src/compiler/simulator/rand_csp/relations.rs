@@ -1023,6 +1023,33 @@ impl Simulator {
             operand
         };
         let (a, b) = (widen_const(left, a, wl), widen_const(right, b, wr));
+        // §11.8.2: multiplication is modulo 2^w. A nonzero factor
+        // can be discarded in a comparison to zero only if no nonzero
+        // product can wrap to zero. Use the full operand domains, so the
+        // reduction remains valid under implication and backtracking.
+        let reduce = |product: Ae, target: &Ae| {
+            let bounds = |factor: &Ae| {
+                let mut cx = LinCx::new(csp);
+                let mut fits = Vec::new();
+                let lin = Self::csp_lin(factor, w, s, &mut fits, &mut cx)?;
+                if !fits.is_empty() { return None; }
+                cx.range(&lin)
+            };
+            if matches!(op, BinaryOp::Eq | BinaryOp::Neq)
+                && matches!(target, Ae::Const(v) if v.to_u64() == Some(0))
+                && let Ae::Mul(x, y) = &product
+                && let (Some((xl, xh)), Some((yl, yh))) = (bounds(x), bounds(y))
+                && xl.unsigned_abs().max(xh.unsigned_abs())
+                    .checked_mul(yl.unsigned_abs().max(yh.unsigned_abs()))
+                    .is_some_and(|limit| limit < (1u128 << w))
+            {
+                if yl > 0 || yh < 0 { return (**x).clone(); }
+                if xl > 0 || xh < 0 { return (**y).clone(); }
+            }
+            product
+        };
+        let a = reduce(a, &b);
+        let b = reduce(b, &a);
         let mut fits = Vec::new();
         let mut cx = LinCx::new(csp);
         cx.dividend_neg.clone_from(&env.dividend_neg);
