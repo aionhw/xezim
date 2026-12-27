@@ -1,5 +1,5 @@
-//! `--control <socket>`: run control over a Unix socket, for the xezim-wave
-//! console. The simulator listens, accepts one client, and stops at the end of
+//! `--control <socket>`: run control over a Unix socket.
+//! The simulator listens, accepts one client, and stops at the end of
 //! a time slot (the safe point `--save-at` uses) to take line commands:
 //!
 //! ```text

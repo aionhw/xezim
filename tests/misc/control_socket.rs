@@ -1,4 +1,4 @@
-//! `--control <socket>`: run control for the xezim-wave console.
+//! `--control <socket>`: run control over a Unix socket.
 //!
 //! The simulator waits for one client before time 0, stops at the end of a
 //! time slot (the safe point `--save-at` uses, IEEE 1800-2023 §21.7.1 /

@@ -876,9 +876,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 - Preserve the terminating signal's exit status when saving the transcript
   with `--tee`.
-- Open FST dumps in the optional `xezim-wave` viewer or launch a live view
-  with `--gui`. FST scopes identify their design units. The `--control`
-  option uses a Unix socket for run control and signal inspection.
+- FST scopes identify their design units. The `--control` option uses a
+  Unix socket for run control and signal inspection.
 - Collect atomic guard outcomes with `--code-coverage=condition`.
 - Use `--relax-format-zero-pad` to enable zero fill for C-style decimal
   widths such as `%02d`. The default follows IEEE 1800 §21.2.1.3.
