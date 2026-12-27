@@ -3037,8 +3037,8 @@ impl Simulator {
         Some((mdt, udims))
     }
 
-    /// The declared type and fixed unpacked dimensions of property `prop` of
-    /// class `cn` or an ancestor; `None` for a queue, dynamic, associative or
+    /// The declared type and (left, right) fixed unpacked dimensions of property
+    /// `prop` of class `cn` or an ancestor; `None` for a queue, dynamic, associative or
     /// parameter-sized property.
     pub(super) fn class_property_decl_type(
         &self,
@@ -3073,12 +3073,15 @@ impl Simulator {
                 } else if let Some(&(_, lo, hi, _)) =
                     cd.static_fixed_arrays.iter().find(|(n, ..)| n == prop)
                 {
-                    match cd.array_prop_decl_dims.get(prop) {
-                        Some(dims) if dims.len() == 1 => dims.clone(),
-                        _ => vec![(lo, hi)],
-                    }
+                    vec![(lo, hi)]
                 } else {
                     Vec::new()
+                };
+                // §7.4.2: those tables hold (low, high); a descending
+                // dimension keeps its declared direction here.
+                let udims = match cd.array_prop_decl_dims.get(prop) {
+                    Some(dims) if dims.len() == udims.len() => dims.clone(),
+                    _ => udims,
                 };
                 return Some((cd.property_types.get(prop)?.clone(), udims));
             }
