@@ -401,6 +401,7 @@ mod declaration_order_snapshots;
 
 mod shared_procedural_bodies;
 mod deferred_assertion_counts;
+mod procedural_assertion_flush_disable;
 
 mod stringify_macro_chain;
 
