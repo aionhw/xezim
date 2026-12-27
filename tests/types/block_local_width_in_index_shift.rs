@@ -31,7 +31,9 @@ module tb;
   always_comb for (int i = 0; i < 4; ++i) shl6[i] = arr[i << 6];
   always_comb for (int i = 0; i < 4; ++i) shl1[i] = arr[i << 1];
   always_comb for (int i = 0; i < 4; ++i) mul [i] = arr[i * 64];
-  always_comb for (int i = 0; i < 4; ++i) cast[i] = arr[8'(i << 6)];
+  // A size cast keeps the sign of `int i` (§6.24.1): `8'(i << 6)` is -128
+  // for i = 2 and names no element (§7.4.6). `unsigned'` indexes with the bits.
+  always_comb for (int i = 0; i < 4; ++i) cast[i] = arr[8'(unsigned'(i) << 6)];
   always_comb for (int i = 0; i < 4; ++i) sum [i] = arr[(i << 6) + off[5:0]];
   always_comb for (int i = 0; i < 4; ++i) begin
     int t; t = (i << 6) + off[5:0]; tmp[i] = arr[t];

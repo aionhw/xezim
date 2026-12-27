@@ -620,11 +620,14 @@ pub enum TsInsn {
         mask: u64,
     },
     /// `sig[i +: w] = s` at a run-time offset; a slice past the signal
-    /// aborts to the four-state re-run.
+    /// aborts to the four-state re-run. `iw` is the width of a signed offset
+    /// and 0 for an unsigned one: the x-plane executor, which can't abort,
+    /// writes the bits inside the signal.
     RangeStoreDyn {
         sig: u32,
         i: u16,
         s: u16,
+        iw: u8,
         w: u16,
         sw: u32,
         mask: u64,
@@ -634,6 +637,7 @@ pub enum TsInsn {
         sig: u32,
         i: u16,
         s: u16,
+        iw: u8,
         w: u16,
         sw: u32,
         mask: u64,
@@ -6215,7 +6219,8 @@ pub fn lower_two_state(
                 if xc[*r as usize].is_some() || wfill[*r as usize].is_some() {
                     gate!("x-const dyn range store");
                 }
-                narrow_reg!(rw, *lo, "wide range offset");
+                let lw = narrow_reg!(rw, *lo, "wide range offset");
+                let iw = if mn!(*lo) { lw as u8 } else { 0 };
                 let cw = narrow_reg!(rw, *r, "wide store source");
                 if cw < w && mn!(*r) {
                     gate!("signed widening (dyn range store)");
@@ -6232,6 +6237,7 @@ pub fn lower_two_state(
                         sig,
                         i,
                         s,
+                        iw,
                         w: w16,
                         sw,
                         mask,
@@ -6241,6 +6247,7 @@ pub fn lower_two_state(
                         sig,
                         i,
                         s,
+                        iw,
                         w: w16,
                         sw,
                         mask,
@@ -6291,7 +6298,8 @@ pub fn lower_two_state(
                 if xc[*r as usize].is_some() || wfill[*r as usize].is_some() {
                     gate!("x-const dyn range store");
                 }
-                narrow_reg!(rw, *lo, "wide range offset");
+                let lw = narrow_reg!(rw, *lo, "wide range offset");
+                let iw = if mn!(*lo) { lw as u8 } else { 0 };
                 let cw = narrow_reg!(rw, *r, "wide store source");
                 if cw < w && mn!(*r) {
                     gate!("signed widening (dyn range store)");
@@ -6308,6 +6316,7 @@ pub fn lower_two_state(
                         sig,
                         i,
                         s,
+                        iw,
                         w: w16,
                         sw,
                         mask,
@@ -6317,6 +6326,7 @@ pub fn lower_two_state(
                         sig,
                         i,
                         s,
+                        iw,
                         w: w16,
                         sw,
                         mask,

@@ -1855,7 +1855,9 @@ impl Simulator {
                 let Some(label) = idx_val.to_index() else {
                     return false;
                 };
-                if self.fixed_array_has_label(&name, label) == Some(false) {
+                // A dynamic array has no negative index: `d[k]` with `k = -1`
+                // of `logic signed [1:0] k` wrote `d[3]`.
+                if !self.fixed_array_has_label(&name, label).unwrap_or(label >= 0) {
                     return false;
                 }
                 // Compact-resolver fast path for 1D arrays: compute
@@ -1864,9 +1866,8 @@ impl Simulator {
                 // array elements are no longer materialised as
                 // per-element entries in signal_name_to_id.
                 if let Some(&(first_id, lo, hi)) = self.array_first_id.get(name.as_ref()) {
-                    let idx = idx_val.to_u64().unwrap_or(0) as i64;
-                    if idx >= lo && idx <= hi {
-                        let id = first_id + (idx - lo) as usize;
+                    if label >= lo && label <= hi {
+                        let id = first_id + (label - lo) as usize;
                         if is_packed_id(id) {
                             return self.fast_signal_write_id(id, val);
                         }
@@ -2154,8 +2155,12 @@ impl Simulator {
                     }
                 }
             }
-            // Fall back to bit select assignment
-            let idx = idx_val.to_u64().unwrap_or(0) as usize;
+            // Fall back to bit select assignment. §11.5.1: an index that is
+            // x or negative selects no bit. Read unsigned, `k = -1` of
+            // `logic signed [1:0] k` wrote bit 3.
+            let Some(idx) = idx_val.to_index().and_then(|i| usize::try_from(i).ok()) else {
+                return false;
+            };
             // Bit-select write on a LOCAL packed vector (e.g.
             // `bit [7:0] seen; seen[i] = 1'b1;` inside an initial /
             // task). Locals live in local_stack, not signal_table —

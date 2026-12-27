@@ -1327,6 +1327,15 @@ impl Simulator {
                         pc += 1;
                         continue;
                     };
+                    // §11.5.1: a range that starts below bit 0 and ends in
+                    // the vector writes only its bits from 0 up. The
+                    // conversion below wraps the negative bound into a range
+                    // of 2**32 bits, so the block runs on the main thread,
+                    // whose `exec_insns` arm clips it.
+                    if hi.min(lo) < 0 && hi.max(lo) >= 0 {
+                        unsupported = true;
+                        break;
+                    }
                     let (hi, lo) = (hi as u32, lo as u32);
                     let (low, high) = if hi >= lo { (lo, hi) } else { (hi, lo) };
                     let w = high - low + 1;

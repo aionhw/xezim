@@ -1250,6 +1250,14 @@ fn emit_insn_rust(
             let _ = writeln!(w, "(br().blk_range)(sim, {sig}, {hi}, {lo}, {sv}, {sx});");
         }
         Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => {let (sig, hi_r, lo_r, val) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg);
+            // §11.5.1: the range bridge takes unsigned 32-bit bounds. A wider
+            // bound (a narrow signed base widened to 64 bits) can be negative,
+            // and a range that starts below bit 0 writes only its bits from 0
+            // up: `v[k +: 2]` of `logic [2:-1] v` with `k = -2` hands the
+            // bridge 0 and -1, and `v[-1]` was not written. The VM clips.
+            if rw(*hi_r) > 32 || rw(*lo_r) > 32 {
+                return None;
+            }
             let (sv, sx) = st(*val)?;
             let sig = sref(*sig);
             let _ = writeln!(
@@ -1292,6 +1300,10 @@ fn emit_insn_rust(
             let _ = writeln!(w, "(br().nba_range)(sim, {sig}, {hi}, {lo}, {sv}, {sx});");
         }
         Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => {let (sig, hi_r, lo_r, val) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg);
+            // §11.5.1, as for the blocking form above.
+            if rw(*hi_r) > 32 || rw(*lo_r) > 32 {
+                return None;
+            }
             let (sv, sx) = st(*val)?;
             let sig = sref(*sig);
             let _ = writeln!(

@@ -5343,6 +5343,7 @@ impl Simulator {
                     w,
                     sw,
                     mask,
+                    ..
                 } => {
                     let (lo, v) = (*regs.add(*i as usize), *regs.add(*s as usize) & mask);
                     (!self.ts_range_store_dyn(*sig, lo, v, *w, *sw, false)) as u8
@@ -5354,6 +5355,7 @@ impl Simulator {
                     w,
                     sw,
                     mask,
+                    ..
                 } => {
                     let (lo, v) = (*regs.add(*i as usize), *regs.add(*s as usize) & mask);
                     (!self.ts_range_store_dyn(*sig, lo, v, *w, *sw, true)) as u8
@@ -5483,7 +5485,7 @@ impl Simulator {
     /// `sig[lo +: w]` at a run-time offset, for the two-state executors.
     #[inline(never)]
     pub(super) fn ts_sig_range_dyn(&self, sig: u32, lo: u64, w: u16, sw: u32) -> TsDyn {
-        if lo + w as u64 > sw as u64 {
+        if lo.saturating_add(w as u64) > sw as u64 {
             return TsDyn::Oob;
         }
         let (v, x) = Self::raw_bits_slice(&self.signal_table[sig as usize], lo as u16, w);
@@ -5494,8 +5496,8 @@ impl Simulator {
     }
 
     /// `sig[lo +: w] = v` (or `<=` with `nba`) at a run-time offset; false
-    /// when the slice runs past the signal, which the four-state re-run
-    /// handles.
+    /// when the slice runs past either end of the signal, which the
+    /// four-state re-run handles. A negative `lo` is a huge number here.
     #[inline(never)]
     pub(super) fn ts_range_store_dyn(
         &mut self,
@@ -5506,7 +5508,7 @@ impl Simulator {
         sw: u32,
         nba: bool,
     ) -> bool {
-        if lo + w as u64 > sw as u64 {
+        if lo.saturating_add(w as u64) > sw as u64 {
             return false;
         }
         let (id, lo, hi) = (sig as usize, lo as u32, lo as u32 + w as u32 - 1);

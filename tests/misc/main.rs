@@ -218,6 +218,7 @@ mod region_fusion;
 mod repeat_blocking_call;
 mod replicate_and_pattern;
 mod resource_pool_fixes;
+mod narrow_signed_index;
 mod sanity_tests;
 mod sim_tests;
 mod single_eval;
