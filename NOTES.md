@@ -19,6 +19,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- UPF isolation with `-isolation_supply {}` checks the primary rails at
+  the cell location, including `-location parent` (IEEE 1801 §6.48).
+  Cyclic supply handle references now produce a diagnostic.
+- A wide numeric index and its equivalent integer select the same element
+  of a fixed-size class array in both interpreted and compiled methods (§7.4.6).
 - `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in
   the same time slot (§15.5.4). Static properties in assertions and
   `$sampled` keep their value before the first write in each slot (§16.5.1).
