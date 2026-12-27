@@ -3,6 +3,22 @@
 use super::*;
 
 impl<'a> BytecodeCompiler<'a> {
+    fn array_root_indexes(expr: &Expression) -> Option<(&HierarchicalIdentifier, usize)> {
+        let mut current = expr;
+        let mut selects = 0usize;
+        loop {
+            match &current.kind {
+                ExprKind::Index { expr: base, .. } => {
+                    selects += 1;
+                    current = base;
+                }
+                ExprKind::Paren(inner) => current = inner,
+                ExprKind::Ident(hier) => return Some((hier, selects)),
+                _ => return None,
+            }
+        }
+    }
+
     pub fn infer_lhs_width_pub(&self, lhs: &Expression) -> u32 {
         self.infer_lhs_width(lhs)
     }
@@ -592,6 +608,29 @@ impl<'a> BytecodeCompiler<'a> {
                     && let Some((_, signed)) = self.local_coll_elem_of(h)
                 {
                     return signed;
+                }
+                if let Some((root, selects)) = Self::array_root_indexes(e) {
+                    let dims = self.unpacked_dim_count(root);
+                    if dims > 0 {
+                        let raw = Self::hier_raw_name(root);
+                        if selects > dims {
+                            return Some(false);
+                        }
+                        if selects == dims {
+                            let first = self
+                                .array_first_id
+                                .and_then(|m| m.get(raw.as_str()))
+                                .map(|entry| entry.0)
+                                .or_else(|| {
+                                    self.array_nd_first_id
+                                        .and_then(|m| m.get(raw.as_str()))
+                                        .map(|entry| entry.0)
+                                });
+                            if let Some(first) = first {
+                                return Some(self.array_elem_signed(&raw, first));
+                            }
+                        }
+                    }
                 }
                 if let Some(id) = self.const_multi_dim_array_elem_signal_id(e) {
                     return self.signal_signed.get(id).copied();
