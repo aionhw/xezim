@@ -56,6 +56,7 @@ mod compiled_time_reads;
 mod dead_clock_watchdog;
 mod decl_init_time_literal_scaling;
 mod assertion_control;
+mod assertion_clocking_block_clock;
 mod deferred_immediate_assertions;
 mod deferred_assertion_actions;
 mod procedural_assert_after_delay;
