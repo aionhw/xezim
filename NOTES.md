@@ -135,6 +135,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   dimensions (`int n[][][]`) keeps its innermost rows, which were stored
   empty and rejected later writes. Items and rows copied from whole arrays
   (`c.n = '{z, z}`, `c.n[0] = z`) keep their rows too (§7.5, §7.6, §10.9.1).
+- An assignment pattern for a variable whose typedef is an array of structs
+  or vectors (`typedef st stq[$]; stq q; q = '{v};`) is accepted with one
+  item per element. It was rejected unless the array had as many elements as
+  the struct had members. A wrong count for a fixed array is now an error
+  through a typedef too (§6.18, §10.9.1, §10.9.2).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

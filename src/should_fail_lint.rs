@@ -125,7 +125,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_proc_net_assign(&m.name.name, &m.ports, &m.items, elab, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
-                check_unpacked_pattern_counts(&m.items, &mut errs);
+                check_unpacked_pattern_counts(&m.items, elab, &mut errs);
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_continuous_assign_ops(&m.items, &mut errs);
@@ -182,7 +182,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_contextless_tagged(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
-                check_unpacked_pattern_counts(&m.items, &mut errs);
+                check_unpacked_pattern_counts(&m.items, elab, &mut errs);
                 if unit.elaborated {
                     check_instantiations(&m.items, &port_map, &mut errs);
                     check_implicit_ports(
@@ -235,7 +235,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_program_items(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
-                check_unpacked_pattern_counts(&m.items, &mut errs);
+                check_unpacked_pattern_counts(&m.items, elab, &mut errs);
                 if unit.elaborated {
                     check_instantiations(&m.items, &port_map, &mut errs);
                     check_implicit_ports(
@@ -4590,6 +4590,11 @@ fn check_nonansi_ports_declared(
     }
 }
 
+/// The unpacked dimensions the typedef `name` itself declares (§6.18).
+fn typedef_dim_count(elab: &ElaboratedModule, name: &str) -> usize {
+    elab.typedef_unpacked_dims.get(name).map_or(0, Vec::len)
+}
+
 /// §10.9: an ordered assignment pattern for a struct has one item per member,
 /// and for a packed array one per element of its outer dimension
 /// (`bit [2:0][3:0] x = '{1, 2};` and `struct packed {int x; shortint y;
@@ -4602,7 +4607,7 @@ fn check_pattern_counts(
     is_top: bool,
     errs: &mut Vec<String>,
 ) {
-    let mut local_typedefs: Option<HashMap<&str, &DataType>> = None;
+    let mut local_typedefs: Option<HashMap<&str, (&DataType, usize)>> = None;
     for it in items {
         let ModuleItem::DataDeclaration(d) = it else {
             continue;
@@ -4615,17 +4620,21 @@ fn check_pattern_counts(
                     let mut m = HashMap::default();
                     for item in items {
                         if let ModuleItem::TypedefDeclaration(t) = item {
-                            m.entry(t.name.name.as_str()).or_insert(&t.data_type);
+                            m.entry(t.name.name.as_str())
+                                .or_insert((&t.data_type, t.dimensions.len()));
                         }
                     }
                     m
                 });
-                match locals
-                    .get(name.name.name.as_str())
-                    .or_else(|| unit_typedefs.get(name.name.name.as_str()))
-                {
-                    Some(t) => t,
-                    None => continue,
+                let tn = name.name.name.as_str();
+                match locals.get(tn).copied().or_else(|| {
+                    unit_typedefs
+                        .get(tn)
+                        .map(|t| (*t, typedef_dim_count(elab, tn)))
+                }) {
+                    // §6.18: a typedef of an array takes one item per element.
+                    Some((t, 0)) => t,
+                    _ => continue,
                 }
             }
             dt => dt,
@@ -5126,29 +5135,40 @@ fn check_struct_pattern_coverage(
     elab: &ElaboratedModule,
     errs: &mut Vec<String>,
 ) {
-    let mut local_typedefs: HashMap<&str, &DataType> = HashMap::default();
+    let mut local_typedefs: HashMap<&str, (&DataType, usize)> = HashMap::default();
     for item in items {
         if let ModuleItem::TypedefDeclaration(t) = item {
-            local_typedefs.entry(t.name.name.as_str()).or_insert(&t.data_type);
+            local_typedefs
+                .entry(t.name.name.as_str())
+                .or_insert((&t.data_type, t.dimensions.len()));
         }
     }
-    let resolve_struct_members = |dt: &DataType| -> Option<Vec<String>> {
+    // The struct's members, and the unpacked dimensions the typedefs on the
+    // way to it add (§6.18): `typedef s_t s_q[$]` is a queue of structs, whose
+    // pattern has one item per element.
+    let resolve_struct_members = |dt: &DataType| -> Option<(Vec<String>, usize)> {
         let mut cur: &DataType = dt;
+        let mut dims = 0usize;
         for _ in 0..16 {
             match cur {
                 DataType::TypeReference {
                     name, dimensions, ..
                 } if dimensions.is_empty() => {
-                    cur = if name.scopes.is_empty() {
-                        local_typedefs
-                            .get(name.name.name.as_str())
-                            .copied()
-                            .or_else(|| unit_typedefs.get(name.name.name.as_str()).copied())
-                            .or_else(|| elab.typedef_types.get(&name.name.name))?
-                    } else {
+                    let tn = name.name.name.as_str();
+                    let (next, n) = if !name.scopes.is_empty() {
                         let q = name.qualified();
-                        elab.typedef_types.get(&q)?
+                        (elab.typedef_types.get(&q)?, typedef_dim_count(elab, &q))
+                    } else if let Some(&local) = local_typedefs.get(tn) {
+                        local
+                    } else {
+                        let t = unit_typedefs
+                            .get(tn)
+                            .copied()
+                            .or_else(|| elab.typedef_types.get(tn))?;
+                        (t, typedef_dim_count(elab, tn))
                     };
+                    cur = next;
+                    dims += n;
                 }
                 DataType::Struct(su)
                     if matches!(su.kind, xezim_core::ast::types::StructUnionKind::Struct)
@@ -5161,7 +5181,7 @@ fn check_struct_pattern_coverage(
                             out.push(d.name.name.clone());
                         }
                     }
-                    return (!out.is_empty()).then_some(out);
+                    return (!out.is_empty()).then_some((out, dims));
                 }
                 _ => return None,
             }
@@ -5254,17 +5274,18 @@ fn check_struct_pattern_coverage(
         let ModuleItem::DataDeclaration(d) = it else {
             continue;
         };
-        let Some(members) = resolve_struct_members(&d.data_type) else {
+        let Some((members, type_dims)) = resolve_struct_members(&d.data_type) else {
             continue;
         };
         for decl in &d.declarators {
+            let dims = decl.dimensions.len() + type_dims;
             if vars
-                .insert(decl.name.name.clone(), (decl.dimensions.len(), members.clone()))
+                .insert(decl.name.name.clone(), (dims, members.clone()))
                 .is_some()
             {
                 shadowed.insert(decl.name.name.clone());
             }
-            if decl.dimensions.is_empty()
+            if dims == 0
                 && let Some(init) = &decl.init
                 && let ExprKind::AssignmentPattern(pat) = &init.peel_typed_pattern().kind
             {
@@ -5277,7 +5298,7 @@ fn check_struct_pattern_coverage(
     let check_typed_in_expr = |e: &Expression, errs: &mut Vec<String>| {
         if let ExprKind::TypedPattern { ty, pattern } = &e.kind
             && let ExprKind::AssignmentPattern(pat) = &pattern.kind
-            && let Some(members) = resolve_struct_members(ty)
+            && let Some((members, 0)) = resolve_struct_members(ty)
         {
             let label = match &**ty {
                 DataType::TypeReference { name, .. } => name.name.name.as_str(),
@@ -5396,7 +5417,7 @@ fn check_struct_pattern_coverage(
                 for d in declarators {
                     shadowed.insert(d.name.name.clone());
                     if d.dimensions.is_empty()
-                        && let Some(members) = &local_members
+                        && let Some((members, 0)) = &local_members
                         && let Some(init) = &d.init
                         && let ExprKind::AssignmentPattern(pat) = &init.peel_typed_pattern().kind
                     {
@@ -10276,17 +10297,59 @@ fn monitor_stmt(
 /// §10.9.1: an ordered assignment pattern for an unpacked array has exactly
 /// one item per element of the dimension it fills (`'{1,2,3}` for a
 /// `[1:4]` row is illegal). Checked for module-scope arrays whose bounds are
-/// literals (no parameter can change them), assigned whole or by row;
+/// literals (no parameter can change them), assigned whole or by row, the
+/// dimensions of a typedef (§6.18) following the variable's own;
 /// patterns with `default:`, keys, member names or replication are not
 /// counted. A name declared again in a procedural block is skipped.
-fn check_unpacked_pattern_counts(items: &[ModuleItem], errs: &mut Vec<String>) {
+fn check_unpacked_pattern_counts(
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let mut typedefs: HashMap<&str, (&DataType, &[UnpackedDimension])> = HashMap::default();
+    for it in items {
+        if let ModuleItem::TypedefDeclaration(t) = it {
+            typedefs
+                .entry(t.name.name.as_str())
+                .or_insert((&t.data_type, &t.dimensions));
+        }
+    }
+    let typedef_dims = |dt: &DataType| -> Vec<UnpackedDimension> {
+        let mut out = Vec::new();
+        let mut cur = dt;
+        for _ in 0..16 {
+            let DataType::TypeReference {
+                name, dimensions, ..
+            } = cur
+            else {
+                break;
+            };
+            if !dimensions.is_empty() {
+                break;
+            }
+            let key = name.qualified();
+            let local = typedefs.get(key.as_str()).copied();
+            let Some((next, dims)) = local.or_else(|| {
+                let dims = elab.typedef_unpacked_dims.get(&key);
+                Some((elab.typedef_types.get(&key)?, dims.map_or(&[][..], |d| d)))
+            }) else {
+                break;
+            };
+            out.extend_from_slice(dims);
+            cur = next;
+        }
+        out
+    };
     let mut arrays: std::collections::HashMap<String, Vec<(i64, i64)>> =
         std::collections::HashMap::new();
     let mut shadowed: HashSet<String> = HashSet::default();
     for it in items {
         if let ModuleItem::DataDeclaration(d) = it {
+            let type_dims = typedef_dims(&d.data_type);
             for decl in &d.declarators {
-                if let Some(dims) = literal_unpacked_dims(&decl.dimensions) {
+                let mut dims = decl.dimensions.clone();
+                dims.extend_from_slice(&type_dims);
+                if let Some(dims) = literal_unpacked_dims(&dims) {
                     if arrays
                         .insert(decl.name.name.clone(), dims.clone())
                         .is_some()
