@@ -64,6 +64,10 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   assignment pattern for an unpacked-array typedef (`logic[3:0] qt[2] =
   '{...}`) is no longer counted against the vector width; the count check
   applies only to true multi-dimensional packed arrays (§10.9).
+- shortreal arithmetic and ?: results now round to f32 (single precision)
+  when an operand/arm is shortreal and no real operand is present; a real
+  operand keeps the result real (§11.3.1, §11.4.11): big + one = 16777216.0
+  but big + r1 = 16777217.0, f ? s : 16777217 = 16777216.0.
 
 - Queue element assignments append unpacked structs at the current size.
   Copied queue arguments retain their bounds and interface queues passed by
