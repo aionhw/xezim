@@ -1219,10 +1219,27 @@ impl Simulator {
         {
             return false;
         }
+        // §7.9.11 applies to a whole missing element as well as field reads.
+        let explicit = self.is_associative_array(&bn)
+            && self
+                .assoc_table(&bn)
+                .is_some_and(|t| t.compound_default.is_some())
+            && Self::cond_expr_is_effect_free(rvalue, false)
+            && self.flat_member_name(rvalue).is_some();
         let mut leaves = Vec::new();
         self.unpacked_struct_leaf_defaults(dst, su, 0, &mut leaves);
         for (k, dv, _) in leaves {
-            self.set_signal_value_by_name(&k, dv);
+            let value = explicit
+                .then(|| {
+                    self.assoc_table(&bn)?
+                        .compound_default
+                        .as_ref()?
+                        .get(&k[dst.len()..])
+                        .cloned()
+                })
+                .flatten()
+                .unwrap_or(dv);
+            self.set_signal_value_by_name(&k, value);
         }
         true
     }
@@ -1955,7 +1972,7 @@ impl Simulator {
                 return true;
             };
             format!("{key}[{label}]")
-        } else if !self.no_class_objects()
+        } else if (!self.no_class_objects() || self.has_any_assoc_arrays())
             && let Some(target) = self.class_struct_element_path(lhs)
         {
             target

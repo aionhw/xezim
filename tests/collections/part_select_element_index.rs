@@ -203,8 +203,9 @@ endmodule
     check("module", src, &["1 1 1 1 1 1 1"]);
 }
 
-/// §7.4.6, §7.8.6, §7.10.1, §11.5.1: a part-select that is out of range, or
-/// that has an x bit, selects no element and creates none.
+/// §§7.4.6, 7.8.4, 7.8.6, 7.10.1, 11.5.1: a part-select with X bits
+/// is invalid for fixed arrays, queues and four-state keys. Conversion
+/// to an int key clears those bits before lookup.
 #[test]
 fn an_invalid_part_select_index_writes_nothing() {
     let src = r#"
@@ -245,8 +246,17 @@ endmodule
 "#;
     let none = "'{0, 0, 0, 0} '{0, 0, 0, 0} '{0, 0, 0, 0} sum 0 num 0 0";
     check(
-        "invalid",
+        "converted",
         src,
+        &[
+            none,
+            "'{0, 0, 0, 0} '{0, 0, 0, 0} '{0, 0, 0, 0} sum 0 num 1 1",
+            "'{0, 0, 9, 0} '{0, 0, 9, 0} '{0, 0, 9, 0} sum 54 num 2 2",
+        ],
+    );
+    check(
+        "invalid",
+        &src.replace("[int]", "[integer]"),
         &[
             none,
             none,

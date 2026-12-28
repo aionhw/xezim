@@ -116,7 +116,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §13.5.2: PreboundCompiledMethod::frame_leaves.
 // Pending assertion scopes, delayed bit samples and sequence endpoint windows.
 // §10.4.2: pending class writes carry their scheduling specialization.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xab";
+// §7.8.4, §7.9.11: associative key state domains and compound defaults.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xac";
 
 #[derive(Default)]
 struct Session {
@@ -2149,6 +2150,7 @@ checkpoint_state!(
     module.unpacked_decl_dims,
     module.var_decl_types,
     module.wildcard_assoc_arrays,
+    module.assoc_two_state_keys,
 );
 
 /// `XEZIM_CKPT_AUDIT=<file>`: the digest of each field of the simulator,

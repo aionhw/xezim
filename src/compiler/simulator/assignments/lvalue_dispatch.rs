@@ -266,6 +266,22 @@ impl Simulator {
     }
 
     fn assign_value_after_ref(&mut self, lhs: &Expression, val: &Value) -> bool {
+        if let ExprKind::MemberAccess(ma) = &lhs.kind
+            && let ExprKind::Index { expr: base, index } = &ma.expr.kind
+            && self.has_any_assoc_arrays()
+            && let Some((name, width, signed, two_state)) = self.assoc_union_field(base, &ma.member.name)
+        {
+            let Some(key) = self.eval_assoc_key(&name, index) else {
+                self.warn_invalid_assoc_index(&name);
+                return false;
+            };
+            let mut value = val.resize_for_assign(width);
+            if two_state {
+                value = value.to_two_state();
+            }
+            value.is_signed = signed;
+            return self.assoc_set_scalar(&name, key, value);
+        }
         if let ExprKind::Ident(h) = &lhs.kind {
             if h.path.len() == 3 && h.path[1].name.name == "type_option" {
                 if let Some((cg, field)) = self.cg_type_option_path(h) {
@@ -352,10 +368,12 @@ impl Simulator {
                 // still names an element.
                 if iv.has_xz() && !iv.is_real && self.xz_key_is_invalid(index) {
                     let store = self.expr_assoc_name(base).or_else(|| self.flat_member_name(base));
-                    if let Some(name) = store.filter(|n| self.is_queue_store(n)) {
-                        self.warn_invalid_queue_write(&name, None, self.get_queue_size(&name));
+                    if !store.as_deref().is_some_and(|name| self.convert_unknown_index(name, &iv).is_some()) {
+                        if let Some(name) = store.filter(|n| self.is_queue_store(n)) {
+                            self.warn_invalid_queue_write(&name, None, self.get_queue_size(&name));
+                        }
+                        return false;
                     }
-                    return false;
                 }
                 if let ExprKind::Ident(h) = &base.kind {
                     let qn = self.resolve_hier_name(h);

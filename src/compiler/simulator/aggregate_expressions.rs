@@ -1779,7 +1779,9 @@ impl Simulator {
                     }
                 }
                 if let Some(&(width, signed)) = cd.static_assoc_index_props.get(member) {
-                    return KeyKind::Integral { width, signed };
+                    let two_state = cd.assoc_key_decl_types.get(member).is_some_and(|dt|
+                        super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types));
+                    return KeyKind::Integral { width, signed, two_state };
                 }
                 return KeyKind::Unknown;
             }

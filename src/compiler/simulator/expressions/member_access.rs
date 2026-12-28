@@ -509,6 +509,9 @@ impl Simulator {
             {
                 return v;
             }
+            if let Some(v) = self.compound_default_leaf(&key, &member.name) {
+                return v;
+            }
             if let Some(w) = self.coll_field_width(&su, &member.name) {
                 // §7.8.6: a missing struct element has its member types'
                 // defaults; reading it must not insert an associative entry.

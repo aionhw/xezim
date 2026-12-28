@@ -203,9 +203,9 @@ endmodule
     );
 }
 
-/// §7.4.6, §7.8.6, §11.5.1: a store through an unknown or out-of-range
-/// element or bit index writes nothing and adds no associative entry; §7.10.1:
-/// `$` is the last element. x and z bits are kept in a 4-state element only.
+/// §§7.4.6, 7.8.4, 7.8.6, 11.5.1: invalid array and bit selects
+/// discard the write. An associative int key converts X/Z to zero first.
+/// §7.10.1: `$` is the last element.
 #[test]
 fn invalid_index_writes_nothing() {
     let src = r#"
@@ -237,8 +237,22 @@ module top;
   end
 endmodule
 "#;
+    // The associative writes target key 0. The invalid bit select
+    // a[3][ix] must leave key 3 absent.
     assert_eq!(
         t_lines(src),
+        [
+            "T|this 00 00 56 9a 2 00 00 1 0",
+            "T|hand 00 00 56 9a 2 00 00 1 1",
+            "T|scan 22 00 56 9a 2 00 00 1 1",
+            "T|last 22 00 56 22 3 20 10 1 1",
+            "T|11",
+            "T|001000zx 10000000 xxxxx1xx",
+        ]
+    );
+    // A four-state index retains X/Z and selects no entry.
+    assert_eq!(
+        t_lines(&src.replace("[int]", "[integer]")),
         [
             "T|this 00 00 56 9a 2 00 00 0 0",
             "T|hand 00 00 56 9a 2 00 00 0 0",

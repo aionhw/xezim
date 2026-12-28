@@ -521,6 +521,11 @@ impl Simulator {
                 if let Some(frozen) = self.freeze_member_read_selects(expr) {
                     return self.eval_expr_ctx_inner(&frozen, ctx_width, unsigned_context);
                 }
+                if self.has_any_assoc_arrays()
+                    && let Some(value) = self.read_assoc_field(base, member)
+                {
+                    return value;
+                }
                 if !self.local_stack.is_empty()
                     && let Some(v) = self.frame_handle_path_read(expr)
                 {

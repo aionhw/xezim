@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- Associative arrays preserve nested struct defaults, copy associative
+  members by value and share storage between union fields. Wide indices
+  retain their high bits, and X/Z conversion follows the declared index
+  type (#2911).
+
 - `foreach` checks use the nearest declaration for array dimensions and
   read-only indices. Inner blocks can reuse index names. Jump checks cover
   nested classes and distinguish sequence exits from loop control.

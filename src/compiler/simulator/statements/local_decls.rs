@@ -1661,6 +1661,12 @@ impl Simulator {
                             );
                             Some((w, signed))
                         });
+                        if key_dt.as_deref().is_some_and(|dt|
+                            super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types)) {
+                            class_metadata!(self.module.assoc_two_state_keys, insert(name.clone()));
+                        } else {
+                            class_metadata!(self.module.assoc_two_state_keys, remove(&name));
+                        }
                         match class_key.or_else(|| {
                             super::elaborate::assoc_key_type_info(
                                 key_dt.as_deref(),

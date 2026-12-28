@@ -3182,6 +3182,16 @@ impl Simulator {
     }
 
     pub(super) fn assoc_key_str(&self, name: &str, idx_val: &Value) -> String {
+        let converted;
+        let idx_val = if idx_val.has_xz() && !self.is_string_keyed_array(name) {
+            let Some(v) = self.convert_unknown_index(name, idx_val) else {
+                return idx_val.to_hex();
+            };
+            converted = v;
+            &converted
+        } else {
+            idx_val
+        };
         if self.is_string_keyed_array(name) {
             encode_name_key(&idx_val.to_sv_string()).into_owned()
         } else if idx_val.width > 64 {
@@ -5111,7 +5121,7 @@ impl Simulator {
             Dim::Assoc(KeyKind::String) => (self.assoc_top_level_keys(prefix), None),
             Dim::Assoc(k) => {
                 let ty = match k {
-                    KeyKind::Integral { width, signed } => (*width, *signed),
+                    KeyKind::Integral { width, signed, .. } => (*width, *signed),
                     _ => (32, false),
                 };
                 let mut keys = self.assoc_top_level_keys(prefix);
@@ -6177,6 +6187,7 @@ impl Simulator {
         class_metadata!(self.module.assoc_defaults, remove(key));
         class_metadata!(self.class_assoc_defaults, remove(key));
         class_metadata!(self.module.wildcard_assoc_arrays, remove(key));
+        class_metadata!(self.module.assoc_two_state_keys, remove(key));
         class_metadata!(self.assoc_tables, remove(key));
         class_metadata!(self.queue_elem_ids, remove(key));
         class_metadata!(self.module.queue_max_sizes, remove(key));

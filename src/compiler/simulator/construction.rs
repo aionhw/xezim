@@ -3703,7 +3703,7 @@ impl Simulator {
         match kk {
             KeyKind::String => (true, None, false),
             KeyKind::Wildcard => (false, None, false),
-            KeyKind::Integral { width, signed } => (false, Some((*width, *signed)), false),
+            KeyKind::Integral { width, signed, .. } => (false, Some((*width, *signed)), false),
             KeyKind::Typed(tn) => {
                 let resolved_name = if cdef.type_param_names.iter().any(|t| t == tn) {
                     Self::carried_type_binding(instance.type_bindings(), chain_refs, ci, tn)

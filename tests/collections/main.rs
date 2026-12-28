@@ -13,6 +13,7 @@ mod array_of_collections;
 mod array_of_queues;
 mod assoc_array_reductions;
 mod assoc_compliance;
+mod assoc_compound_2911;
 mod assoc_method_dispatch;
 mod assoc_missing_key_default;
 mod assoc_noparen_size;

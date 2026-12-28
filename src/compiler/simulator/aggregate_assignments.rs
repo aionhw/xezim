@@ -784,7 +784,7 @@ impl Simulator {
             .filter(|dt| matches!(self.resolve_dt_ref(dt), DataType::Struct(_)));
         for item in items {
             if let AssignmentPatternItem::Default(e) = item {
-                if elem_dt.is_none() {
+                if !self.capture_compound_default(scoped, e) {
                     let mut v = if val_w > 0 {
                         self.eval_expr_ctx(e, val_w)
                     } else {
@@ -854,6 +854,40 @@ impl Simulator {
             v = v.resize_for_assign(ew);
         }
         self.set_signal_value_by_name(target, v);
+    }
+
+    /// §7.9.11: capture the leaves once, so subsequent changes to the
+    /// source do not affect absent elements. Pattern capture uses the same
+    /// member conversions and nested layout as an ordinary struct assignment.
+    pub(super) fn capture_compound_default(&mut self, base: &str, expr: &Expression) -> bool {
+        let Some(su) = self.queue_elem_struct(base) else {
+            return false;
+        };
+        let expr = self.unpacked_pattern(Self::unparen(expr));
+        let leaves = if let ExprKind::AssignmentPattern(items) = &expr.kind {
+            let prev = self.pattern_nba_leaves.replace(Vec::new());
+            self.assign_pattern_into_struct("__xz_pat", &su, items);
+            let captured = self.pattern_nba_leaves.take().unwrap_or_default();
+            self.pattern_nba_leaves = prev;
+            captured
+                .into_iter()
+                .filter_map(|(key, value)| Some((key.strip_prefix("__xz_pat")?.to_owned(), value)))
+                .collect()
+        } else if let Some(src) = self.flat_member_name(expr) {
+            self.struct_return_leaf_seeds("", &su)
+                .into_iter()
+                .map(|(suffix, seed)| {
+                    let value = self
+                        .struct_leaf_value(&format!("{src}{suffix}"))
+                        .unwrap_or(seed);
+                    (suffix, value)
+                })
+                .collect()
+        } else {
+            return false;
+        };
+        self.assoc_table_or_default(base).compound_default = Some(Box::new(leaves));
+        true
     }
 
     /// Whether an aggregate keeps each member in its OWN signal, so an
@@ -1646,6 +1680,9 @@ impl Simulator {
                         .is_some_and(|(shape, depth)| depth + 1 < shape.dims.len());
                     for item in items {
                         if let AssignmentPatternItem::Default(d) = item {
+                            if self.capture_compound_default(name, d) {
+                                continue;
+                            }
                             let v = if elem_w > 0 {
                                 self.eval_expr_ctx(d, elem_w)
                             } else {
@@ -2018,6 +2055,10 @@ impl Simulator {
     }
 
     pub(super) fn copy_assoc_entries(&mut self, dst: &str, src: &str) {
+        if dst == src {
+            return;
+        }
+        self.ensure_compound_default(src);
         self.assoc_clear(dst, true);
         // Propagate key/element metadata onto `dst` when `dst` is a snapshot/nested element.
         if !self.has_assoc_entry(dst)
@@ -2052,6 +2093,9 @@ impl Simulator {
                 self.module.assoc_key_type_names,
                 insert(dst.to_string(), kt)
             );
+        }
+        if !dst_extra && self.module.assoc_two_state_keys.contains(src) {
+            class_metadata!(self.module.assoc_two_state_keys, insert(dst.to_string()));
         }
         if !dst_extra && self.module.wildcard_assoc_arrays.contains(src) {
             class_metadata!(self.module.wildcard_assoc_arrays, insert(dst.to_string()));
@@ -2129,6 +2173,7 @@ impl Simulator {
                 super::assoc_store::AssocTable {
                     entries: dst_entries,
                     evaluated_default: src_table.evaluated_default,
+                    compound_default: src_table.compound_default,
                 },
             );
         } else if let Some(ev_def) = self.assoc_default_val(src) {
@@ -2137,6 +2182,7 @@ impl Simulator {
                 super::assoc_store::AssocTable {
                     entries: Default::default(),
                     evaluated_default: Some(ev_def),
+                    compound_default: None,
                 },
             );
         }
@@ -3819,6 +3865,7 @@ impl Simulator {
                         .is_some_and(|f| f.contains_key(&leaf))
                     // a member that is itself a dynamic collection has no
                     // scalar leaf — its registration is the storage
+                    || self.is_associative_array(&leaf)
                     || self.has_dynamic_array(&leaf)
                     || self.sig_contains_key(&format!("{}.size", leaf))
             })
@@ -4445,10 +4492,9 @@ impl Simulator {
                     // saw (`pq[0].data`) — register it so `.size()`/push_back
                     // on it hit the collection paths instead of reading 0.
                     // §7.9.9: an ASSOCIATIVE member copies its entries by key.
-                    if dims.len() == 1
-                        && matches!(
-                            dims[0],
-                            crate::ast::types::UnpackedDimension::Associative { .. }
+                    if matches!(
+                            dims.first(),
+                            Some(crate::ast::types::UnpackedDimension::Associative { .. })
                         )
                     {
                         self.ensure_struct_member_coll(&sname);
@@ -8405,6 +8451,10 @@ impl Simulator {
             let mut wrote = false;
             for item in items {
                 if let AssignmentPatternItem::Default(e) = item {
+                    if self.capture_compound_default(base, e) {
+                        wrote = true;
+                        continue;
+                    }
                     let v = match self.assoc_elem_width(base) {
                         Some(w) if w > 0 => self.eval_expr_ctx(e, w),
                         _ => self.eval_expr(e),

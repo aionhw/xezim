@@ -326,9 +326,111 @@ pub(super) enum AssocEntry {
 pub(super) struct AssocTable {
     pub entries: BTreeMap<AssocKey, AssocEntry>,
     pub evaluated_default: Option<Value>,
+    /// Relative leaf paths, frozen when the pattern is assigned (§7.9.11).
+    pub compound_default: Option<Box<HashMap<String, Value>>>,
 }
 
 impl Simulator {
+    /// Resolve before packed member extraction, which has no representation
+    /// for the individual leaves of a missing unpacked element.
+    pub(super) fn read_assoc_field(
+        &mut self,
+        expr: &Expression,
+        member: &crate::ast::Identifier,
+    ) -> Option<Value> {
+        if let ExprKind::Index { expr: base, index } = &expr.kind
+            && let Some((name, width, signed, two_state)) =
+                self.assoc_union_field(base, &member.name)
+        {
+            let mut value = self
+                .assoc_read_expr(&name, &name, index, width)
+                .resize(width);
+            if two_state {
+                value = value.to_two_state();
+            }
+            value.is_signed = signed;
+            return Some(value);
+        }
+        if matches!(
+            expr.kind,
+            ExprKind::MemberAccess(_) | ExprKind::Index { .. }
+        ) && Self::cond_expr_is_effect_free(expr, false)
+            && let Some(path) = self.flat_member_name(expr)
+            && let Some(v) = self.compound_default_leaf(&path, &member.name)
+        {
+            return Some(v);
+        }
+        None
+    }
+
+    /// §7.3: a member of an untagged union uses the element's shared storage.
+    pub(super) fn assoc_union_field(
+        &mut self,
+        base: &Expression,
+        field: &str,
+    ) -> Option<(String, u32, bool, bool)> {
+        use crate::ast::types::{DataType, StructUnionKind};
+        if !Self::cond_expr_is_effect_free(base, false) {
+            return None;
+        }
+        let name = self
+            .plain_assoc_operand(base)
+            .or_else(|| self.expr_assoc_name(base))?;
+        let dt = self
+            .class_member_coll_type(&name)
+            .or_else(|| self.p_elem_type_ref(&name))?;
+        let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
+            return None;
+        };
+        if su.packed
+            || su.tagged
+            || !matches!(su.kind, StructUnionKind::Union)
+            || !self.is_associative_array(&name)
+        {
+            return None;
+        }
+        let m = su
+            .members
+            .iter()
+            .find(|m| m.declarators.iter().any(|d| d.name.name == field))?;
+        let types = &self.module.typedef_types;
+        Some((
+            name,
+            self.coll_field_width(su, field)?,
+            super::elaborate::is_type_signed_resolved(&m.data_type, types),
+            super::elaborate::is_type_two_state_resolved(&m.data_type, types),
+        ))
+    }
+
+    pub(super) fn ensure_compound_default(&mut self, base: &str) {
+        if !self.module.assoc_defaults.is_empty()
+            && self
+                .assoc_table(base)
+                .is_none_or(|t| t.compound_default.is_none())
+            && let Some(expr) = self.module.assoc_defaults.get(base).cloned()
+        {
+            self.capture_compound_default(base, &expr);
+        }
+    }
+
+    /// Reading a default never allocates a key. A nested field keeps the
+    /// suffix after the element index (e.g. ".inner.x").
+    pub(super) fn compound_default_leaf(&mut self, path: &str, member: &str) -> Option<Value> {
+        let (head, suffix) = path.rsplit_once(']')?;
+        let (base, key) = head.rsplit_once('[')?;
+        self.ensure_compound_default(base);
+        let table = self.assoc_table(base)?;
+        let defaults = table.compound_default.as_ref()?;
+        if !table.entries.is_empty()
+            && self
+                .assoc_key_from_canon(base, key)
+                .is_some_and(|k| table.entries.contains_key(&k))
+        {
+            return None;
+        }
+        defaults.get(&format!("{suffix}.{member}")).cloned()
+    }
+
     /// Whether any class declares a wildcard-indexed associative property,
     /// and whether any declares one keyed by an unpacked structure. Every
     /// key evaluation asks; most designs have neither, so the class walks
@@ -1264,12 +1366,15 @@ impl Simulator {
                     let words = AssocKey::extract_words(&iv, iv.width.max(1));
                     Some(AssocKey::from_unsigned_words(words))
                 }
-                KeyKind::Integral { width, signed } => {
-                    if iv.has_xz() {
-                        return None;
-                    }
+                KeyKind::Integral { width, signed, two_state } => {
                     let kw = (*width).max(1);
-                    let fitted = iv.resize_for_assign(kw);
+                    let mut fitted = iv.resize_for_assign(kw);
+                    if fitted.has_xz() {
+                        if !two_state {
+                            return None;
+                        }
+                        fitted = fitted.to_two_state();
+                    }
                     let words = AssocKey::extract_words(&fitted, kw);
                     if *signed {
                         Some(AssocKey::from_signed_words(kw, words))
@@ -1283,15 +1388,75 @@ impl Simulator {
         self.eval_assoc_key(storage, index)
     }
 
+    fn class_key_two_state(&self, name: &str) -> bool {
+        let (mut class, member) = if let Some((c, m)) = name.rsplit_once("::") {
+            (Some(c.split('#').next().unwrap_or(c)), m)
+        } else if let Some((h, m)) = name.split_once('#') {
+            (
+                h.parse::<usize>()
+                    .ok()
+                    .and_then(|id| self.heap.get(id))
+                    .and_then(Option::as_deref)
+                    .map(|o| o.class_name.as_str()),
+                m,
+            )
+        } else {
+            (
+                self.class_context_stack.last().and_then(|c| c.as_deref()),
+                name,
+            )
+        };
+        while let Some(cd) = class.and_then(|c| self.module.classes.get(c)) {
+            if let Some(dt) = cd.assoc_key_decl_types.get(member) {
+                return super::elaborate::is_type_two_state_resolved(
+                    dt,
+                    &self.module.typedef_types,
+                );
+            }
+            class = cd.extends.as_deref();
+        }
+        false
+    }
+
+    /// IEEE 1800-2023 §§7.8.4, 7.8.6: test validity after assignment
+    /// conversion. Truncation can discard unknowns even for four-state keys.
+    pub(super) fn convert_unknown_index(&self, name: &str, val: &Value) -> Option<Value> {
+        use crate::compiler::elaborate::{Dim, KeyKind};
+        let (width, signed, two_state) = match self.declared_dim(name) {
+            Some(Dim::Assoc(KeyKind::Integral {
+                width,
+                signed,
+                two_state,
+            })) => (*width, *signed, *two_state),
+            _ => {
+                let (width, signed) = self.assoc_index_width_for(name)?;
+                let two_state = self.module.assoc_two_state_keys.contains(name)
+                    || self.class_key_two_state(name);
+                (width, signed, two_state)
+            }
+        };
+        let mut fitted = val.resize_for_assign(width.max(1));
+        fitted.is_signed = signed;
+        if two_state {
+            Some(fitted.to_two_state())
+        } else {
+            (!fitted.has_xz()).then_some(fitted)
+        }
+    }
+
     /// Convert an already-evaluated index [`Value`] into a typed [`AssocKey`].
-    /// Returns `None` for non-string keys containing X/Z bits (§7.8).
+    /// Returns `None` if an integral key still contains X/Z after conversion.
     pub(super) fn assoc_key_from_val(&self, name: &str, val: &Value) -> Option<AssocKey> {
         if self.is_string_keyed_array(name) {
             return Some(AssocKey::Str(val.to_sv_string()));
         }
-        if val.has_xz() {
-            return None;
-        }
+        let converted;
+        let val = if val.has_xz() {
+            converted = self.convert_unknown_index(name, val)?;
+            &converted
+        } else {
+            val
+        };
         if self.is_wildcard_assoc_array(name) {
             // §7.8.1: wildcard `[*]` treats integral indices as unsigned regardless
             // of operand signedness and compares arbitrarily wide indices numerically.
@@ -2913,6 +3078,7 @@ impl Simulator {
             let old = std::mem::take(&mut table.entries);
             if clear_default {
                 table.evaluated_default = None;
+                table.compound_default = None;
             }
             old.into_values()
                 .filter_map(|e| match e {
@@ -3142,6 +3308,15 @@ impl Simulator {
         }
         if !already_exists {
             let seeds = self.struct_return_leaf_seeds(elem_prefix, su);
+            self.ensure_compound_default(base);
+            if let Some(defaults) = self.assoc_table(base).and_then(|t| t.compound_default.clone()) {
+                for (suffix, value) in *defaults {
+                    let leaf = format!("{elem_prefix}{suffix}");
+                    if self.signals.get(&leaf).is_none() {
+                        self.signals.insert(leaf, value);
+                    }
+                }
+            }
             for (leaf_key, leaf_val) in seeds {
                 if self.signals.get(&leaf_key).is_none() {
                     let seed = if string_leaves.contains(&leaf_key) {

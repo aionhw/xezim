@@ -2957,6 +2957,7 @@ impl Simulator {
                     super::assoc_store::AssocTable {
                         entries: moved_entries,
                         evaluated_default: table.evaluated_default,
+                        compound_default: table.compound_default,
                     },
                 )
             );
