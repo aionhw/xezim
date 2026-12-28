@@ -22,6 +22,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   element writes, literal array slice assignments, real accumulators and
   bare `randomize()` calls also stay in bytecode for supported shapes.
 
+- A VPI lookup finds a VHDL name in any case, so cocotb can use the name as
+  the entity declares it. Only the lower-case spelling was found
+  (IEEE 1076 §15.4.2, #2967).
 - Associative arrays preserve nested struct defaults, copy associative
   members by value and share storage between union fields. Wide indices
   retain their high bits, and X/Z conversion follows the declared index

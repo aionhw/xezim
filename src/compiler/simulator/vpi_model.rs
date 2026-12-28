@@ -812,6 +812,8 @@ pub(super) struct VpiModel {
     port_by_hash: HashMap<NameHash, PortIdx>,
     port_by_other_name: HashMap<String, PortIdx>,
     pub inst_scope: HashMap<isize, u32>,
+    /// The instance scopes of VHDL entities.
+    vhdl_scopes: HashSet<u32>,
     /// Top-level instances, then packages.
     pub tops: Vec<u32>,
     pub packages: Vec<u32>,
@@ -1011,6 +1013,47 @@ impl VpiModel {
             Some(&r) if self.is_named(r, name) => Some(r),
             _ => self.by_other_name.get(name).copied(),
         }
+    }
+
+    /// The scope or object with the VPI full name `name`, where the names of
+    /// VHDL declarations match in any case (IEEE 1076-2008 §15.4.2). VHDL
+    /// names are registered in lower case; the others match exactly.
+    fn by_vhdl_name(&self, name: &str) -> Option<MRef> {
+        if self.vhdl_scopes.is_empty() {
+            return None;
+        }
+        let mut parts = name.split('.');
+        let mut full = parts.next()?.to_string();
+        let mut found = self.by_name(&full).or_else(|| {
+            full.make_ascii_lowercase();
+            self.by_name(&full).filter(|&r| self.in_vhdl(r))
+        })?;
+        for part in parts {
+            let parent = full.len() + 1;
+            full.push('.');
+            full.push_str(part);
+            found = match self.by_name(&full) {
+                Some(r) => r,
+                None if self.in_vhdl(found) => {
+                    full[parent..].make_ascii_lowercase();
+                    self.by_name(&full)?
+                }
+                None => return None,
+            };
+        }
+        Some(found)
+    }
+
+    /// Whether `r` is a scope of a VHDL architecture.
+    fn in_vhdl(&self, r: MRef) -> bool {
+        let MRef::Scope(mut s) = r else {
+            return false;
+        };
+        // A block or generate scope belongs to the instance around it.
+        while self.scopes[s as usize].inst_idx == -2 && self.scopes[s as usize].parent != NONE {
+            s = self.scopes[s as usize].parent;
+        }
+        self.vhdl_scopes.contains(&s)
     }
 
     /// Let `name` find `r`, unless it finds something already.
@@ -1593,6 +1636,7 @@ impl<'a> Builder<'a> {
                 port_by_hash: HashMap::default(),
                 port_by_other_name: HashMap::default(),
                 inst_scope: HashMap::default(),
+                vhdl_scopes: HashSet::default(),
                 tops: Vec::new(),
                 packages: Vec::new(),
                 placeholders: HashSet::default(),
@@ -2107,6 +2151,10 @@ impl<'a> Builder<'a> {
             flat_suffix: String::new(),
         });
         self.m.inst_scope.insert(inst_idx, s);
+        // The definitions are those of the SystemVerilog sources.
+        if def.is_none() && xezim_core::vhdl::configured() {
+            self.m.vhdl_scopes.insert(s);
+        }
         let Some((def, fi)) = def else {
             self.flat_members(s, &flat_prefix);
             return s;
@@ -5467,6 +5515,9 @@ pub(super) fn handle_by_name(
             if let Some(r) = m.by_name(cand) {
                 return Some(Some(ref_handle(m, sim, r)));
             }
+        }
+        if let Some(r) = cands.iter().find_map(|cand| m.by_vhdl_name(cand)) {
+            return Some(Some(ref_handle(m, sim, r)));
         }
         // A generate block or instance placeholder signal is not an object.
         let rel = vpi_strip_top(sim, name);
