@@ -156,6 +156,7 @@ mod wait_fork_immediate_children;
 mod wait_in_foreach_blocks;
 mod wait_named_event_retrigger;
 mod wait_satisfaction_order;
+mod wait_order_triggered_entry;
 mod waiter_edge_ordering;
 mod xtrace_conformance;
 mod zero_delay_inactive_region;
