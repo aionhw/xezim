@@ -379,7 +379,8 @@ thread_local! {}
 // Collection projections, fixed cells and class-member NBA operands.
 // 5f82: scale class member slices, preserve select widths and restart type inheritance at explicit directions.
 // 5f83: use declared field bounds for indexed packed stores (§7.4.6).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f83;
+// 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f84;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

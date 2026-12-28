@@ -173,6 +173,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`c.n.i = p`, `c.n.i <= p`, `n.i = o.n.i`) stores it. Only a pattern or a
   call was stored, without its queue, dynamic and associative array members
   (§7.2, §7.2.1, §10.4.2).
+- A struct used as an item of an assignment pattern passed to a queue or
+  dynamic array argument (`show('{v, w})`) arrives with its members. They
+  arrived empty (§7.2.1, §10.9, §13.5).
+- An argument declared with a typedef of an array of structs
+  (`typedef st stq[$]`) is bound as that array, not as one struct (§6.18,
+  §13.5).
+- The queue members of a struct argument are set up on every call. From the
+  second call on, `z.d[$]` and `%p` read 0 (§7.10, §13.5).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

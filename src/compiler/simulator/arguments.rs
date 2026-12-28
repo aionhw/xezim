@@ -1933,6 +1933,10 @@ impl Simulator {
         locals: &mut HashMap<String, Value>,
     ) -> Option<Vec<(String, Expression)>> {
         let su = self.unpacked_struct_of(dt)?;
+        // §6.18, §7.4: a typedef of an array of structs is no struct.
+        if !self.member_dims(dt, &[]).is_empty() {
+            return None;
+        }
         // §11.4.11, §13.5: a conditional actual is the arm its predicate
         // selects (or, when ambiguous, both arms merged), evaluated once;
         // reading `(c ? a : b).m` per member read 0.
@@ -2742,6 +2746,15 @@ impl Simulator {
             DataType::TypeReference { .. } => {}
             _ => return None,
         }
+        // §6.18, §7.4: a typedef of an array of structs is no struct.
+        if !self.member_dims(dt, &[]).is_empty()
+            || matches!((dt, handle), (DataType::TypeReference { name, .. }, Some(h))
+                if self
+                    .class_chain_typedef_dims(h, &name.name.name)
+                    .is_some_and(|d| !d.is_empty()))
+        {
+            return None;
+        }
         let dt_resolved = Self::resolve_type_ref(dt, &self.module.typedef_types);
         let dt_resolved = match dt_resolved {
             DataType::TypeReference { name, .. } => {
@@ -2761,6 +2774,14 @@ impl Simulator {
                     .and_then(|i| i.type_bindings().get(tn).cloned())
                     .or_else(|| self.resolve_type_param_with(tn, &self.current_spec))
                     .unwrap_or_else(|| tn.clone());
+                if self
+                    .module
+                    .typedef_unpacked_dims
+                    .get(concrete.as_str())
+                    .is_some_and(|d| !d.is_empty())
+                {
+                    return None;
+                }
                 self.module
                     .typedef_types
                     .get(concrete.as_str())
