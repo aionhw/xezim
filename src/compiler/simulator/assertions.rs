@@ -213,6 +213,25 @@ impl Simulator {
         }
     }
 
+    fn event_clocking_segs(e: &Expression) -> Option<Vec<String>> {
+        fn walk(e: &Expression, out: &mut Vec<String>) -> bool {
+            match &e.kind {
+                ExprKind::Ident(h) => {
+                    out.extend(h.path.iter().map(|s| s.name.name.clone()));
+                    true
+                }
+                ExprKind::MemberAccess(m) => {
+                    let ok = walk(&m.expr, out);
+                    out.push(m.member.name.clone());
+                    ok
+                }
+                _ => false,
+            }
+        }
+        let mut out = Vec::new();
+        walk(e, &mut out).then_some(out)
+    }
+
     pub(in crate::compiler::simulator) fn sva_assertion_clock(
         &self,
         inferred: Option<&EventExpr>,
@@ -3767,6 +3786,36 @@ impl Simulator {
             self.sva_resolve_signals(&mut event.expr);
             if let Some(guard) = &mut event.iff {
                 self.sva_resolve_signals(guard);
+            }
+            // §14.10, §16.5: a concurrent assertion can name a clocking block
+            // directly, `@(cb)` or `@(iface.cb)`. Replace that block reference
+            // with its declared clock and edge before resolving the clock as a
+            // signal; otherwise no signal has the block's name and the site
+            // never receives a clock edge.
+            if event.edge.is_none()
+                && let Some(names) = Self::event_clocking_segs(&event.expr)
+                && let Some(cb) = self.resolve_clocking_key(&names.iter().map(String::as_str).collect::<Vec<_>>())
+                && let Some((clk, _)) = self.clocking_meta.get(&cb)
+            {
+                let edge = match self.clocking_edge.get(&cb) {
+                    Some(EdgeKind::Negedge) => Some(Edge::Negedge),
+                    Some(EdgeKind::LsbEdge) => Some(Edge::Edge),
+                    Some(EdgeKind::AnyEdge) => None,
+                    _ => Some(Edge::Posedge),
+                };
+                let span = event.span;
+                event.expr = Self::hier_ident_expr(
+                    vec![HierPathSegment {
+                        name: crate::ast::Identifier {
+                            name: clk.clone(),
+                            span,
+                        },
+                        selects: Vec::new(),
+                        scoped: false,
+                    }],
+                    span,
+                );
+                event.edge = edge;
             }
             let signal = match &event.expr.kind {
                 ExprKind::Ident(h) if h.path.iter().all(|p| p.selects.is_empty()) => {

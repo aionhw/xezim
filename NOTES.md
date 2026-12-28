@@ -68,6 +68,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   scope of its procedure, now clears its pending instances from the
   procedural assertion queue (§16.14.6.2, §16.14.6.4); matured instances
   are unaffected.
+- A concurrent assertion naming a clocking block (`@(cb)`,
+  `@(iface.cb)`) uses the block's declared clock and edge instead of
+  resolving the block name as a signal (§14.10, §16.5, #2851).
 - An embedded covergroup samples on its clocking event: a member signal
   (`@m_z`), an edge of a member (`@(posedge clk)`), a member event
   (`@m_e`), a member object's event (`@(o.ev)`), and a `ref event`
