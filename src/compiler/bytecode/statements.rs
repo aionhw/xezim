@@ -2830,6 +2830,27 @@ impl<'a> BytecodeCompiler<'a> {
                 // A path (`g1.blk`) may name another scope's block of the same
                 // label: the interpreter resolves it (§9.6.2).
                 if target.path.len() == 1 && self.named_block_patches.contains_key(name) {
+                    // §16.14.6.2/§16.14.6.4: disabling the outermost
+                    // named block of the procedure is a flush point
+                    // for its pending procedural assertion queue,
+                    // which only the interpreter's disable arm knows
+                    // how to clear. Run it there first, then jump out
+                    // of the block as compiled. A nested block flushes
+                    // nothing and keeps the bare jump; a method or
+                    // inlined body has no outermost procedure scope of
+                    // its own here.
+                    if !self.method_mode
+                        && self.inlining_stack.is_empty()
+                        && self
+                            .m_labels
+                            .first()
+                            .is_some_and(|n| n.name == name)
+                    {
+                        self.bail("Disable");
+                        if !self.emit_fallback(stmt) {
+                            return false;
+                        }
+                    }
                     let idx = self.insns.len();
                     self.emit(Insn::Jump(0));
                     self.named_block_patches.get_mut(name).unwrap().push(idx);
