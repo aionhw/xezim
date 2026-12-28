@@ -377,7 +377,9 @@ thread_local! {}
 // 5f7c: compiled virtual interface signal reads.
 // 5f80: struct cells, class ranges, collection operations and formatted output.
 // Collection projections, fixed cells and class-member NBA operands.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f81;
+// 5f86: a class-handle member of an unpacked-struct input formal, compared with `==`/`!=`/`===`/`!==`,
+// is a leaf register too (§8.4, §11.4.5, §13.5.2).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f86;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

@@ -587,10 +587,11 @@ impl Simulator {
     /// member-wise to the formal `prefix`, as (frame key, kind), spelled as
     /// the binder keys them (`bind_unpacked_struct_arg`: `t.a`, nested
     /// `t.inner.a`). A leaf is a `real`/`realtime`, a `string`, an integer
-    /// atom, or an integer vector with at most one `[N-1:0]` range. Anything
-    /// else (an unpacked or dynamic member, an enum, a class handle, a
-    /// packed struct or union, a `shortreal`) is left out, so a body that
-    /// reads it keeps the interpreter.
+    /// atom, an integer vector with at most one `[N-1:0]` range, or a class
+    /// handle (§8.4; only compared, see `struct_formal_leaves`). Anything
+    /// else (an unpacked or dynamic member, an enum, a packed struct or
+    /// union, a `shortreal`) is left out, so a body that reads it keeps the
+    /// interpreter.
     fn struct_formal_scalar_leaves(
         &self,
         prefix: &str,
@@ -631,6 +632,11 @@ impl Simulator {
             IntegerAtomType as A, IntegerVectorType as V, PackedDimension as P, RealType as R,
             Signing as Sg, SimpleType as St,
         };
+        // §8.4: a class handle. Checked before `resolve_dt_ref`, which a
+        // forward typedef (`typedef class c;`) would send elsewhere.
+        if self.typeref_names_class(dt) {
+            return Some(LocalKind::Handle);
+        }
         let width = resolve_type_width(
             dt,
             Some(&self.module.parameters),
@@ -701,9 +707,11 @@ impl Simulator {
     /// members (`t.a`, rewritten to the leaf keys by `struct_formal_leaves`)
     /// gets one register per leaf seeded from those entries; a write to a
     /// member then stays in its register, which is the callee's own copy
-    /// (pass by value). Such a body may not also name the formal whole: a
-    /// call binding it by name from the frame (`frame_args`) would see the
-    /// entries, not the registers. A body that only passes the formal
+    /// (pass by value). A class-handle member is taken only as an equality
+    /// operand (`t.h != null`), so its register is never written and never
+    /// the base of a member access. Such a body may not also name the
+    /// formal whole: a call binding it by name from the frame (`frame_args`)
+    /// would see the entries, not the registers. A body that only passes the formal
     /// whole keeps the `frame_args` route alone.
     fn admit_struct_frame_formal(
         &self,
@@ -720,8 +728,9 @@ impl Simulator {
         let mut leaves = Vec::new();
         self.struct_formal_scalar_leaves(name, su, 0, &mut leaves);
         let keys: HashSet<String> = leaves.iter().map(|l| l.0.clone()).collect();
+        let handles = Self::handle_leaf_keys(&leaves);
         let Some((rewritten, reads)) =
-            crate::compiler::struct_formal_leaves::rewrite(body, name, &keys)
+            crate::compiler::struct_formal_leaves::rewrite(body, name, &keys, &handles)
         else {
             return Err("formal_struct_key");
         };
@@ -755,6 +764,18 @@ impl Simulator {
                 scan.names.iter().any(|(n, _)| *n == local)
             })
             .collect())
+    }
+
+    /// The class-handle leaves among `leaves` (frame key, kind), which the
+    /// leaf rewrite takes only as equality operands.
+    pub(super) fn handle_leaf_keys(
+        leaves: &[(String, super::bytecode::LocalKind)],
+    ) -> HashSet<String> {
+        leaves
+            .iter()
+            .filter(|(_, kind)| matches!(kind, super::bytecode::LocalKind::Handle))
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     /// §8.25 / §7.2: does `dt` name a TYPE parameter of `cname` that the
@@ -4757,9 +4778,10 @@ impl Simulator {
                             if keys.is_empty() {
                                 continue;
                             }
-                            if let Some((r, _)) =
-                                crate::compiler::struct_formal_leaves::rewrite(&cur, formal, &keys)
-                            {
+                            let handles = Self::handle_leaf_keys(&pre.frame_leaves);
+                            if let Some((r, _)) = crate::compiler::struct_formal_leaves::rewrite(
+                                &cur, formal, &keys, &handles,
+                            ) {
                                 cur = r;
                             }
                         }
@@ -7131,10 +7153,11 @@ impl Simulator {
     /// kind) in the current activation frame, for the leaf registers of a
     /// compiled body. None — the call runs on the interpreter — unless every
     /// entry exists and already is the value a register of its kind holds:
-    /// a real for a real leaf, text for a string, and for an integral leaf
-    /// its declared width and signedness, with no x or z in a 2-state one.
-    /// The registers then start bit-identical to what the interpreter would
-    /// read.
+    /// a real for a real leaf, text for a string, for an integral leaf its
+    /// declared width and signedness, with no x or z in a 2-state one, and
+    /// for a class handle the 32-bit known value a handle is (§6.15: null is
+    /// 0). The registers then start bit-identical to what the interpreter
+    /// would read.
     fn frame_leaf_seeds(
         &self,
         leaves: &[(String, super::bytecode::LocalKind)],
@@ -7158,7 +7181,7 @@ impl Simulator {
                             && v.is_signed == signed
                             && !(two_state && v.has_xz())
                     }
-                    LocalKind::Handle => false,
+                    LocalKind::Handle => !v.is_real && v.width == 32 && !v.has_xz(),
                 };
                 fits.then(|| v.clone())
             })

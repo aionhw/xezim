@@ -121,7 +121,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §19.5.1.2: per-instance bin set values.
 // Virtual interface declarations in the method admission table.
 // Struct cells, formatted output operands and method admission layouts.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb4";
+// §8.4, §13.5.2: PreboundCompiledMethod::frame_leaves may hold class-handle leaves.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb6";
 
 #[derive(Default)]
 struct Session {
