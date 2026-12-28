@@ -1956,3 +1956,29 @@ endmodule
         &[],
     );
 }
+
+// §6.23 / §11.4.3: type(expr_or_type) yields a canonical per-type constant
+// (`bit` vs `logic` differ; the same typedef spelled either way matches), and
+// `type(T)'(v)` narrows to T's width rather than a 0-bit size cast.
+#[test]
+fn c6_23_type_op_key_and_typed_cast() {
+    check(
+        "type_op_key_and_typed_cast",
+        r#"
+module top;
+  typedef bit [5:0] six_t;
+  localparam six_t SAMPLE = 6'd0;
+  localparam bit SAME = type(SAMPLE) == type(six_t);
+  localparam bit DIFFERENT = type(SAMPLE) != type(logic [5:0]);
+  localparam six_t NARROWED = type(SAMPLE)'(8'hd5);
+  initial begin
+    $display("T|%b %b %0d", SAME, DIFFERENT, NARROWED);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|1 1 21"],
+        &[],
+    );
+}
