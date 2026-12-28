@@ -110,7 +110,7 @@ impl Simulator {
             return changed;
         }
         // An unpacked struct element keeps its members in separate cells.
-        if matches!(expr.kind, ExprKind::MemberAccess(_))
+        if matches!(expr.kind, ExprKind::MemberAccess(_) | ExprKind::Index { .. })
             && Self::cond_expr_is_effect_free(expr, false)
             && let Some(path) = self.class_struct_element_path(expr)
             && let Some((ty, dims, selected)) = self.struct_member_path_decl(&path)
