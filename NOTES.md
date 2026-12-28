@@ -135,6 +135,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   dimensions (`int n[][][]`) keeps its innermost rows, which were stored
   empty and rejected later writes. Items and rows copied from whole arrays
   (`c.n = '{z, z}`, `c.n[0] = z`) keep their rows too (§7.5, §7.6, §10.9.1).
+- A queue of arrays of unpacked structs (`st q[$][$]`, `st q[$][2]`) keeps
+  the structs of a pushed or inserted pattern, concatenation, fixed array or
+  function result, and of the arrays that a push, insert, pop or delete
+  moves. They read 0, or their array became empty (§7.4.5, §7.10.2, §10.9.1).
+- A fixed array variable pushed into a queue of arrays with a descending
+  range (`int q[$][1:0]`) is no longer reversed (§7.6).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

@@ -323,7 +323,9 @@ impl Simulator {
             } else if saved.is_none() && self.has_coll_rows {
                 let named = self.pushed_row_source(&slot, arg);
                 if named.is_none() && index < end {
-                    self.pushed_row_literal(&slot, arg)
+                    self.hold_struct_row(&slot, arg)
+                        .map(PushedRow::Collection)
+                        .or_else(|| self.pushed_row_literal(&slot, arg))
                 } else {
                     named
                 }
@@ -420,6 +422,13 @@ impl Simulator {
         let bounds = self.array_bounds_opt(src).unwrap_or((0, -1, 32));
         class_metadata!(self.module.arrays, insert(HELD.to_string(), bounds));
         class_metadata!(self.module.dynamic_arrays, insert(HELD.to_string()));
+        match self.queue_elem_struct(src) {
+            Some(su) => class_metadata!(
+                self.module.var_decl_types,
+                insert(HELD.to_string(), DataType::Struct(su))
+            ),
+            None => class_metadata!(self.module.var_decl_types, remove(HELD)),
+        };
         self.copy_whole_queue(HELD, src);
         HELD.to_string()
     }
