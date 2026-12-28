@@ -179,7 +179,8 @@ impl Simulator {
             let edge = match cd.clock_edge {
                 Some(crate::ast::stmt::Edge::Negedge) => EdgeKind::Negedge,
                 Some(crate::ast::stmt::Edge::Edge) => EdgeKind::LsbEdge,
-                _ => EdgeKind::Posedge,
+                Some(crate::ast::stmt::Edge::Posedge) => EdgeKind::Posedge,
+                None => EdgeKind::AnyEdge,
             };
             if let Some(clk) = clk {
                 // §14.3 renaming: the meta/snapshot key on the RESOLVED NET;

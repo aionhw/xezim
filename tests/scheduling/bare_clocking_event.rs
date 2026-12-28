@@ -74,6 +74,27 @@ endmodule
     assert_eq!(u(&sim, "t_any"), 10, "@cbe wakes on either edge");
 }
 
+/// §9.4.2: an unqualified clocking event waits for any change of the clock,
+/// not only a posedge.
+#[test]
+fn bare_clocking_event_without_edge_wakes_on_any_change() {
+    let src = r#"
+`timescale 1ns/1ns
+module top;
+  logic clk = 0;
+  always #5 clk = ~clk;
+  clocking cb @(clk);
+  endclocking
+  int t_first, t_second;
+  initial begin @(cb); t_first = $time; @(cb); t_second = $time; end
+  initial #30 $finish;
+endmodule
+"#;
+    let sim = simulate(src, 200).expect("simulate failed");
+    assert_eq!(u(&sim, "t_first"), 5, "first clocking event is the first edge");
+    assert_eq!(u(&sim, "t_second"), 10, "second event is the next change");
+}
+
 /// The same in an interface task, called directly and through a virtual
 /// interface.
 #[test]
