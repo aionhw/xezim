@@ -1768,3 +1768,38 @@ endmodule
         &[],
     );
 }
+
+// §11.3.1 / §11.4.11: shortreal arithmetic rounds its f32 result, and a real
+// operand takes priority (the result stays real); a ?: with a shortreal arm
+// and an integral other arm yields a shortreal. big + one is 16777216.0 in
+// shortreal (16777217.0 if mis-typed as real), big + r1 stays 16777217.0, and
+// (f ? s : 16777217) is the shortreal 16777216.0.
+#[test]
+fn c11_3_1_shortreal_rounds_results() {
+    check(
+        "shortreal_rounds_results",
+        r#"
+module top;
+  shortreal s = 1.5, t = 0.1, big = 16777216.0;
+  int i = 2, one = 1, three = 3, j = 1;
+  real r1 = 1.0;
+  bit f = 0;
+  real x4;
+  initial begin
+    $display("T|arith=%.1f %.10f mix=%.1f", big + one, three * t, big + r1);
+    $display("T|cond=%.10f %0d", (1 ? s : i) * t, $bits(s ? 4'd2 : 4'd3));
+    x4 = f ? s : 16777217;
+    $display("T|cond2=%.1f", x4);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|arith=16777216.0 0.3000000119 mix=16777217.0",
+            "T|cond=0.1500000060 4",
+            "T|cond2=16777216.0",
+        ],
+        &[],
+    );
+}
