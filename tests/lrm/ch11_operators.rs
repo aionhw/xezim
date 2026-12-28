@@ -1926,3 +1926,33 @@ endmodule
         &[],
     );
 }
+
+// §11.2.1 / §6.19.5: a built-in method call on a VARIABLE identifier whose
+// result depends only on the type (`ev.num()`/`ev.first()`/`ev.last()`) is a
+// constant expression, usable in a generate condition to pick a branch.
+#[test]
+fn c11_2_1_enum_method_on_variable_in_generate() {
+    check(
+        "enum_method_on_variable_in_generate",
+        r#"
+module top;
+  typedef enum logic [3:0] { RED = 4'd2, GREEN = 4'd5, BLUE = 4'd9 } color_t;
+  color_t ev = GREEN;
+  localparam int P_NUM = ev.num();
+  localparam color_t P_FIRST = ev.first();
+  if (ev.num() == 3) begin : g_three
+    localparam int K = 33;
+  end else begin : g_other
+    localparam int K = 0;
+  end
+  initial begin
+    $display("T|%0d %0d %0d", P_NUM, P_FIRST, g_three.K);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|3 2 33"],
+        &[],
+    );
+}
