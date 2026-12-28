@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- `foreach` checks use the nearest declaration for array dimensions and
+  read-only indices. Inner blocks can reuse index names. Jump checks cover
+  nested classes and distinguish sequence exits from loop control.
+
 - A `foreach` index may share a name with a qualified array member.
   Duplicate indices and collisions with an unqualified array are rejected.
 

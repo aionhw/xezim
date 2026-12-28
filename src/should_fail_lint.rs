@@ -367,7 +367,6 @@ fn check_unit<'a>(
             }
         }
     }
-    check_foreach_dims(u.name, u.items, elab, errs);
     check_select_depth(u.items, errs);
     if u.elaborated {
         check_port_actuals(modules_by_name, u.items, errs);
@@ -5423,78 +5422,6 @@ fn check_struct_pattern_coverage(
         for_each_assign_pair(s, &mut |lhs, rhs| {
             check_pair(lhs, rhs, &vars, &shadowed, false, errs);
         });
-    }
-}
-
-/// §12.7.3: a foreach loop names at most one loop variable per dimension of
-/// the array: its unpacked dimensions, then its packed ones (an integer atom
-/// such as `int` counts as one). `logic a[10]; foreach (a[i, j])` is an error.
-/// Arrays declared at module level only, and not where a local may shadow them.
-fn check_foreach_dims(owner: &str, items: &[ModuleItem], elab: &ElaboratedModule, errs: &mut Vec<String>) {
-    let mut dims: HashMap<&str, usize> = HashMap::new();
-    for it in items {
-        let ModuleItem::DataDeclaration(d) = it else {
-            continue;
-        };
-        let packed = match &d.data_type {
-            DataType::IntegerVector { dimensions, .. } => dimensions.len(),
-            DataType::IntegerAtom { .. } => 1,
-            _ => continue,
-        };
-        for v in &d.declarators {
-            dims.insert(v.name.name.as_str(), v.dimensions.len() + packed);
-        }
-    }
-    let mut stmts: Vec<&Statement> = Vec::new();
-    let mut locals: HashSet<String> = HashSet::new();
-    for it in items {
-        match it {
-            ModuleItem::InitialConstruct(i) => stmts.push(&i.stmt),
-            ModuleItem::AlwaysConstruct(a) => stmts.push(&a.stmt),
-            ModuleItem::FunctionDeclaration(f) => {
-                stmts.extend(f.items.iter());
-                locals.extend(f.ports.iter().map(|p| p.name.name.clone()));
-            }
-            ModuleItem::TaskDeclaration(t) => {
-                stmts.extend(t.items.iter());
-                locals.extend(t.ports.iter().map(|p| p.name.name.clone()));
-            }
-            _ => {}
-        }
-    }
-    let mut loops: Vec<(String, usize, xezim_core::ast::Span)> = Vec::new();
-    for st in &stmts {
-        for_each_stmt(st, &mut |s| match &s.kind {
-            StatementKind::VarDecl { declarators, .. }
-            | StatementKind::ParamDecl { declarators, .. } => {
-                locals.extend(declarators.iter().map(|d| d.name.name.clone()))
-            }
-            StatementKind::Foreach { array, vars, .. } => {
-                if let ExprKind::Ident(h) = &array.kind
-                    && h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                {
-                    loops.push((h.path[0].name.name.clone(), vars.len(), s.span));
-                }
-            }
-            _ => {}
-        });
-    }
-    for (name, n, span) in loops {
-        if let Some(&have) = dims.get(name.as_str())
-            && n > have
-            && !locals.contains(&name)
-        {
-            errs.push(xezim_core::elaborate::span_error_of(
-                elab,
-                span,
-                owner,
-                &format!(
-                    "foreach over '{name}' names {n} loop variables, but it has {have} \
-                     dimension(s) (LRM 1800-2017 §12.7.3)"
-                ),
-            ));
-        }
     }
 }
 
@@ -12381,6 +12308,7 @@ fn check_jump_statements(
     #[derive(Clone, Copy)]
     struct JumpCtx {
         in_loop: bool,
+        in_sequence: bool,
         fork_broke_loop: bool,
         in_subroutine: bool,
         in_fork: bool,
@@ -12408,7 +12336,7 @@ fn check_jump_statements(
     ) {
         match &stmt.kind {
             StatementKind::Break => {
-                if !ctx.in_loop {
+                if !ctx.in_loop && !ctx.in_sequence {
                     let msg = if ctx.fork_broke_loop {
                         "'break' cannot be used inside a fork-join block to control an enclosing loop (IEEE 1800-2023 §12.8)"
                     } else {
@@ -12446,6 +12374,11 @@ fn check_jump_statements(
                     );
                 }
             }
+            // The parser wraps a randsequence in repeat(1) to catch break.
+            // This synthetic loop cannot be a target for continue (§12.8).
+            StatementKind::Repeat { body, .. } if matches!(body.kind, StatementKind::RsAction { .. }) => {
+                walk_stmt(body, ctx, owner, elab, errs);
+            }
             StatementKind::For { body, .. }
             | StatementKind::Foreach { body, .. }
             | StatementKind::While { body, .. }
@@ -12463,7 +12396,7 @@ fn check_jump_statements(
             // inside `RsAction`; allow `break` there without flagging §12.8.
             StatementKind::RsAction { body } => {
                 let rs_ctx = JumpCtx {
-                    in_loop: true,
+                    in_sequence: true,
                     fork_broke_loop: false,
                     ..ctx
                 };
@@ -12472,6 +12405,7 @@ fn check_jump_statements(
             StatementKind::ParBlock { stmts, .. } => {
                 let fork_ctx = JumpCtx {
                     in_loop: false,
+                    in_sequence: false,
                     fork_broke_loop: ctx.in_loop || ctx.fork_broke_loop,
                     in_subroutine: ctx.in_subroutine,
                     in_fork: true,
@@ -12536,12 +12470,15 @@ fn check_jump_statements(
     ) {
         let sub_ctx = JumpCtx {
             in_loop: false,
+            in_sequence: false,
             fork_broke_loop: false,
             in_subroutine: true,
             in_fork: false,
         };
         for item in &c.items {
-            if let ClassItem::Method(m) = item {
+            if let ClassItem::Class(inner) = item {
+                walk_class(inner, owner, elab, errs);
+            } else if let ClassItem::Method(m) = item {
                 match &m.kind {
                     ClassMethodKind::Function(f) => {
                         for s in &f.items {
@@ -12567,12 +12504,14 @@ fn check_jump_statements(
     ) {
         let proc_ctx = JumpCtx {
             in_loop: false,
+            in_sequence: false,
             fork_broke_loop: false,
             in_subroutine: false,
             in_fork: false,
         };
         let sub_ctx = JumpCtx {
             in_loop: false,
+            in_sequence: false,
             fork_broke_loop: false,
             in_subroutine: true,
             in_fork: false,
@@ -12634,6 +12573,7 @@ fn check_jump_statements(
             SourceDefinition::Package(p) => {
                 let sub_ctx = JumpCtx {
                     in_loop: false,
+                    in_sequence: false,
                     fork_broke_loop: false,
                     in_subroutine: true,
                     in_fork: false,
