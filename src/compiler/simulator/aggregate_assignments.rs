@@ -5323,7 +5323,7 @@ impl Simulator {
             ExprKind::Ident(h) => {
                 if h.path.len() == 1
                     && h.root.is_none()
-                    && let Some(v) = self
+                    && let Some(_) = self
                         .local_stack
                         .last()
                         .and_then(|m| m.get(&h.path[0].name.name))
