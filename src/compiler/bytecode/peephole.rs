@@ -438,7 +438,7 @@ impl<'a> BytecodeCompiler<'a> {
                 f(d.value_reg);
             }
             // AST fallback can read anything through the interpreter.
-            Insn::StmtFallback(..) => return false,
+            Insn::LoadVifSignal(..) | Insn::StmtFallback(..) => return false,
             // A local-collection declaration has storage side effects.
             Insn::InitLocalColl(..) => return false,
             Insn::EvalExprFallback(b_eval_expr_fallback) => { let (_, _, _) = (&b_eval_expr_fallback.fallback, &b_eval_expr_fallback.dest, &b_eval_expr_fallback.width); return false }, Insn::QueuePop(..) => return false, Insn::StoreDynElem(b_store_dyn_elem) => { let (_, _, _) = (&b_store_dyn_elem.op, &b_store_dyn_elem.index_reg, &b_store_dyn_elem.value_reg); return false },
@@ -786,6 +786,7 @@ impl<'a> BytecodeCompiler<'a> {
             insn,
             Insn::StmtFallback(..)
                 | Insn::InitLocalColl(..)
+                | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::Format(..)
                 | Insn::FormatWrite(..)
@@ -4503,7 +4504,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // The AST interpreter runs with the whole machine in reach.
                 Insn::StmtFallback(..) => rw.iter_mut().for_each(|f| *f = None),
                 Insn::InitLocalColl(..) => rw.iter_mut().for_each(|f| *f = None),
-                Insn::EvalExprFallback(..) => rw.iter_mut().for_each(|f| *f = None),
+                Insn::LoadVifSignal(..) | Insn::EvalExprFallback(..) => rw.iter_mut().for_each(|f| *f = None),
             }
         }
     }

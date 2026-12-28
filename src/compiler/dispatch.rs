@@ -13,6 +13,7 @@ pub enum Opcode {
     LoadSignal,
     LoadSignalSigned,
     LoadProcessLocal,
+    LoadVifSignal,
     LoadProcessStatus,
     Resize,
     Add,
@@ -129,6 +130,7 @@ impl Opcode {
             Insn::LoadSignal(_, _) => Self::LoadSignal,
             Insn::LoadSignalSigned(_, _) => Self::LoadSignalSigned,
             Insn::LoadProcessLocal(..) => Self::LoadProcessLocal,
+            Insn::LoadVifSignal(..) => Self::LoadVifSignal,
             Insn::LoadProcessStatus(_, _) => Self::LoadProcessStatus,
             Insn::Resize(_, _) => Self::Resize,
             Insn::Add(_, _, _) => Self::Add,
@@ -274,7 +276,7 @@ impl Opcode {
     }
 }
 
-pub const NUM_OPCODES: usize = 110;
+pub const NUM_OPCODES: usize = 111;
 
 /// Sizes the opcode-census arrays, which are indexed by `Opcode as usize`. A
 /// stale value panics at run time under `XEZIM_OPCODE_CENSUS=1`, so pin it to

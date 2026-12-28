@@ -3918,6 +3918,24 @@ impl Simulator {
                                     break;
                                 }
                             }
+                            // Reuse the inheritance walk. Only the effective declaration
+                            // may supply the binding, never a hidden base property.
+                            for (owner, cd) in seen.iter().zip(&chain) {
+                                for (name, (iface, _)) in &cd.virtual_iface_properties {
+                                    if cd.static_properties.contains(name)
+                                        || cd.array_properties.contains_key(name)
+                                        || cd.queue_properties.contains_key(name)
+                                        || cd.assoc_properties.contains_key(name)
+                                        || !self.class_vif_decl(class, name)
+                                            .is_some_and(|(decl, _)| decl == *owner)
+                                    {
+                                        continue;
+                                    }
+                                    facts.vif_types.entry(class.clone()).or_default()
+                                        .insert(name.clone(), iface.clone());
+                                    facts.vif_instances.entry(iface.clone()).or_default();
+                                }
+                            }
                             let tpl = self.inst_template(&chain);
                             if tpl.property_seed_keys.is_none() {
                                 let mut slots: HashMap<String, u16> = HashMap::default();
@@ -4242,6 +4260,13 @@ impl Simulator {
                             }
                         }
                     }
+                    if !facts.vif_instances.is_empty() {
+                        for inst in &self.module.instances {
+                            if let Some(paths) = facts.vif_instances.get_mut(inst.def_name.as_str()) {
+                                paths.push(inst.path.to_string());
+                            }
+                        }
+                    }
                     let facts = std::rc::Rc::new(facts);
                     self.compiled_method_admission = Some(facts.clone());
                     facts
@@ -4402,6 +4427,8 @@ impl Simulator {
                             }
                         }
                     }
+                    compiler.set_signal_real(&self.signal_real);
+                    compiler.set_string_signals(&self.module.string_signals);
                     compiler.method_admission = Some(admission);
                     // issue-301 plan fact: multi-dim packed coll elements.
                     compiler.coll_elem_packed_dims = (*pre.coll_elem_packed_dims).clone();
@@ -4552,6 +4579,7 @@ impl Simulator {
                 let uses_this = |i: &super::bytecode::Insn| {
                     use super::bytecode::Insn as I;
                     match i {
+                        I::LoadVifSignal(read) => read.owner == this_reg,
                         I::CallScopedMethod(b_call_scoped_method) => { let (_, t, _, _, _) = (&b_call_scoped_method.dest, &b_call_scoped_method.this_reg, &b_call_scoped_method.target, &b_call_scoped_method.arg_start, &b_call_scoped_method.n_args); *t as usize == this_reg as usize},
                         I::CallMethod(b_call_method) => { let (_, h, _, _, _) = (&b_call_method.dest, &b_call_method.handle_reg, &b_call_method.target, &b_call_method.arg_start, &b_call_method.n_args); *h as usize == this_reg as usize }, I::CallCollMethod(b_call_coll_method) => { let (_, h, _, _, _, _) = (&b_call_coll_method.dest, &b_call_coll_method.handle_reg, &b_call_coll_method.target, &b_call_coll_method.arg_start, &b_call_coll_method.n_args, &b_call_coll_method.bare); *h as usize == this_reg as usize }, I::LoadClassMember(b_load_class_member) => { let (_, h, _) = (&b_load_class_member.reg0, &b_load_class_member.reg1, &b_load_class_member.r#ref); *h as usize == this_reg as usize }, I::StoreClassMember(b_store_class_member) => { let (h, _, _) = (&b_store_class_member.reg0, &b_store_class_member.reg1, &b_store_class_member.r#ref); *h as usize == this_reg as usize }, I::LoadCollElem(b_load_coll_elem) => { let (_, h, _, _) = (&b_load_coll_elem.dest, &b_load_coll_elem.handle_reg, &b_load_coll_elem.member, &b_load_coll_elem.index_reg); *h as usize == this_reg as usize }, I::StoreCollElem(b_store_coll_elem) => { let (h, _, _, _) = (&b_store_coll_elem.handle_reg, &b_store_coll_elem.member, &b_store_coll_elem.index_reg, &b_store_coll_elem.value_reg); *h as usize == this_reg as usize },
                         _ => false,
@@ -7475,6 +7503,7 @@ impl Simulator {
             matches!(
                 i,
                 Insn::Cast(..) | Insn::StmtFallback(..) | Insn::EvalExprFallback(..)
+                    | Insn::LoadVifSignal(..)
             )
         }) && body.iter().any(|st| {
             matches!(

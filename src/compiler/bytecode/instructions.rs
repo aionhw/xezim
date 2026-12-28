@@ -965,6 +965,24 @@ pub enum Insn {
     /// the channels the descriptor selects (`write_channels`). Kept last
     /// for the same reason. Only the four-state VM executes it.
     FormatWrite(Box<FormatWriteData>),
+    /// §25.9: select the signal through the owner's current interface binding.
+    LoadVifSignal(Box<VifSignalRead>),
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VifSignalRead {
+    pub dest: RegId,
+    pub owner: RegId,
+    pub property: String,
+    pub leaf: String,
+    // Remember the first binding at a site. A different instance always
+    // resolves by its own path. Signal IDs must not cross design loads.
+    #[serde(skip)]
+    pub cached: std::sync::OnceLock<(String, usize)>,
+    // Preserve the normal diagnostics for a null or unresolved binding.
+    pub expr: Arc<Expression>,
+    pub locals: FbLocals,
+    pub width: u32,
 }
 
 /// The function an `Insn::RealMath` computes (§20.8.2, Table 20-4), each
@@ -2570,6 +2588,7 @@ impl Insn {
             | TimeRead(..)
             | RealMath(..)
             | NbaAssignDelayedReg(..)
+            | LoadVifSignal(..)
             | FormatWrite(..) => return false,
         }
         true
@@ -2713,6 +2732,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::TimeRead(..) => "TimeRead",
         Insn::RealMath(..) => "RealMath",
         Insn::NbaAssignDelayedReg(..) => "NbaDlyReg",
+        Insn::LoadVifSignal(..) => "LoadVifSignal",
         Insn::FormatWrite(..) => "FormatWrite",
     }
 }

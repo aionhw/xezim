@@ -309,6 +309,9 @@ impl<'a> BytecodeCompiler<'a> {
                         return w;
                     }
                 }
+                if let Some(plan) = self.vif_read_plan(expr, &member.name) {
+                    return plan.width;
+                }
                 if self.method_handle_chain_ok(expr)
                     && self.method_instance_field_ok(expr, &member.name)
                 {
@@ -575,6 +578,9 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::MemberAccess(bx_member_access4) if self.method_mode => {let (base, member) = (&bx_member_access4.expr, &bx_member_access4.member);
                 if let Some(v) = self.member_constant(e) {
                     return Some(v.is_signed);
+                }
+                if let Some(plan) = self.vif_read_plan(base, &member.name) {
+                    return Some(plan.signed);
                 }
                 if self.handle_member_width(base, &member.name).is_none() {
                     // Not a class member: a packed member read, which
@@ -865,6 +871,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// Method mode: the declared width of `base.member` through an admitted
     /// handle chain, when it is a fixed-width integral.
     fn handle_member_width(&self, base: &Expression, member: &str) -> Option<u32> {
+        if let Some(plan) = self.vif_read_plan(base, member) {
+            return Some(plan.width);
+        }
         if !self.method_handle_chain_ok(base) || !self.method_instance_field_ok(base, member) {
             return None;
         }

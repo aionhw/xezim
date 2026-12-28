@@ -119,7 +119,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §7.8.4, §7.9.11: associative key state domains and compound defaults.
 // §19.3/§19.4: Simulator::cg_member_waiters and ::cg_member_polling.
 // §19.5.1.2: per-instance bin set values.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xae";
+// Virtual interface declarations in the method admission table.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xaf";
 
 #[derive(Default)]
 struct Session {

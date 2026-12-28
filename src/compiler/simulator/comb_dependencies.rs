@@ -400,6 +400,7 @@ fn instruction<const COUNT: bool>(
         LoadProcessLocal(..)
         | LoadStaticLocal(..)
         | StoreStaticLocal(..)
+        | LoadVifSignal(..)
         | LoadProcessStatus(..)
         | Format(..)
         | StrOp(..)

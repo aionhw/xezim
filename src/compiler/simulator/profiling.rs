@@ -4976,6 +4976,7 @@ impl Simulator {
             Insn::LoadSignal(..) => "LoadSignal",
             Insn::LoadSignalSigned(..) => "LoadSignalSigned",
             Insn::LoadProcessLocal(..) => "LoadProcessLocal",
+            Insn::LoadVifSignal(..) => "LoadVifSignal",
             Insn::LoadProcessStatus(..) => "LoadProcessStatus",
             Insn::Resize(..) => "Resize",
             Insn::Add(..) => "Add",

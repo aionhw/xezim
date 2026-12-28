@@ -101,6 +101,9 @@ const UNTYPED: &str = "\u{0}";
 /// Immutable admission facts shared by all method compiles in one design.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MethodAdmission {
+    /// Non-static virtual interface properties and concrete interface paths.
+    pub vif_types: HashMap<String, HashMap<String, String>>,
+    pub vif_instances: HashMap<String, Vec<String>>,
     /// class-perf writeback: non-input (output/inout/ref) formal positions,
     /// keyed by the class that DECLARES the method. Keying by class (not by
     /// bare method name) stops names that un-related classes share (one

@@ -978,6 +978,7 @@ impl Simulator {
                 Insn::RealToInt(reg) => real_to_int_reg(&mut vm_regs[*reg as usize]),
                 // These should never appear in parallel-eligible blocks
                 Insn::StmtFallback(..)
+                | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::TimeRead(..)
                 | Insn::RealMath(..)
@@ -1626,6 +1627,7 @@ impl Simulator {
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::BlockingAssignArrayRange(..)
                 | Insn::StmtFallback(..)
+                | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::TimeRead(..)
                 | Insn::RealMath(..)
@@ -3415,6 +3417,35 @@ impl Simulator {
                     }
                     if let Some(frame) = self.local_stack.last_mut() {
                         frame.make_mut().insert(d.name.to_string(), value);
+                    }
+                }
+                Insn::LoadVifSignal(read) => {
+                    let owner = self.vm_regs[read.owner as usize].to_u64().unwrap_or(0) as usize;
+                    let signal = self.virtual_iface_binding_get(owner, &read.property)
+                        .and_then(|(bound, _)| {
+                            if let Some((path, id)) = read.cached.get()
+                                && path == bound
+                            {
+                                return Some(*id);
+                            }
+                            let name = format!("{bound}.{}", read.leaf);
+                            let id = *self.signal_name_to_id.get(name.as_str())?;
+                            read.cached.get_or_init(|| (bound.clone(), id));
+                            Some(id)
+                        });
+                    let value = if let Some(id) = signal {
+                        self.signal_table[id].clone()
+                    } else {
+                        self.prof_fallback_insns += 1;
+                        if read.locals.is_empty() {
+                            self.eval_expr_ctx(&read.expr, read.width)
+                        } else {
+                            self.fb_eval_expr_with_locals(&read.locals, &read.expr, read.width)
+                        }
+                    };
+                    self.vm_regs[read.dest as usize] = value;
+                    if self.finished {
+                        break;
                     }
                 }
                 Insn::LoadProcessStatus(dest, handle) => {

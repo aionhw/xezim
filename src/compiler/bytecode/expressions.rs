@@ -3,7 +3,81 @@
 use super::*;
 use super::instructions::RangeSelectData;
 
+pub(super) struct VifReadPlan<'e> {
+    pub owner: Option<&'e Expression>,
+    pub property: &'e str,
+    pub width: u32,
+    pub signed: bool,
+}
+
 impl<'a> BytecodeCompiler<'a> {
+    /// §25.9: the owner is a class handle, but its vif property is a binding,
+    /// not another class handle. Only fixed-shape integral leaves are safe
+    /// for the method compiler's static width and signedness propagation.
+    pub(super) fn vif_read_plan<'e>(
+        &self,
+        base: &'e Expression,
+        leaf: &str,
+    ) -> Option<VifReadPlan<'e>> {
+        let facts = self.method_admission.as_ref()?;
+        if facts.vif_types.is_empty() || !self.inlining_stack.is_empty() {
+            return None;
+        }
+        let (owner, prop, class) = match &base.kind {
+            ExprKind::MemberAccess(a) if !a.scoped && self.method_handle_chain_ok(&a.expr) => (
+                Some(a.expr.as_ref()),
+                a.member.name.as_str(),
+                self.method_handle_chain_class(&a.expr)?,
+            ),
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+            {
+                let name = h.path[0].name.name.as_str();
+                if self.local_var_regs.contains_key(name)
+                    || self.local_const_vars.contains_key(name)
+                {
+                    return None;
+                }
+                (None, name, self.method_class.clone()?)
+            }
+            _ => return None,
+        };
+        // A null binding re-enters the expression evaluator. Never evaluate
+        // an indexed receiver (possibly containing i++) twice.
+        if let Some(mut root) = owner {
+            while let ExprKind::MemberAccess(link) = &root.kind {
+                root = &link.expr;
+            }
+            if !matches!(root.kind, ExprKind::This | ExprKind::Ident(_)) {
+                return None;
+            }
+        }
+        let iface = facts.vif_types.get(&class)?.get(prop)?;
+        let mut shape = None;
+        for path in facts.vif_instances.get(iface)? {
+            let name = cat_dot(path, leaf);
+            let id = *self.signal_name_to_id.get(name.as_str())?;
+            if self.signal_real.is_some_and(|r| r[id])
+                || self
+                    .string_signals
+                    .is_some_and(|s| s.contains(name.as_str()))
+            {
+                return None;
+            }
+            let next = (self.signal_widths[id], self.signal_signed[id]);
+            if shape.replace(next).is_some_and(|old| old != next) {
+                return None;
+            }
+        }
+        let (width, signed) = shape?;
+        Some(VifReadPlan {
+            owner,
+            property: prop,
+            width,
+            signed,
+        })
+    }
+
     /// Compile whole unpacked-struct `==`, `!=`, `===`, `!==` leaf-by-leaf.
     /// Returns `None` if neither side names a registered unpacked struct,
     /// `Some(Some(reg))` on success, or `Some(None)` (after bailing) when an
@@ -3371,6 +3445,29 @@ impl<'a> BytecodeCompiler<'a> {
                     return Some(dest);
                 }
                 if self.method_mode {
+                    if let Some(plan) =
+                        self.vif_read_plan(base, &member.name)
+                    {
+                        let scan = self.fb_scan_with(|s| s.expr(expr));
+                        let locals = self.fb_carry(&scan).ok()?;
+                        let owner = match plan.owner {
+                            None => self.method_this_reg?,
+                            Some(o) => self.method_member_handle_reg(o)
+                                .or_else(|| self.compile_expr(o, 0))?,
+                        };
+                        let dest = self.alloc_reg();
+                        self.emit(Insn::LoadVifSignal(Box::new(VifSignalRead {
+                            dest,
+                            owner,
+                            property: plan.property.to_owned(),
+                            leaf: member.name.clone(),
+                            cached: Default::default(),
+                            expr: Arc::new(expr.clone()),
+                            locals,
+                            width: ctx_width,
+                        })));
+                        return Some(dest);
+                    }
                     // class-perf: a member read rooted at an ELEMENT of a
                     // class-handle member collection (`m[k].data`,
                     // `this.aa[k].field`). Checked before the handle-chain
