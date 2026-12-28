@@ -1683,7 +1683,56 @@ impl Simulator {
             }
         }
         let Some(target) = target else {
-            return false;
+            // A compiled edge block runs without its named-block chain
+            // on `m_scope_stack`, so a bare `disable a1` inside
+            // `begin : b1` resolves against `%m` = the instance alone
+            // and no candidate spells `t.b1.a1`. Fall back to the
+            // same-instance reports carrying that label; when several
+            // share it, the ones this process queued are the lexically
+            // visible ones.
+            if segments.len() != 1 {
+                return false;
+            }
+            let suffix = format!(".{name}");
+            let labelled: Vec<usize> = self
+                .deferred_asserts
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| {
+                    d.ctl.label.as_deref() == Some(name.as_str())
+                        && d.scope_path.ends_with(&suffix)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let mine: Vec<usize> = labelled
+                .iter()
+                .copied()
+                .filter(|&i| self.deferred_asserts[i].pid == self.current_pid)
+                .collect();
+            // Without a report of our own, only cancel when every
+            // labelled report names one scope: that is the lexically
+            // visible assertion, not a same-labelled one elsewhere.
+            let one_scope = labelled
+                .first()
+                .is_some_and(|&i| {
+                    labelled
+                        .iter()
+                        .all(|&j| self.deferred_asserts[j].scope_path == self.deferred_asserts[i].scope_path)
+                });
+            let matched = if !mine.is_empty() {
+                mine
+            } else if one_scope {
+                labelled
+            } else {
+                return false;
+            };
+            let mut idx = 0usize;
+            self.deferred_asserts.retain(|_| {
+                let keep = !matched.contains(&idx);
+                idx += 1;
+                keep
+            });
+            return true;
         };
         self.deferred_asserts.retain(|d| {
             d.ctl.label.is_none() || (d.scope_path != target && d.scope_path != name)
@@ -1897,6 +1946,59 @@ impl Simulator {
     pub(super) fn flush_proc_pending_pids(&mut self, pids: &HashSet<usize>) {
         if !self.sva_proc_pending.is_empty() && !pids.is_empty() {
             self.sva_proc_pending.retain(|p| !pids.contains(&p.1));
+        }
+    }
+
+    /// §16.4.4: disabling the outermost scope of a procedure flushes its
+    /// deferred assertion report queue. A pending report whose outermost
+    /// named scope (the head of the named-scope chain it was queued
+    /// under) is the disable target is dropped; a non-outermost block or
+    /// a task name matches nothing here, so those disables flush nothing.
+    /// Reports queued under a subroutine frame belong to the calling
+    /// process's queue and are flushed by pid at the kill sites, not by
+    /// naming the subroutine.
+    pub(super) fn flush_deferred_outermost(
+        &mut self,
+        target: &crate::ast::expr::HierarchicalIdentifier,
+    ) {
+        if self.deferred_asserts.is_empty() {
+            return;
+        }
+        let Some((_name, candidates)) = self.disable_target_candidates(target) else {
+            return;
+        };
+        let leaf = target
+            .path
+            .last()
+            .map(|p| p.name.name.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let bare = target.path.len() == 1;
+        let inst = self.hier_path(self.running_instance_scope());
+        self.deferred_asserts.retain(|d| {
+            let Some(outermost) = d.named_scopes.first() else {
+                return true;
+            };
+            // A subroutine frame heads the chain: its name is a
+            // task/function, and disabling a task flushes nothing.
+            if outermost.starts_with([M_ROOT_MARK, M_SUBR_MARK]) {
+                return true;
+            }
+            let qualified = if d.instance_scope.is_empty() {
+                outermost.clone()
+            } else {
+                format!("{}.{}", d.instance_scope, outermost)
+            };
+            !(candidates.iter().any(|c| *c == qualified)
+                || (bare && d.instance_scope == inst && *outermost == leaf))
+        });
+    }
+
+    /// Drop the pending deferred reports queued by processes in `pids`
+    /// (terminated by a disable/kill before they could mature).
+    pub(super) fn flush_deferred_pids(&mut self, pids: &HashSet<usize>) {
+        if !self.deferred_asserts.is_empty() && !pids.is_empty() {
+            self.deferred_asserts.retain(|d| !pids.contains(&d.pid));
         }
     }
 
