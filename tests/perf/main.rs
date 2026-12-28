@@ -134,3 +134,4 @@ mod interpreted_statement_probes;
 mod bits_sized_at_run_time;
 mod size_constants_compiled;
 mod target_and_cast_widths;
+mod virtual_interface_reads;

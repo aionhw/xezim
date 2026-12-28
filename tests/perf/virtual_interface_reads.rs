@@ -1,0 +1,151 @@
+//! §25.9 (#2904): follow a virtual interface through a class handle in bytecode.
+use std::process::Command;
+
+fn run(src: &str) -> String {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "xezim_vif_read_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temporary directory");
+    let path = dir.join("design.sv");
+    std::fs::write(&path, src).expect("write design");
+    let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .args([
+            "--simulate",
+            "-s",
+            "top",
+            path.to_str().unwrap(),
+            "--no-cache",
+        ])
+        .env("XEZIM_METHOD_TIER", "0")
+        .env("XEZIM_PROFILE_TIMING", "1")
+        .env("XEZIM_FALLBACK_SITES", "1")
+        .output()
+        .expect("run xezim");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "simulation failed:\n{text}");
+    text
+}
+
+#[test]
+fn compiled_reads_follow_the_current_owner_and_interface() {
+    let text = run(r#"
+interface bus;
+  logic [3:0] a;
+  logic signed [3:0] s;
+  modport mon(input a, s);
+endinterface
+class cfg;
+  virtual bus.mon vif;
+  bit en;
+endclass
+class reader;
+  cfg c;
+  virtual bus direct;
+  logic [3:0] x;
+  logic signed [7:0] y;
+  function void sample();
+    x = c.vif.a;
+    y = c.vif.s;
+  endfunction
+  function void gated();
+    x = c.en ? c.vif.a : 4'd0;
+  endfunction
+  function void via_arg(cfg arg);
+    x = arg.vif.a;
+  endfunction
+  function void own();
+    x = direct.a;
+  endfunction
+endclass
+module top;
+  bus a(); bus b();
+  initial begin
+    reader r = new;
+    cfg other = new;
+    a.a = 5; a.s = -2; b.a = 9; b.s = -3;
+    r.c = new; r.c.vif = a; r.direct = b;
+    r.sample(); $display("T %b %h", r.x, r.y);
+    a.a = 4'b1xz0; r.sample(); $display("T %b", r.x);
+    r.c.vif = b; r.sample(); $display("T %b %h", r.x, r.y);
+    r.gated(); $display("T %b", r.x);
+    r.c.en = 1; r.gated(); $display("T %b", r.x);
+    other.vif = a; r.via_arg(other); $display("T %b", r.x);
+    r.c = other; r.sample(); $display("T %b %h", r.x, r.y);
+    r.own(); $display("T %b", r.x);
+  end
+endmodule
+"#);
+    let lines: Vec<_> = text.lines().filter(|s| s.starts_with("T ")).collect();
+    assert_eq!(
+        lines,
+        [
+            "T 0101 fe",
+            "T 1xz0",
+            "T 1001 fd",
+            "T 0000",
+            "T 1001",
+            "T 1xz0",
+            "T 1xz0 fe",
+            "T 1001"
+        ],
+        "{text}"
+    );
+    for name in ["sample", "gated", "via_arg", "own"] {
+        assert!(
+            text.contains(&format!("runs-compiled scope=reader.{name}")),
+            "{text}"
+        );
+    }
+    assert!(
+        !text.contains("[FALLBACK] stmt") && !text.contains("[FALLBACK] expr"),
+        "{text}"
+    );
+    assert!(text.lines().any(|l| l.ends_with(" fallbacks=0")), "{text}");
+}
+
+#[test]
+fn inherited_binding_can_be_cleared_and_rebound() {
+    let text = run(r#"
+interface bus;
+  logic [7:0] data;
+endinterface
+class base;
+  virtual bus vif;
+endclass
+class cfg extends base;
+endclass
+class monitor;
+  cfg c;
+  bit [7:0] x;
+  function void sample();
+    x = c.vif.data;
+  endfunction
+endclass
+module top;
+  bus a(); bus b();
+  initial begin
+    monitor m = new;
+    m.c = new;
+    a.data = 42; b.data = 17;
+    m.c.vif = a; m.sample(); $display("T %0d", m.x);
+    m.c.vif = null;
+    if (m.c.vif != null) $fatal;
+    m.c.vif = b; m.sample(); $display("T %0d", m.x);
+    m.c.vif = a; a.data = 99; m.sample(); $display("T %0d", m.x);
+  end
+endmodule
+"#);
+    let lines: Vec<_> = text.lines().filter(|s| s.starts_with("T ")).collect();
+    assert_eq!(lines, ["T 42", "T 17", "T 99"], "{text}");
+    assert!(
+        text.contains("runs-compiled scope=monitor.sample"),
+        "{text}"
+    );
+    assert!(text.lines().any(|l| l.ends_with(" fallbacks=0")), "{text}");
+}
