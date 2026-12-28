@@ -348,11 +348,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// elaborator materializes such a body with every name its module
     /// declares spelled with the instance path (`top.u.cnt`), the spelling
     /// the interpreter resolves too, so the exact signal-table key names the
-    /// very storage the interpreted body would use. Anything else -- a
-    /// package function's names, a package callee inlined into the helper, a
-    /// helper of a top-level module (left unqualified), a name the table
-    /// does not hold exactly -- keeps the free-function refusal: those names
-    /// can resolve to package variables kept outside the signal table.
+    /// very storage the interpreted body would use.
+    /// Top-level helpers also admit unqualified signals when the declaration
+    /// confirms a supported type. Package functions keep their own storage.
     pub(super) fn module_helper_owns(&self, name: &str) -> bool {
         use crate::ast::types::DataType;
         // §7.4.1: a plain signal load lacks the element stride of a

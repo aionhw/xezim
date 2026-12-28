@@ -496,6 +496,13 @@ impl Simulator {
         if !self.clocking_array_leaves.contains(*leaf) {
             return None;
         }
+        // §23.8: a local handle or class property can hide a bare block
+        // name. Leave its array members to ordinary object lookup.
+        if let [name] = owner
+            && self.data_name_shadows_iface(name)
+        {
+            return None;
+        }
         let cb = self.resolve_clocking_key(owner)?;
         let signals = &self.module.clocking_blocks.get(&cb)?.signals;
         let sig = signals.iter().find(|s| s.name.name == *leaf).or_else(|| {

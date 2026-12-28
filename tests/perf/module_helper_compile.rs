@@ -5,8 +5,9 @@
 //! helper called on every event ran statement by statement through the
 //! interpreter, slower than not compiling it at all. Elaboration spells the
 //! helper's own variables with its instance path, which names the signal
-//! exactly; those now compile. A package function's names, and the names of
-//! a helper of a top-level module (left unqualified), keep the refusal.
+//! exactly; those now compile.
+//! Top-level helpers can also compile declared integer signals. Package
+//! functions still use package storage for the same bare names.
 //! Expected T| lines are the reference simulator's.
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -201,11 +202,9 @@ fn module_helper_hierarchical_call_keeps_callee_timescale() {
     );
 }
 
-/// §26.3: a package function's bare names are the package's, even where the
-/// calling module declares variables of the same names, and a helper of a
-/// top-level module is left unqualified by elaboration: both keep the
-/// free-function refusal and read the right storage.
-const STAYS_REFUSED: &str = r#"
+/// §26.3: the package, child instance and top module each own a separate
+/// pair of variables with the same names.
+const SEPARATE_SCOPES: &str = r#"
 package p;
   int total;
   int last;
@@ -252,47 +251,44 @@ module top;
 endmodule
 "#;
 
-const STAYS_REFUSED_EXPECTED: [&str; 3] = [
+const SEPARATE_SCOPES_EXPECTED: [&str; 3] = [
     "T|p total=20100 last=200",
     "T|u total=40200 last=20100 r1=60300",
     "T|top total=60300 last=200 r2=60300",
 ];
 
 #[test]
-fn package_and_top_level_names_keep_the_refusal() {
-    let interpreted = run(STAYS_REFUSED, "top", &[("XEZIM_COMPILE_METHODS", "0")]);
+fn package_and_module_helpers_use_separate_storage() {
+    let interpreted = run(SEPARATE_SCOPES, "top", &[("XEZIM_COMPILE_METHODS", "0")]);
     assert_eq!(
         t_lines(&interpreted),
-        STAYS_REFUSED_EXPECTED,
+        SEPARATE_SCOPES_EXPECTED,
         "{interpreted}"
     );
     let traced = run(
-        STAYS_REFUSED,
+        SEPARATE_SCOPES,
         "top",
         &[("XEZIM_METHOD_TIER", "0"), ("XEZIM_FALLBACK_SITES", "1")],
     );
-    assert_eq!(t_lines(&traced), STAYS_REFUSED_EXPECTED, "{traced}");
-    // The package function and the top-level helper still decline their
-    // bare names; the instance helper compiles its own.
-    for scope in ["__free_fn__p.add", "__free_fn__.mine"] {
+    assert_eq!(t_lines(&traced), SEPARATE_SCOPES_EXPECTED, "{traced}");
+    assert!(
+        traced.lines().any(
+            |l| l.contains("reason=free_fn_pkg_variable") && names_scope(l, "__free_fn__p.add")
+        ),
+        "p.add must preserve package storage:\n{traced}"
+    );
+    for scope in ["__free_fn__.mine", "__free_fn__.u.both"] {
         assert!(
             traced
                 .lines()
+                .any(|l| l.contains("runs-compiled") && names_scope(l, scope)),
+            "{scope} must compile its own signals:\n{traced}"
+        );
+        assert!(
+            !traced
+                .lines()
                 .any(|l| l.contains("reason=free_fn_pkg_variable") && names_scope(l, scope)),
-            "{scope} must keep declining its bare names:\n{traced}"
+            "{scope} misidentified a module signal as package storage:\n{traced}"
         );
     }
-    assert!(
-        traced
-            .lines()
-            .any(|l| l.contains("runs-compiled") && names_scope(l, "__free_fn__.u.both")),
-        "u.both reads its own instance's variables as signals:\n{traced}"
-    );
-    assert!(
-        !traced
-            .lines()
-            .any(|l| l.contains("reason=free_fn_pkg_variable")
-                && names_scope(l, "__free_fn__.u.both")),
-        "u.both reads its own instance's variables as signals:\n{traced}"
-    );
 }
