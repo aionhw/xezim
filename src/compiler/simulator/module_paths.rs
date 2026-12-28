@@ -25,6 +25,7 @@
 //! `PATHPULSE$` limits with `+pathpulse`) goes through `schedule_pulse_path`.
 use super::*;
 use crate::ast::decl::{PULSE_ONDETECT, PULSE_SHOWCANCELLED};
+use crate::compiler::sdf::SdfDelay;
 use std::sync::atomic::{AtomicBool, Ordering};
 use xezim_core::elaborate::InstanceExpr;
 
@@ -333,8 +334,11 @@ fn normalize_sdf_condition(expr: &str) -> String {
         .to_owned()
 }
 
-fn annotate_path_delays(current: [u64; 12], arc: &crate::compiler::sdf::PinDelay) -> [u64; 12] {
-    let values = &arc.values;
+fn annotate_path_delays(
+    current: [u64; 12],
+    values: &[Option<i64>],
+    increment: bool,
+) -> [u64; 12] {
     let get = |i: usize| values.get(i).copied().flatten();
     let min = |a: Option<i64>, b: Option<i64>| Some(a?.min(b?));
     let max = |a: Option<i64>, b: Option<i64>| Some(a?.max(b?));
@@ -365,7 +369,7 @@ fn annotate_path_delays(current: [u64; 12], arc: &crate::compiler::sdf::PinDelay
     std::array::from_fn(|i| {
         apply_delay_mode(match patch[i] {
             None => current[i],
-            Some(d) if arc.increment => current[i].saturating_add_signed(d),
+            Some(d) if increment => current[i].saturating_add_signed(d),
             Some(d) => d.max(0) as u64,
         })
     })
@@ -544,7 +548,7 @@ impl Simulator {
         mut sdf: crate::compiler::sdf::SdfFile,
         select: crate::compiler::sdf::DelaySelect,
         scope: Option<&str>,
-    ) -> crate::compiler::sdf::SdfAnnotation {
+    ) -> crate::compiler::sdf::ResolvedSdf {
         let base = scope
             .map(|s| self.instance_relative_scope(s))
             .unwrap_or_else(|| {
@@ -641,101 +645,169 @@ impl Simulator {
                 sdf_examples(&missed)
             );
         }
-        crate::compiler::sdf::annotate_sdf(&sdf, self.tick_s, select)
+        crate::compiler::sdf::ResolvedSdf::new(sdf, self.tick_s, select)
     }
 
     /// Apply annotations to individual specify arcs. A missing selected value
     /// leaves that transition alone. Increment entries add to the current path
     /// delay so successive annotation calls compose in file order.
     pub(super) fn apply_sdf_path_delays(&mut self) {
-        let Some(ann) = &self.sdf_annotation else {
+        // Put back below: the timing checks take their limits from it too.
+        let Some(ann) = self.sdf_annotation.take() else {
             return;
         };
-        let mut matched = 0;
+        // The annotated names, as signal id and one more than the bit.
+        let mut matched: HashSet<(usize, usize)> = HashSet::default();
+        let mut matched_loads: HashSet<(usize, usize)> = HashSet::default();
         let mut unmatched = 0;
         let mut missed: Vec<String> = Vec::new();
-        for (name, arcs) in &ann.pin_delays {
-            let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
-                unmatched += arcs.len();
-                keep_sdf_example(&mut missed, name.clone());
-                continue;
+        let missed_name = |missed: &mut Vec<String>, name: &str| {
+            if !missed.iter().any(|m| m == name) {
+                keep_sdf_example(missed, name.to_string());
+            }
+        };
+        let full_name = |scope: &str, terminal: &str| {
+            if scope.is_empty() {
+                terminal.to_owned()
+            } else {
+                format!("{scope}.{terminal}")
+            }
+        };
+        // Annotated paths often get equal delays; they share them.
+        let mut delay_sets: HashMap<[u64; 12], Arc<[u64; 12]>> = HashMap::default();
+        for cell in &ann.cells {
+            let same_output = |a: &SdfDelay, b: &SdfDelay| {
+                matches!(
+                    (a, b),
+                    (SdfDelay::IoPath { output: a, .. }, SdfDelay::IoPath { output: b, .. })
+                        if a == b
+                )
             };
-            let id = self
-                .module_paths
-                .as_ref()
-                .map_or(id, |mp| mp.delayed_signal(id));
-            if let Some(mp) = &mut self.module_paths
-                && let Some(table) = mp.table_of(id)
-            {
+            for arcs in cell.delays.chunk_by(same_output) {
+                let SdfDelay::IoPath { output, .. } = &arcs[0] else {
+                    continue;
+                };
+                let name = full_name(&cell.instance, output);
+                let Some(&named) = self.signal_name_to_id.get(name.as_str()) else {
+                    unmatched += arcs.len();
+                    missed_name(&mut missed, &name);
+                    continue;
+                };
+                matched.insert((named, 0));
+                let id = self
+                    .module_paths
+                    .as_ref()
+                    .map_or(named, |mp| mp.delayed_signal(named));
+                let mut paths = self
+                    .module_paths
+                    .as_mut()
+                    .and_then(|mp| mp.table_of(id).map(|table| (mp, table)));
                 for arc in arcs {
+                    let SdfDelay::IoPath {
+                        input,
+                        values,
+                        increment,
+                        ifnone,
+                        ..
+                    } = arc
+                    else {
+                        continue;
+                    };
+                    let values: Vec<_> = values.iter().map(|t| ann.ticks(t)).collect();
+                    let Some((mp, table)) = &mut paths else {
+                        // Xezim also accepts annotations on designs with no specify
+                        // paths. Retain that destination-level compatibility path.
+                        self.sdf_delays[id] =
+                            annotate_path_delays([self.sdf_delays[id]; 12], &values, *increment)
+                                .into_iter()
+                                .max()
+                                .unwrap_or(0);
+                        continue;
+                    };
                     // §32.4.1: a DEVICE delay names no input, and delays every
                     // path into the output.
-                    let any_src = arc.input.port.is_empty();
-                    let src = self.signal_name_to_id.get(arc.input.port.as_str()).copied();
+                    let any_src = input.port.is_empty();
+                    let port = if any_src {
+                        String::new()
+                    } else {
+                        full_name(&cell.instance, &input.port)
+                    };
+                    let src = self.signal_name_to_id.get(port.as_str()).copied();
+                    let cond = input.cond.as_deref().map(normalize_sdf_condition);
                     let mut hit = false;
-                    for path in &mut mp.tables[table] {
+                    for path in &mut mp.tables[*table] {
                         if !any_src
                             && src.is_none_or(|src| {
                                 !path.srcs.iter().any(|&i| mp.srcs[i as usize].sig == src)
                             })
-                            || arc
-                            .input
-                            .edge
-                            .as_deref()
-                            .is_some_and(|e| path.edge.as_deref() != Some(e))
-                            || path.ifnone != arc.ifnone
-                            || arc.input.cond.as_ref().is_some_and(|c| {
-                                path.cond_text.as_ref().is_none_or(|p| {
-                                    normalize_sdf_condition(c) != normalize_sdf_condition(p)
-                                })
+                            || input
+                                .edge
+                                .as_deref()
+                                .is_some_and(|e| path.edge.as_deref() != Some(e))
+                            || path.ifnone != *ifnone
+                            || cond.as_ref().is_some_and(|c| {
+                                path.cond_text
+                                    .as_ref()
+                                    .is_none_or(|p| *c != normalize_sdf_condition(p))
                             })
                         {
                             continue;
                         }
                         hit = true;
-                        path.delays = Arc::new(annotate_path_delays(*path.delays, arc));
+                        let delays = annotate_path_delays(*path.delays, &values, *increment);
+                        path.delays = Arc::clone(
+                            delay_sets
+                                .entry(delays)
+                                .or_insert_with(|| Arc::new(delays)),
+                        );
                     }
                     if !hit {
                         unmatched += 1;
-                        keep_sdf_example(&mut missed, format!("{} -> {}", arc.input.port, name));
+                        keep_sdf_example(&mut missed, format!("{port} -> {name}"));
                     }
                 }
-                self.sdf_delays[id] = mp.tables[table]
-                    .iter()
-                    .flat_map(|p| *p.delays)
-                    .max()
-                    .unwrap_or(0);
-            } else {
-                // Xezim also accepts annotations on designs with no specify
-                // paths. Retain that destination-level compatibility path.
-                for arc in arcs {
-                    self.sdf_delays[id] = annotate_path_delays([self.sdf_delays[id]; 12], arc)
-                        .into_iter()
+                if let Some((mp, table)) = paths {
+                    self.sdf_delays[id] = mp.tables[table]
+                        .iter()
+                        .flat_map(|p| *p.delays)
                         .max()
                         .unwrap_or(0);
                 }
             }
-            matched += 1;
         }
-        for (name, arcs) in &ann.interconnect_delays {
-            let Some((id, bit)) = self.sdf_interconnect_terminal(name) else {
-                unmatched += arcs.len();
-                keep_sdf_example(&mut missed, name.clone());
-                continue;
-            };
-            let mut hit = false;
-            for arc in arcs {
+        drop(delay_sets);
+        // After the paths: an interconnect delay adds to the delay of its load.
+        for cell in &ann.cells {
+            for delay in &cell.delays {
+                let SdfDelay::Interconnect {
+                    source,
+                    dest,
+                    values,
+                    increment,
+                } = delay
+                else {
+                    continue;
+                };
+                let name = full_name(&cell.instance, dest);
+                let Some((id, bit)) = self.sdf_interconnect_terminal(&name) else {
+                    unmatched += 1;
+                    missed_name(&mut missed, &name);
+                    continue;
+                };
                 // §32.4.4: PORT and NETDELAY name no source; the delay is from
                 // every source on the net.
-                if !arc.input.port.is_empty()
-                    && self.sdf_interconnect_terminal(&arc.input.port)
+                if !source.is_empty() {
+                    let source = full_name(&cell.instance, source);
+                    if self
+                        .sdf_interconnect_terminal(&source)
                         .is_none_or(|(src, _)| src == id)
-                {
-                    unmatched += 1;
-                    keep_sdf_example(&mut missed, format!("{} -> {}", arc.input.port, name));
-                    continue;
+                    {
+                        unmatched += 1;
+                        keep_sdf_example(&mut missed, format!("{source} -> {name}"));
+                        continue;
+                    }
                 }
-                hit = true;
+                let values: Vec<_> = values.iter().map(|t| ann.ticks(t)).collect();
                 // §32.4.4: preserve both edge delays across INCREMENT annotations.
                 let rise = self.interconnect_rise(id, self.sdf_delays[id]);
                 let mut current = [rise; 12];
@@ -743,9 +815,9 @@ impl Simulator {
                 if let Some(bit) = bit {
                     let bits = self.sdf_interconnect_bits.entry(id).or_default();
                     let delay = Arc::make_mut(bits).entry(bit).or_insert(current);
-                    *delay = annotate_path_delays(*delay, arc);
+                    *delay = annotate_path_delays(*delay, &values, *increment);
                 } else {
-                    let delays = annotate_path_delays(current, arc);
+                    let delays = annotate_path_delays(current, &values, *increment);
                     self.sdf_delays[id] = delays.into_iter().max().unwrap_or(0);
                     if delays[0] != self.sdf_delays[id] {
                         self.sdf_interconnect_rise.insert(id, delays[0]);
@@ -754,17 +826,21 @@ impl Simulator {
                     }
                     self.gate_fall_delay_by_id.insert(id, delays[1]);
                 }
+                matched_loads.insert((id, bit.map_or(0, |b| b + 1)));
             }
-            matched += usize::from(hit);
         }
-        let pulse_limits = ann.pulse_limits.clone();
-        let no_checks = ann.timing_limits.is_empty();
-        let (pulsed, missed_pulse) = self.apply_sdf_pulse_limits(&pulse_limits);
+        let (pulsed, missed_pulse) = self.apply_sdf_pulse_limits(&ann.pulse_limits());
         unmatched += missed_pulse.len();
         for m in missed_pulse {
             keep_sdf_example(&mut missed, m);
         }
-        matched += pulsed;
+        let matched = matched.len() + matched_loads.len() + pulsed;
+        let no_checks = !ann
+            .cells
+            .iter()
+            .flat_map(|c| &c.delays)
+            .any(|d| matches!(d, SdfDelay::TimingCheck { .. }));
+        self.sdf_annotation = Some(ann);
         eprintln!("[SDF] annotated {matched} signals with delays");
         if unmatched != 0 {
             eprintln!(

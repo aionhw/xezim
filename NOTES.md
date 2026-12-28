@@ -710,6 +710,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Annotate an SDF file from its parsed cells, which share the ports, delay
+  lists and limits that they repeat. Every entry was copied into a second
+  table first (§32.4, §32.9).
 - Compile a class method whose formal is a type parameter bound to an
   unpacked struct (`uvm_analysis_port#(T)::write(T t)`,
   `uvm_analysis_imp::write`) when the body only passes the formal whole to

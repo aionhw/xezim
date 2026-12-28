@@ -1759,13 +1759,16 @@ fn simulate_multi_inner(
             .map_err(|e| format!("Cannot read SDF file '{}': {}", sdf_path, e))?;
         let sdf = xezim_core::sdf::parse_sdf(&sdf_content)
             .map_err(|e| format!("SDF parse error in '{}': {}", sdf_path, e))?;
+        drop(sdf_content);
         let select = sdf_select.unwrap_or(xezim_core::sdf::DelaySelect::Typ);
         // SDF values scale to the simulation tick (the finest precision in
         // the design), like every other delay.
         let annotation = sim.resolve_sdf(sdf, select, None);
         sim.sdf_annotation = Some(annotation);
+        rss_trace("SDF file read");
     }
     sim.compile();
+    sim.sdf_annotation = None;
     rss_trace("compiled");
     // A compile-time failure (e.g. §6.18 illegal non-class to class-handle
     // assignment) aborts before any block is scheduled; surface it as `Err` so
