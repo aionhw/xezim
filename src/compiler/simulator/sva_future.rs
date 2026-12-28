@@ -62,7 +62,7 @@ fn is_future_fn(name: &str) -> bool {
 /// The edge and signal of the global clocking argument the parser gives a
 /// future function. Without one (no global clocking) the call is not a read
 /// of a future sample.
-fn future_clock_arg(e: &Expression) -> Option<(Option<Edge>, &Expression)> {
+fn future_clock_arg(e: &Expression) -> Option<Vec<EventExpr>> {
     let ExprKind::SystemCall(call) = &e.kind else {
         return None;
     };
@@ -70,27 +70,7 @@ fn future_clock_arg(e: &Expression) -> Option<(Option<Edge>, &Expression)> {
     if !is_future_fn(name) || args.len() != 2 {
         return None;
     }
-    let ExprKind::SystemCall(clocking) = &args[1].kind else {
-        return None;
-    };
-    let (name, args) = (&clocking.name, &clocking.args);
-    if name != "$__xz_clocking_arg" || args.len() != 2 {
-        return None;
-    }
-    let code = match &args[0].kind {
-        ExprKind::Number(number) => match number.as_ref() {
-            NumberLiteral::Integer { value, .. } => value.as_str(),
-            _ => "0",
-        },
-        _ => "0",
-    };
-    let edge = match code {
-        "1" => Some(Edge::Posedge),
-        "2" => Some(Edge::Negedge),
-        "3" => Some(Edge::Edge),
-        _ => None,
-    };
-    Some((edge, &args[1]))
+    Simulator::sampled_events(&args[1])
 }
 
 /// Whether `e` can only be evaluated when its tick is run: it reads a future
@@ -168,18 +148,11 @@ impl Simulator {
     pub(super) fn sva_future_clock(&mut self, body: &Expression) -> Option<Box<SvaFuture>> {
         let mut event = None;
         for_each_sub_expr(body, &mut |x| {
-            if event.is_none()
-                && let Some((edge, clk)) = future_clock_arg(x)
-            {
-                event = Some(EventExpr {
-                    edge,
-                    expr: clk.clone(),
-                    iff: None,
-                    span: x.span,
-                });
+            if event.is_none() {
+                event = future_clock_arg(x);
             }
         });
-        let clock = self.sva_clock_events(vec![event?], false, false);
+        let clock = self.sva_clock_events(event?, false, false);
         Some(Box::new(SvaFuture {
             clock,
             fired: false,

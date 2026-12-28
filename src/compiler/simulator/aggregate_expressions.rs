@@ -5919,6 +5919,7 @@ impl Simulator {
             }
             // `$__tranif(own_self, own_other, ctl, active)` — the value of
             // THIS terminal of a bidirectional switch.
+            "$__tranif_charge" if args.len() == 8 => self.switch_charge(args).0,
             "$__tranif" => {
                 if args.len() < 4 {
                     return Value::new(1);

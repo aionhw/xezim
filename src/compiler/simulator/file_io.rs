@@ -379,11 +379,6 @@ impl Simulator {
         }
     }
 
-    /// Read through the newline, honoring the ungetc pushback buffer.
-    pub(super) fn sv_read_line(&mut self, fd: i32, track_eof: bool) -> Vec<u8> {
-        self.sv_read_line_capped(fd, track_eof, None)
-    }
-
     /// §21.3.4.2: `$fgets` reads until the destination is filled, a newline
     /// is read and transferred, or EOF. `cap` is the destination capacity in
     /// bytes (`None` for a `string` destination, which grows); bytes past

@@ -1908,6 +1908,8 @@ pub(super) type ClockingEdgeDrive = (String, Value, EdgeKind, u64, Option<Expres
 /// advances on, and the level seen on the previous tick.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct ClockingTick {
+    /// §14.4: edge skew is measured on the clock, not the event pulse.
+    pub(super) skew: Option<(usize, u8)>,
     pub(super) cb: String,
     pub(super) clk: String,
     pub(super) id: Option<usize>,

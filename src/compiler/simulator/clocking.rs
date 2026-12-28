@@ -998,7 +998,19 @@ impl Simulator {
                         .copied()
                         .unwrap_or(EdgeKind::Posedge);
                     let prev = self.clocking_prev_clock.get(&cb).copied().unwrap_or(2);
+                    let block = match self.default_clocking_cb.as_ref() {
+                        Some(name) if cb.starts_with("__xz_default_clocking") => name,
+                        _ => &cb,
+                    };
+                    let skew = self
+                        .module
+                        .clocking_blocks
+                        .get(block)
+                        .and_then(|cd| cd.skew_clock.as_ref())
+                        .and_then(|clock| self.signal_name_to_id.get(clock.name.as_str()))
+                        .map(|&sid| (sid, Self::clocking_level(&self.signal_table[sid])));
                     ClockingTick {
+                        skew,
                         cb,
                         clk,
                         id,
@@ -1027,8 +1039,14 @@ impl Simulator {
             };
             let prev = ent.prev;
             ent.prev = cur;
-            if !self.clocking_edge_out_pending.is_empty() && prev != cur {
-                self.mature_edge_skew_drives(&ent.cb, prev, cur);
+            let (before, after) = if let Some((sid, previous)) = &mut ent.skew {
+                let level = Self::clocking_level(&self.signal_table[*sid]);
+                (std::mem::replace(previous, level), level)
+            } else {
+                (prev, cur)
+            };
+            if !self.clocking_edge_out_pending.is_empty() && before != after {
+                self.mature_edge_skew_drives(&ent.cb, before, after);
             }
             // §14.3: advance on the block's declared clock edge (posedge by
             // default; negedge / any-edge when so declared).

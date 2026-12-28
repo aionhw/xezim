@@ -3765,11 +3765,12 @@ impl Simulator {
                     self.resolve_clocking_key(&segs.iter().map(String::as_str).collect::<Vec<_>>())
                 && let Some((clk, _)) = self.clocking_meta.get(&cb)
             {
-                event.edge = Some(match self.clocking_edge.get(&cb) {
-                    Some(EdgeKind::Negedge) => Edge::Negedge,
-                    Some(EdgeKind::LsbEdge | EdgeKind::AnyEdge) => Edge::Edge,
-                    _ => Edge::Posedge,
-                });
+                event.edge = match self.clocking_edge.get(&cb) {
+                    Some(EdgeKind::Negedge) => Some(Edge::Negedge),
+                    Some(EdgeKind::LsbEdge) => Some(Edge::Edge),
+                    Some(EdgeKind::AnyEdge) => None,
+                    _ => Some(Edge::Posedge),
+                };
                 event.expr = Self::flat_name_ident(clk.clone(), event.expr.span);
             }
             self.sva_sample_clockvars(&mut event.expr);
@@ -6121,8 +6122,11 @@ impl Simulator {
     fn sva_scan_add_site(&mut self, j: usize) {
         let site = &self.sva_sites[j];
         let scan = &mut self.sva_scan;
-        let mut every = site.future.is_some();
-        let mut writes = every
+        // §16.13: the ordinary pass may already have recorded a clock
+        // transition before the sampled-input pass visits a mixed site.
+        // Recheck that site's own previous values in the latter pass.
+        let mut every = site.future.is_some() || site.by_sample;
+        let mut writes = site.future.is_some()
             || site
                 .disable
                 .as_ref()

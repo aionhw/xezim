@@ -2025,6 +2025,23 @@ impl<'a> BytecodeCompiler<'a> {
         let ExprKind::Ident(h) = &cur.kind else {
             return None;
         };
+        // §7.4.3: the next dimension of a packed class property selects
+        // elements too. Its shape belongs to the object, not the signal map.
+        if layers != 0
+            && let Some((outer_width, _)) = self.class_packed_element(h)
+        {
+            let dims = self.class_foreach_bounds.get(&h.path[0].name.name)?;
+            let dim = *dims.get(layers)?;
+            let mut stride = outer_width;
+            for &(left, right) in &dims[1..=layers] {
+                let count = u32::try_from(left.abs_diff(right)).ok()?.checked_add(1)?;
+                if stride % count != 0 {
+                    return None;
+                }
+                stride /= count;
+            }
+            return (stride > 1).then_some((dim, stride));
+        }
         let local = self.local_array_elem(h).map(|(_, w)| w);
         if local.is_none()
             && (self.formal_struct_member(cur).is_some()

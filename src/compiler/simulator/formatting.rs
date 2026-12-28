@@ -801,6 +801,14 @@ impl Simulator {
             if on == Some(false) {
                 continue;
             }
+            if let ExprKind::SystemCall(call) = &value.kind
+                && call.name == "$__tranif_charge"
+                && call.args.len() == 8
+            {
+                let (resolved, level) = self.switch_charge(&call.args);
+                out.push((level, level, on, resolved));
+                continue;
+            }
             let v = self.eval_expr_ctx(value, w);
             out.push(((code / 8) as i8, (code % 8) as i8, on, v));
         }
@@ -2283,5 +2291,46 @@ mod real_format_tests {
         ] {
             check(x);
         }
+    }
+}
+
+impl Simulator {
+    /// §6.6.4.1: charge size breaks ties only while both drivers float.
+    /// Return the strength of bit zero for %v as well as the resolved bits.
+    pub(super) fn switch_charge(&mut self, args: &[Expression]) -> (Value, i8) {
+        let own = self.eval_expr(&args[0]);
+        let peer = self.eval_expr(&args[1]);
+        let ctl = self.eval_expr(&args[2]).get_bit(0);
+        let active = self.eval_expr(&args[3]).get_bit(0);
+        let levels = [
+            self.eval_expr(&args[4]).to_u64().unwrap_or(0) as i8,
+            self.eval_expr(&args[5]).to_u64().unwrap_or(0) as i8,
+        ];
+        let raw = [self.eval_expr(&args[6]), self.eval_expr(&args[7])];
+        let mut value = Value::zero(own.width.max(peer.width).max(1));
+        let mut strength = 0;
+        for i in 0..value.width as usize {
+            let a = own.get_bit(i);
+            let b = peer.get_bit(i);
+            let driven = |k: usize| raw[k].get_bit(i) != LogicBit::Z;
+            let rank = |k: usize| if driven(k) { 6 } else { levels[k] };
+            let (connected, level) = match rank(0).cmp(&rank(1)) {
+                std::cmp::Ordering::Greater => (a, rank(0)),
+                std::cmp::Ordering::Less => (b, rank(1)),
+                std::cmp::Ordering::Equal => (if a == b { a } else { LogicBit::X }, rank(0)),
+            };
+            let (bit, level) = if ctl == active {
+                (connected, level)
+            } else if matches!(ctl, LogicBit::X | LogicBit::Z) && connected != a {
+                (LogicBit::X, level)
+            } else {
+                (a, rank(0))
+            };
+            value.set_bit(i, bit);
+            if i == 0 {
+                strength = level;
+            }
+        }
+        (value, strength)
     }
 }

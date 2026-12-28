@@ -74,6 +74,35 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Clocking blocks honor event lists and guards. Edge-skewed output drives
+  follow the original clock. Concurrent assertions can use a block or its
+  sampled inputs as clocks (§14.3, §14.4, §16.13).
+- Sampled-value functions retain explicit clock guards and event lists
+  (§16.9.3). A disabled assertion or procedure drops its pending deferred
+  reports (§16.4.4). `wait_order` checks events triggered earlier in the
+  current time slot (§15.5.4).
+- Class specializations resolve type and value arguments in the caller's
+  scope (§8.25). A class using a later class as a property type needs a
+  forward declaration (§8.27). Virtual interface collection arguments
+  passed by reference update the bound instance (§13.5.2, §25.9).
+- Packed member port connections retain the parent scope, and interface
+  arrays of packed structs retain their declared index direction. Selecting
+  a signed element in native code preserves its width (§7.4.1, §23.3.3).
+- Nested arrays inside unpacked structs preserve row sizes across assignments
+  and calls (§7.6). An explicit argument direction starts a new implicit type
+  (§13.5). Integral `$fgets` destinations consume only the bytes they can
+  hold (§21.3.4.2).
+- The constraint solver handles disjoint masks containing complemented
+  operands. Calls through `process::self` accept omitted argument lists.
+- Connected capacitive nets share charge according to their declared sizes
+  (§6.6.4.1). Annotating a net delay leaves unrelated vector assignments
+  eligible for compilation (§32.9).
+- Power-aware simulation restores retained state after an uncontrolled
+  power cycle and invalidates a copy saved while power is off. Power-up
+  reevaluates level-sensitive logic without clocking flip-flops
+  (IEEE 1801-2024 §6.49, §9.6.7, §9.7).
+
+
 - An enum coverpoint's automatic bins are one per named constant (§19.5.3):
   sampling one of three values reports 33.33% (not 64 bins over the base
   type's width), `option.auto_bin_max` no longer caps an enum coverpoint,

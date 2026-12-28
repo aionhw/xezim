@@ -882,11 +882,24 @@ impl Simulator {
         // Explicit `@(...)` argument anywhere in the arg list.
         let mut edge_code: Option<u8> = None;
         let mut clk_id: Option<usize> = None;
-        for a in args.iter().skip(1) {
-            if let Some((ec, clk)) = Self::clocking_arg_marker(a) {
-                edge_code = Some(ec);
-                clk_id = self.get_lhs_signal_id(clk);
-                break;
+        let mut explicit = args.iter().skip(1).find_map(Self::sampled_events);
+        if let Some(events) = &explicit {
+            edge_code = Some(0);
+            clk_id = Some(usize::MAX);
+            if let [event] = events.as_slice()
+                && event.iff.is_none()
+                && let ExprKind::Ident(h) = &event.expr.kind
+                && h.path.iter().all(|p| p.selects.is_empty())
+                && let Some(id) = self.get_lhs_signal_id(&event.expr)
+            {
+                edge_code = Some(match event.edge {
+                    Some(Edge::Posedge) => 1,
+                    Some(Edge::Negedge) => 2,
+                    Some(Edge::Edge) => 3,
+                    None => 0,
+                });
+                clk_id = Some(id);
+                explicit = None;
             }
         }
         let implicit_site = edge_code
@@ -943,6 +956,7 @@ impl Simulator {
             clk_id,
             n,
             implicit_site,
+            explicit,
         )?;
         if let ExprKind::SystemCall(bx_system_call) = &expr.kind {let name = &bx_system_call.name;
             if name == "$past" {
@@ -2011,19 +2025,45 @@ impl Simulator {
         }
     }
 
-    /// `$__xz_clocking_arg(edge_code, clk)` marker from the parser (the
-    /// explicit clocking argument of a §16.9.3 sampled-value function).
-    pub(super) fn clocking_arg_marker(e: &Expression) -> Option<(u8, &Expression)> {
-        if let ExprKind::SystemCall(bx_system_call6) = &e.kind {let (name, args) = (&bx_system_call6.name, &bx_system_call6.args);
-            if name == "$__xz_clocking_arg" && args.len() == 2 {
-                if let ExprKind::Number(__n) = &args[0].kind
-                    && let NumberLiteral::Integer { value, .. } = &**__n
-                {
-                    return Some((value.parse().unwrap_or(0), &args[1]));
-                }
-            }
+    /// §16.9.3: one unguarded pair or a list of (edge, expression, iff).
+    pub(super) fn sampled_events(e: &Expression) -> Option<Vec<EventExpr>> {
+        let ExprKind::SystemCall(call) = &e.kind else {
+            return None;
+        };
+        if call.name != "$__xz_clocking_arg" || call.args.is_empty() {
+            return None;
         }
-        None
+        let stride = if call.args.len() == 2 { 2 } else { 3 };
+        if call.args.len() % stride != 0 {
+            return None;
+        }
+        call.args
+            .chunks_exact(stride)
+            .map(|term| {
+                let ExprKind::Number(n) = &term[0].kind else {
+                    return None;
+                };
+                let NumberLiteral::Integer { value, .. } = n.as_ref() else {
+                    return None;
+                };
+                let edge = match value.as_str() {
+                    "1" => Some(Edge::Posedge),
+                    "2" => Some(Edge::Negedge),
+                    "3" => Some(Edge::Edge),
+                    "0" => None,
+                    _ => return None,
+                };
+                Some(EventExpr {
+                    edge,
+                    expr: term[1].clone(),
+                    iff: term
+                        .get(2)
+                        .filter(|g| !matches!(g.kind, ExprKind::Null))
+                        .cloned(),
+                    span: e.span,
+                })
+            })
+            .collect()
     }
 
     /// Reconstruct a signal's PREPONED (slot-entry) value from the edge
@@ -2218,6 +2258,7 @@ impl Simulator {
         clk_id: usize,
         depth: usize,
         clock_site: Option<usize>,
+        explicit: Option<Vec<EventExpr>>,
     ) -> Option<usize> {
         if let Some(i) = Self::sampled_site_lookup(
             &self.sampled_watch_site,
@@ -2311,7 +2352,9 @@ impl Simulator {
                 }
             }
         };
-        let clock_events = clock_site
+        let clock_events = if let Some(events) = explicit {
+            self.sva_clock_events(events, false, false)
+        } else { clock_site
             .map(|si| &self.sva_sites[si].events)
             .filter(|events| {
                 // §16.9.3: a site can retain a resolvable clock expression
@@ -2324,7 +2367,7 @@ impl Simulator {
                     || events[0].event.iff.is_some()
             })
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_default() };
         let i = self.sampled_watches.len();
         self.sampled_watches.push(SampledWatch {
             clk_id,

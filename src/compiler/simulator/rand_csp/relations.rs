@@ -894,8 +894,8 @@ impl Simulator {
                 // `(x & ~y) == 0` means every `x` bit implies the matching
                 // `y` bit: x_i - y_i <= 0. Its negation is x_i - y_i == 1.
                 let (ordinary, complement) = if ac { (b, a) } else { (a, b) };
-                let rel = if neg { Rel::Eq } else { Rel::Le };
-                self.csp_wide_lin(csp, &Lin::var(ordinary), &Lin::var(complement), 0, rel)
+                let (offset, rel) = if neg { (-1, Rel::Eq) } else { (0, Rel::Le) };
+                self.csp_wide_lin(csp, &Lin::var(ordinary), &Lin::var(complement), offset, rel)
             } else {
                 let minus_b = Lin { t: vec![(b, -1)], k: 0 };
                 let (limit, rel) = if neg { (2, Rel::Eq) } else { (1, Rel::Le) };

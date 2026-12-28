@@ -377,7 +377,8 @@ thread_local! {}
 // 5f7c: compiled virtual interface signal reads.
 // 5f80: struct cells, class ranges, collection operations and formatted output.
 // Collection projections, fixed cells and class-member NBA operands.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f81;
+// 5f82: scale class member slices, preserve select widths and restart type inheritance at explicit directions.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f82;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -953,7 +954,8 @@ macro_rules! write_sig {
 // §20.5: `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to `Insn::RealMath`,
 // and the two-state lowering reads the bit conversions' operands as bits.
 // §14.13, §7.4: a block that reads an element of an array clocking input depends on its sample.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TA";
+// RangeSelect carries the declared element width (§11.5.1).
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TB";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
