@@ -6281,6 +6281,7 @@ impl Simulator {
             signals.push((size_key.clone(), v.clone()));
         }
         self.queue_key_scratch = size_key;
+        let (shape, rows) = self.member_rows_save(name, &signals);
         let save = if take {
             QueueLocalSave {
                 signals,
@@ -6292,6 +6293,8 @@ impl Simulator {
                 assoc_entry: class_metadata!(self.module.associative_arrays, remove(name)),
                 width_only: false,
                 assoc_table: class_metadata!(self.assoc_tables, remove(name)),
+                shape,
+                rows,
             }
         } else {
             QueueLocalSave {
@@ -6304,6 +6307,8 @@ impl Simulator {
                 assoc_entry: self.module.associative_arrays.get(name).copied(),
                 width_only: false,
                 assoc_table: self.assoc_tables.get(name).cloned(),
+                shape,
+                rows,
             }
         };
         let mut key = self.queue_name_pool.pop().unwrap_or_default();
@@ -6311,6 +6316,57 @@ impl Simulator {
         key.push_str(name);
         self.queue_frame_saves.last_mut().unwrap().push((key, save));
         true
+    }
+
+    /// §7.4.5: the shape and rows `save_queue_local` keeps for a struct member
+    /// that is a queue or dynamic array of others.
+    fn member_rows_save(
+        &self,
+        name: &str,
+        signals: &[(String, Value)],
+    ) -> (Option<CollShape>, Vec<(String, (i64, i64, u32), bool)>) {
+        if !self.has_coll_rows || !name.contains('.') {
+            return (None, Vec::new());
+        }
+        let Some(shape) = self.module.coll_shapes.get(name).cloned() else {
+            return (None, Vec::new());
+        };
+        let rows = signals
+            .iter()
+            .filter_map(|(k, _)| k.strip_suffix("].size"))
+            .map(|k| format!("{k}]"))
+            .filter(|r| self.module.dynamic_arrays.contains(r))
+            .map(|r| {
+                let bounds = self.array_bounds_opt(&r).unwrap_or((0, 63, 32));
+                let is_queue = self.has_queue_var(&r);
+                (r, bounds, is_queue)
+            })
+            .collect();
+        (Some(shape), rows)
+    }
+
+    /// Put back what `member_rows_save` kept, in place of the callee's.
+    fn restore_member_rows(
+        &mut self,
+        name: &str,
+        shape: Option<CollShape>,
+        rows: Vec<(String, (i64, i64, u32), bool)>,
+    ) {
+        match shape {
+            Some(s) => {
+                class_metadata!(self.module.coll_shapes, insert(name.to_string(), s));
+            }
+            None => {
+                class_metadata!(self.module.coll_shapes, remove(name));
+            }
+        }
+        for (row, bounds, is_queue) in rows {
+            class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
+            class_metadata!(self.module.arrays, insert(row.clone(), bounds));
+            if is_queue {
+                class_metadata!(self.module.queue_vars, insert(row));
+            }
+        }
     }
 
     /// A fresh local declaration shadows any prior global-scoped collection
@@ -6459,6 +6515,9 @@ impl Simulator {
             size_key.clear();
             size_key.push_str(&name);
             size_key.push_str(".size");
+            if self.has_coll_rows && name.contains('.') {
+                self.drop_seq_rows(&name);
+            }
             for k in self.sig_elem_keys(&name) {
                 self.sig_remove(&k);
             }
@@ -6478,7 +6537,12 @@ impl Simulator {
                 assoc_entry,
                 width_only: _,
                 assoc_table,
+                shape,
+                rows,
             } = save;
+            if self.has_coll_rows && name.contains('.') {
+                self.restore_member_rows(&name, shape, rows);
+            }
             for (k, v) in signals {
                 self.sig_insert(k, v);
             }

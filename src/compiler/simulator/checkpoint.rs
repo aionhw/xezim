@@ -120,7 +120,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §19.3/§19.4: Simulator::cg_member_waiters and ::cg_member_polling.
 // §19.5.1.2: per-instance bin set values.
 // Virtual interface declarations in the method admission table.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xaf";
+// §7.4.5: QueueLocalSave::shape and rows, for a nested member of a struct local.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb0";
 
 #[derive(Default)]
 struct Session {

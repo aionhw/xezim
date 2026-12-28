@@ -92,6 +92,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   dimensions (`int n[][][]`) keeps its innermost rows, which were stored
   empty and rejected later writes. Items and rows copied from whole arrays
   (`c.n = '{z, z}`, `c.n[0] = z`) keep their rows too (§7.5, §7.6, §10.9.1).
+- An unpacked struct member that is a queue or dynamic array of others
+  (`int d[$][$]`, `int d[][][]`) keeps its rows in a class object, an array
+  element and a subroutine's local, through patterns, struct copies and
+  returned structs. Its rows were dropped (§7.2.1, §7.4.5, §7.6).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

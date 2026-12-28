@@ -458,4 +458,8 @@ pub(super) struct QueueLocalSave {
     /// only `self.widths` needs restoring on return.
     pub(super) width_only: bool,
     pub(super) assoc_table: Option<super::assoc_store::AssocTable>,
+    /// §7.4.5: for a struct member that is a queue or dynamic array of others,
+    /// its declared shape and its registered rows: name, bounds, is a queue.
+    pub(super) shape: Option<CollShape>,
+    pub(super) rows: Vec<(String, (i64, i64, u32), bool)>,
 }

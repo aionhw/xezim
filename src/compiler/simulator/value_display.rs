@@ -1025,8 +1025,9 @@ impl Simulator {
                             self.render_p_typed(&mbase, &m.data_type)
                         } else if let Some(lists) = self.member_dim_indices(&md.dimensions) {
                             self.render_p_elem_lists(&mbase, &m.data_type, &lists)
-                        } else if md.dimensions.len() == 1
+                        } else if (md.dimensions.len() == 1
                             && Self::coll_kind_of(&md.dimensions).is_some()
+                            || Self::nested_seq_kind(&md.dimensions).is_some())
                             && self.ensure_struct_member_coll(&mbase)
                         {
                             // §21.2.1.7: a dynamic member prints its live
