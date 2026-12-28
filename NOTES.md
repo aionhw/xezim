@@ -141,6 +141,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A nonblocking assignment of a whole unpacked struct (`v <= w`, `c.s <= v`,
   `v <= f()`) updates its queue, dynamic and associative array members, with
   the values they had when the statement ran (§7.2.1, §10.4.2).
+- A struct argument of a class method, and an object's struct passed to any
+  subroutine, carries its queue, dynamic and associative array members in and
+  out. They arrived empty and were not copied back (§7.2.1, §13.5).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

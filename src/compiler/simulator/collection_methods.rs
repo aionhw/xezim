@@ -2,6 +2,10 @@
 
 use super::aggregate_assignments::PushedRow;
 use super::*;
+
+/// Names the staged copy of a struct formal's queue or dynamic array member
+/// between the callee's return and the copy back (`stage_queue_param`).
+const STRUCT_MEMBER_WB: &str = "@wbs#";
 use crate::compiler::packed_assignment_pattern_plan::PatternTypeResolver;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
@@ -5696,6 +5700,21 @@ impl Simulator {
         }
         let id = self.next_dyn_id;
         self.next_dyn_id += 1;
+        // §7.2.1: a member of a struct formal (`o.d`), of any dynamic kind.
+        if param.contains('.') {
+            let tmp = format!("{STRUCT_MEMBER_WB}{id}");
+            if let Some(entry) = self.module.associative_arrays.get(param).copied() {
+                class_metadata!(self.module.associative_arrays, insert(tmp.clone(), entry));
+                self.copy_assoc_entries(&tmp, param);
+                return tmp;
+            }
+            self.register_dyn_row_like(&tmp, param);
+            if let Some((_, dt, _)) = self.struct_member_coll_of(param) {
+                class_metadata!(self.module.var_decl_types, insert(tmp.clone(), dt));
+            }
+            self.copy_dyn_tree(&tmp, param);
+            return tmp;
+        }
         let tmp = format!("@wb#{}", id);
         let sz_key = format!("{}.size", param);
         let pre = format!("{}[", param);
@@ -5744,6 +5763,15 @@ impl Simulator {
 
     /// Drop a staged queue temp created by `stage_queue_param`.
     pub(super) fn drop_staged_queue(&mut self, tmp: &str) {
+        if tmp.starts_with(STRUCT_MEMBER_WB) {
+            if self.has_assoc_entry(tmp) {
+                self.assoc_clear(tmp, true);
+                class_metadata!(self.assoc_tables, remove(tmp));
+                class_metadata!(self.module.associative_arrays, remove(tmp));
+            } else {
+                self.drop_seq_rows(tmp);
+            }
+        }
         self.cleanup_dyn_storage(tmp);
     }
 
@@ -5752,6 +5780,15 @@ impl Simulator {
     /// stale element signals are cleared first.
     pub(super) fn writeback_queue_param(&mut self, param: &str, caller: &str) {
         if caller.is_empty() || param == caller {
+            return;
+        }
+        if param.starts_with(STRUCT_MEMBER_WB) {
+            if self.has_assoc_entry(param) {
+                self.writeback_assoc_param(param, caller);
+            } else {
+                self.clear_coll(caller, StructCollKind::Queue);
+                self.copy_whole_queue(caller, param);
+            }
             return;
         }
         let size = self.get_queue_size(param);
