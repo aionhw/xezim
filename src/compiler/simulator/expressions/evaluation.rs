@@ -3105,11 +3105,11 @@ impl Simulator {
                         | BinaryOp::WildcardNeq
                 );
                 let left_unsigned =
-                    joint_unsigned && !(literal_comparison && Self::expr_is_signed_literal(left));
+                    joint_unsigned && !(literal_comparison && Self::expr_is_negative_literal(left));
                 // §11.6.1: an exponent is self-determined and keeps its type.
                 let right_unsigned = joint_unsigned
                     && !matches!(op, BinaryOp::Power)
-                    && !(literal_comparison && Self::expr_is_signed_literal(right));
+                    && !(literal_comparison && Self::expr_is_negative_literal(right));
                 let mut l = match pre_l.take() {
                     Some(mut v) => {
                         if left_unsigned && !v.is_real {
@@ -3272,27 +3272,35 @@ impl Simulator {
                     };
                     return Value::from_u64(t as u64, 1);
                 }
-                // ===/!==/==?/!=? widening of a signed INTEGER LITERAL: the
-                // commercial consensus sign-extends `-16` against a wider
-                // unsigned operand (`u64 !== -16` is false for 64'hFF..F0)
-                // while a signed VARIABLE in the same position zero-extends
-                // per the propagated unsigned type. The distinction lives in
-                // the EXPRESSION (literal vs variable), so it is applied here
-                // rather than in Value::case_eq.
-                if matches!(
-                    op,
-                    BinaryOp::CaseEq
-                        | BinaryOp::CaseNeq
-                        | BinaryOp::WildcardEq
-                        | BinaryOp::WildcardNeq
-                ) {
-                    let (mut a, mut b) = (wl, wr);
-                    if a.is_signed && a.width < b.width && Self::expr_is_signed_literal(left) {
-                        a = a.resize(b.width);
-                    }
-                    if b.is_signed && b.width < a.width && Self::expr_is_signed_literal(right) {
-                        b = b.resize(a.width);
-                    }
+                    // §11.4.5/§11.4.6 widening of a signed NEGATIVE literal: the
+                    // commercial consensus sign-extends `-16` against a wider
+                    // unsigned operand (`u64 !== -16` is false for 64'hFF..F0)
+                    // while a signed VARIABLE — or a bare signed sized literal
+                    // (`4'sb1101`) — in the same position follows §11.8 and
+                    // zero-extends when the expression is unsigned. The
+                    // distinction lives in the EXPRESSION (unary-minus vs
+                    // sized literal/variable), so it is applied here rather
+                    // than in Value::case_eq.
+                    if matches!(
+                        op,
+                        BinaryOp::CaseEq
+                            | BinaryOp::CaseNeq
+                            | BinaryOp::WildcardEq
+                            | BinaryOp::WildcardNeq
+                    ) {
+                        let (mut a, mut b) = (wl, wr);
+                        if a.is_signed
+                            && a.width < b.width
+                            && Self::expr_is_negative_literal(left)
+                        {
+                            a = a.resize(b.width);
+                        }
+                        if b.is_signed
+                            && b.width < a.width
+                            && Self::expr_is_negative_literal(right)
+                        {
+                            b = b.resize(a.width);
+                        }
                     return match op {
                         BinaryOp::CaseEq => a.case_eq(&b),
                         BinaryOp::CaseNeq => a.case_eq(&b).logic_not(),
@@ -5745,10 +5753,25 @@ impl Simulator {
                 if let ExprKind::Ident(_) = lvalue_ref.kind {
                     return self.eval_expr(lvalue_ref);
                 }
+                // §11.3.6: the value returned by an assignment whose target is
+                // a concatenation is UNSIGNED, as wide as the sum of the
+                // concatenated target widths — even when every target is
+                // signed, and independently of the RHS signedness. (A 3-bit
+                // signed `a` with a 5-bit signed `b` makes `({a,b} = 8'shff)`
+                // return 255, not -1.)
+                let is_concat_target = matches!(lvalue_ref.kind, ExprKind::Concatenation(_));
                 if v.is_real || lpw == 0 {
-                    v
+                    let mut rv = v;
+                    if is_concat_target {
+                        rv.is_signed = false;
+                    }
+                    rv
                 } else {
-                    v.resize_for_assign(lpw)
+                    let mut rv = v.resize_for_assign(lpw);
+                    if is_concat_target {
+                        rv.is_signed = false;
+                    }
+                    rv
                 }
             }
             ExprKind::SystemCall(bx_system_call2) => {let (name, args) = (&bx_system_call2.name, &bx_system_call2.args);

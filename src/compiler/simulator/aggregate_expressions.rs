@@ -4621,19 +4621,22 @@ impl Simulator {
 
     /// A signed integer literal, possibly under unary minus/plus or parens —
     /// the shapes whose ===/!== widening sign-extends by consensus.
-    pub(super) fn expr_is_signed_literal(e: &Expression) -> bool {
+    /// A negative (or explicit-plus) literal written as `-16` / `+3` — the
+    /// unary-minus form §11.4.5/§11.4.6's commercial consensus sign-extends
+    /// against a wider operand regardless of the expression's signedness.
+    pub(super) fn expr_is_negative_literal(e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::Number(bx_number) if matches!(&**bx_number, crate::ast::expr::NumberLiteral::Integer { .. }) => { let crate::ast::expr::NumberLiteral::Integer {  signed, ..  } = &**bx_number else { unreachable!() }; *signed },
             ExprKind::Unary { op, operand } => {
                 matches!(
                     op,
                     crate::ast::expr::UnaryOp::Minus | crate::ast::expr::UnaryOp::Plus
                 ) && matches!(
                     &operand.kind,
-                    ExprKind::Number(__n) if matches!(&**__n, crate::ast::expr::NumberLiteral::Integer { .. })
+                    ExprKind::Number(__n)
+                        if matches!(&**__n, crate::ast::expr::NumberLiteral::Integer { .. })
                 )
             }
-            ExprKind::Paren(inner) => Self::expr_is_signed_literal(inner),
+            ExprKind::Paren(inner) => Self::expr_is_negative_literal(inner),
             _ => false,
         }
     }
