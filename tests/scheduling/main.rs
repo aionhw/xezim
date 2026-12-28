@@ -1,5 +1,15 @@
 //! Integration-test group: scheduling.
 
+fn clocking_lines(src: &str) -> Vec<String> {
+    xezim::simulate(src, 100_000)
+        .expect("simulate clocking block")
+        .output
+        .iter()
+        .filter_map(|o| o.message.strip_prefix("T|"))
+        .map(|l| l.trim_end().to_string())
+        .collect()
+}
+
 mod concurrent_struct_formal_geometry;
 mod always_comb_mutual_default_settle;
 mod static_local_init_call_hoisted;

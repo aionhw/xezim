@@ -17,7 +17,12 @@ module tb;
   int  hits_default = 0;
   int  seen_n       = 0;
 
+  // #2474, §12.6.2. The payload is visible in the guard, the consequent
+  // and the first branch of a conditional using the same pattern.
+  int guarded_sum, conditional_sum;
   task automatic classify();
+    if (v matches tagged Valid .n &&& n > 100) guarded_sum += n;
+    conditional_sum += (v matches tagged Valid .n ? n + 1 : -1);
     case (v) matches
       tagged Invalid                : hits_invalid = hits_invalid + 1;
       tagged Valid .n &&& (n > 100) : begin hits_big = hits_big + 1; seen_n = n; end
@@ -45,6 +50,8 @@ fn get(sim: &xezim::compiler::Simulator, name: &str) -> u64 {
 #[test]
 fn case_matches_binds_and_guards_tagged_union() {
     let sim = simulate(SRC, 100).expect("simulate failed");
+    assert_eq!(get(&sim, "guarded_sum"), 500);
+    assert_eq!(get(&sim, "conditional_sum"), 24 + 501 - 1);
     // The void-tag arm fired exactly once.
     assert_eq!(get(&sim, "hits_invalid"), 1, "tagged Invalid did not match");
     // The guarded arm took the 500 case, the unguarded arm took the 23 case.

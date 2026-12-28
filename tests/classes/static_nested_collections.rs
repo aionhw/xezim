@@ -2,13 +2,7 @@
 //! (`static int q[$][$]`) keeps its rows, as a module variable or an object's
 //! property does. Only its outer dimension was recorded, so each row held one
 //! element, and `%p` of its bare name in a method printed `null`.
-use xezim::simulate;
-
-fn check(src: &str, expected: &[&str]) {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    let msgs: Vec<String> = sim.output.iter().map(|o| o.message.clone()).collect();
-    assert_eq!(msgs, expected);
-}
+use super::check_output::check;
 
 #[test]
 fn rows_are_written_and_read_in_a_method() {

@@ -325,3 +325,24 @@ endmodule
         "{out:?}"
     );
 }
+
+/// #2837, §16.13.6. An unclocked sequence inherits its assertion's clock.
+/// The second and third ticks each complete one overlapping attempt.
+#[test]
+fn sequence_methods_inherit_the_assertion_clock() {
+    let src = r#"
+module top;
+  bit clk, a = 1, b = 1;
+  int triggers, hits;
+  sequence s; a ##1 b; endsequence
+  assert property (@(posedge clk) s.triggered |-> 1'b1) triggers++;
+  assert property (@(posedge clk) s.matched |-> 1'b1) hits++;
+  initial begin
+    repeat (6) #5 clk = !clk;
+    #1 $display("TM %0d %0d", triggers, hits);
+  end
+endmodule
+"#;
+    let (_, out) = lines(src, 100, "TM ");
+    assert_eq!(out, ["TM 2 2"]);
+}

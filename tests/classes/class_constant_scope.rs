@@ -2,11 +2,7 @@
 //! class, not that of the method that reads the constant. The expected values
 //! are those of the reference simulator.
 
-fn check(src: &str, expected: &[&str]) {
-    let sim = xezim::simulate(src, 1000).unwrap_or_else(|e| panic!("{e}"));
-    let got: Vec<_> = sim.output.iter().map(|o| o.message.as_str()).collect();
-    assert_eq!(got, expected);
-}
+use super::check_output::check;
 
 #[test]
 fn formal_or_local_with_a_parameters_name() {
@@ -113,5 +109,53 @@ module top;
 endmodule
 "#,
         &["element 1550 part 450 name w4", "derived 17 6"],
+    );
+}
+
+/// Core #757–758. Each instance supplies its own type and value arguments.
+/// Test default and explicit arguments in the same instance (§8.25).
+#[test]
+fn class_arguments_follow_the_module_instance() {
+    check(
+        r#"
+module m #(parameter int W = 16, parameter type T = logic [4:0]);
+  class data #(int N = W, type U = T);
+    byte a[N];
+    function int size(); return $size(a); endfunction
+    function int width(); return $bits(U); endfunction
+  endclass
+  data #() d = new;
+  data #(4, T) e = new;
+  function void show();
+    $display("%0d %0d %0d %0d", d.size(), e.size(), d.width(), e.width());
+  endfunction
+endmodule
+module top;
+  m a();
+  m #(12, logic [8:0]) b();
+  initial begin #1 a.show(); b.show(); end
+endmodule
+"#,
+        &["16 4 5 5", "12 4 9 9"],
+    );
+}
+
+/// Core #756. A string expression in a typedef is evaluated in its own scope.
+#[test]
+fn string_arguments_in_class_typedefs() {
+    check(
+        r#"
+module top;
+  class c #(string S = "default");
+    static function string get(); return S; endfunction
+  endclass
+  localparam string LP = "lp";
+  typedef c #({"a", "b"}) pair;
+  typedef c #(LP) plain;
+  typedef c #({LP, "!"}) suffix;
+  initial $display("[%s] [%s] [%s]", pair::get(), plain::get(), suffix::get());
+endmodule
+"#,
+        &["[ab] [lp] [lp!]"],
     );
 }
