@@ -1969,6 +1969,14 @@ fn test_sv2023_jump_break_continue_outside_loop_rejected() {
             "break",
             "module top; int x; initial begin case (x) 0: break; endcase end endmodule",
         ),
+        (
+            "break",
+            "module top; class outer; class inner; function void f(); break; endfunction endclass endclass endmodule",
+        ),
+        (
+            "continue",
+            "module top; initial randsequence (a) a : {continue;}; endsequence endmodule",
+        ),
     ] {
         let res = xezim::simulate(src, 100_000);
         assert!(res.is_err(), "expected error for {kw} outside loop: {src}");
@@ -1978,6 +1986,30 @@ fn test_sv2023_jump_break_continue_outside_loop_rejected() {
             "unexpected diagnostic for {kw}: {msg}"
         );
     }
+}
+
+#[test]
+fn test_sv2023_jump_sequence_and_nested_class() {
+    // §12.8 and §18.17.6. A real loop permits continue. A production permits break.
+    let src = r#"
+        module top;
+          class outer;
+            class inner;
+              function void f(); repeat (2) continue; endfunction
+            endclass
+          endclass
+          initial begin
+            randsequence (a)
+              a : { repeat (2) continue; break; } b;
+              b : { $display("unexpected"); };
+            endsequence
+            $display("done");
+          end
+        endmodule
+    "#;
+    let sim = xezim::simulate(src, 10).expect("legal jumps");
+    assert!(sim.output.iter().any(|o| o.message == "done"));
+    assert!(!sim.output.iter().any(|o| o.message == "unexpected"));
 }
 
 #[test]
