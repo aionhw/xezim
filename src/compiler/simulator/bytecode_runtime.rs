@@ -3421,20 +3421,8 @@ impl Simulator {
                 }
                 Insn::LoadVifSignal(read) => {
                     let owner = self.vm_regs[read.owner as usize].to_u64().unwrap_or(0) as usize;
-                    let signal = self.virtual_iface_binding_get(owner, &read.property)
-                        .and_then(|(bound, _)| {
-                            if let Some((path, id)) = read.cached.get()
-                                && path == bound
-                            {
-                                return Some(*id);
-                            }
-                            let name = format!("{bound}.{}", read.leaf);
-                            let id = *self.signal_name_to_id.get(name.as_str())?;
-                            read.cached.get_or_init(|| (bound.clone(), id));
-                            Some(id)
-                        });
-                    let value = if let Some(id) = signal {
-                        self.signal_table[id].clone()
+                    let value = if let Some(value) = self.vm_vif_read(owner,read) {
+                        value
                     } else {
                         self.prof_fallback_insns += 1;
                         if read.locals.is_empty() {

@@ -970,7 +970,24 @@ pub enum Insn {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum VifSource {
+    Instance,
+    Static(String),
+    Element(RegId),
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum VifAccess {
+    Signal,
+    Packed(u32, u32),
+    Memory(RegId),
+    Function,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct VifSignalRead {
+    pub source: VifSource,
+    pub access: VifAccess,
     pub dest: RegId,
     pub owner: RegId,
     pub property: String,

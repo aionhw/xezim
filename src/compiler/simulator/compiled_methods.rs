@@ -3922,6 +3922,7 @@ impl Simulator {
                             // may supply the binding, never a hidden base property.
                             for (owner, cd) in seen.iter().zip(&chain) {
                                 for (name, (iface, _)) in &cd.virtual_iface_properties {
+                                    facts.vif_instances.entry(iface.clone()).or_default();
                                     if cd.static_properties.contains(name)
                                         || cd.array_properties.contains_key(name)
                                         || cd.queue_properties.contains_key(name)
@@ -3933,7 +3934,6 @@ impl Simulator {
                                     }
                                     facts.vif_types.entry(class.clone()).or_default()
                                         .insert(name.clone(), iface.clone());
-                                    facts.vif_instances.entry(iface.clone()).or_default();
                                 }
                             }
                             let tpl = self.inst_template(&chain);
@@ -4429,6 +4429,8 @@ impl Simulator {
                     }
                     compiler.set_signal_real(&self.signal_real);
                     compiler.set_string_signals(&self.module.string_signals);
+                    compiler.vif_functions = Some(self.module.functions.as_map());
+                    compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
                     compiler.method_admission = Some(admission);
                     // issue-301 plan fact: multi-dim packed coll elements.
                     compiler.coll_elem_packed_dims = (*pre.coll_elem_packed_dims).clone();

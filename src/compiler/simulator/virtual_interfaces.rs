@@ -6124,3 +6124,59 @@ impl Simulator {
             .map(|(n, _)| n.clone())
     }
 }
+
+impl Simulator {
+    pub(super) fn vm_vif_read(
+        &mut self,
+        owner: usize,
+        read: &super::bytecode::VifSignalRead,
+    ) -> Option<Value> {
+        use super::bytecode::{VifAccess, VifSource};
+        let owned;
+        let bound = match &read.source {
+            VifSource::Instance => self
+                .virtual_iface_binding_get(owner, &read.property)?
+                .0
+                .as_str(),
+            VifSource::Static(class) => {
+                owned = self.static_vif_binding_of_scope(class, &read.property, None)?;
+                &owned
+            }
+            VifSource::Element(reg) => {
+                let index = self.vm_regs[*reg as usize].to_index()?;
+                let store = self.handle_collection_name(owner, &read.property)?;
+                let token = self
+                    .get_signal_value_by_name(&format!("{store}[{index}]"))?
+                    .to_u64()?;
+                self.iface_by_token(token)?
+            }
+        };
+        match read.access {
+            VifAccess::Function => {
+                let name = format!("{bound}.{}", read.leaf);
+                return Some(self.call_scoped_subroutine(&name, &[]));
+            }
+            VifAccess::Memory(reg) => {
+                let index = self.vm_regs[reg as usize].to_index()?;
+                return self.lookup_signal_value(&format!("{bound}.{}[{index}]", read.leaf));
+            }
+            _ => {}
+        }
+        let id = if let Some((path, id)) = read.cached.get()
+            && path == bound
+        {
+            *id
+        } else {
+            let name = format!("{bound}.{}", read.leaf);
+            let id = *self.signal_name_to_id.get(name.as_str())?;
+            read.cached.get_or_init(|| (bound.to_string(), id));
+            id
+        };
+        let value = &self.signal_table[id];
+        Some(if let VifAccess::Packed(off, w) = read.access {
+            value.range_select((off + w - 1) as usize, off as usize)
+        } else {
+            value.clone()
+        })
+    }
+}

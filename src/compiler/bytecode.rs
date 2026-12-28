@@ -12,6 +12,7 @@ mod class_methods;
 mod collections;
 mod const_eval;
 mod expressions;
+mod vif;
 mod fallbacks;
 mod inlining;
 mod locals;
@@ -1039,6 +1040,7 @@ pub struct BytecodeCompiler<'a> {
     /// type-parameter properties for the compiled method's own class, avoiding
     /// cloning the design-wide `handle_member_types` map.
     handle_member_types_override: Option<(&'a str, &'a HashMap<String, String>)>,
+    pub(crate) vif_functions: Option<&'a HashMap<String, FunctionDeclaration>>,
     pub(crate) method_admission: Option<std::rc::Rc<MethodAdmission>>,
     /// Per-specialization instance field widths and signedness for `this` when
     /// the class chain has value parameters (where `MethodAdmission` cannot
@@ -1600,6 +1602,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_class: None,
             handle_member_types: None,
             handle_member_types_override: None,
+            vif_functions: None,
             method_admission: None,
             this_field_widths: HashMap::default(),
             this_field_signed: HashSet::default(),
