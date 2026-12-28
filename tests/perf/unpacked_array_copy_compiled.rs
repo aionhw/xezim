@@ -37,13 +37,16 @@ fn whole_unpacked_array_copy_stays_compiled() {
     let text = run(&["+COUNT"]);
     assert!(text.contains("PASS") && !text.contains("FAIL"), "{text}");
     // The clocked always_comb / always_ff copies run 20,000 clocks; one of
-    // them leaving compiled code costs a fallback per clock. The struct and
-    // string arrays of `kinds` keep the interpreter's copy, a few in all.
+    // them leaving compiled code costs a fallback per clock. The typed
+    // copies in `kinds` also stay compiled (§7.2.2, §7.6).
     let fallbacks = text
         .lines()
         .find(|l| l.starts_with("[PROF] edge_detect="))
         .and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix("fallbacks=")))
         .and_then(|n| n.parse::<u64>().ok())
         .unwrap_or_else(|| panic!("no edge profile line:\n{text}"));
-    assert!(fallbacks < 100, "{fallbacks} fallbacks: whole-array copy left compiled code:\n{text}");
+    assert!(
+        fallbacks == 0,
+        "{fallbacks} fallbacks: whole-array copy left compiled code:\n{text}"
+    );
 }
