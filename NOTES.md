@@ -400,6 +400,9 @@ reviewed patches and added regression tests.
 - A VPI lookup finds a VHDL name in any case, so cocotb can use the name as
   the entity declares it. Only the lower-case spelling was found
   (IEEE 1076 §15.4.2, #2967).
+- A class that extends a type parameter of its module gets the class that the
+  instance binds to it. It had no base class, and inherited members read x
+  (§6.20.3, §8.13, §23.10, #2970).
 - Associative arrays preserve nested struct defaults, copy associative
   members by value and share storage between union fields. Wide indices
   retain their high bits, and X/Z conversion follows the declared index
