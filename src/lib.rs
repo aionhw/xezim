@@ -333,6 +333,7 @@ fn design_cache_key_for(
     // explicit `--keywords` choice. The text invalidates entries cached
     // before the per-file mode (v2: the `.v` default is 1364-2005).
     hash.text("per-file-language-mode-v2");
+    hash.text("property-precedence-v1");
     hash.bytes(&[sv_parser::lexer::scanner::language_mode_override_key()]);
     // The macros a `-v`/`-y` library file starts from select its `ifdef`
     // branches and expand its macro uses.
