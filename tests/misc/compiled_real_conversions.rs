@@ -219,3 +219,11 @@ fn real_conversions_compile_and_match_the_interpreter() {
         assert_eq!(checks(&out), EXPECTED, "{env:?}:\n{out}");
     }
 }
+
+#[test]
+fn explicit_conversion_operands_match_the_implicit_conversions() {
+    let src = SRC.replace("$itor(r)", "$itor(integer'(r))")
+        .replace("$realtobits(i)", "$realtobits(real'(i))");
+    let (compiled, _) = run(&src, &[]);
+    assert_eq!(checks(&compiled), EXPECTED, "{compiled}");
+}

@@ -264,6 +264,7 @@ class c;
   bit en;
   bit [1:0] x;
   covergroup cv @(posedge clk iff en);
+    option.per_instance = 1;
     cp : coverpoint x { bins b = {1}; }
   endgroup
   function new(); cv = new(); endfunction

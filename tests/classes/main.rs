@@ -994,3 +994,4 @@ mod conditional_handle_arms;
 mod conditional_class_handle_width;
 mod plain_class_constants;
 mod static_struct_collection_init;
+mod constraint_and_bin_sets;
