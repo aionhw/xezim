@@ -149,3 +149,60 @@ endmodule
     );
     assert!(text.lines().any(|l| l.ends_with(" fallbacks=0")), "{text}");
 }
+
+#[test]
+fn indexed_receivers_and_interface_members_compile() {
+    let text = run(r#"
+interface bus;
+  logic [7:0] a = 5;
+  logic [7:0] mem[2] = '{5, 7};
+  typedef struct packed {logic [3:0] hi, lo;} word_t;
+  word_t w = 8'h39;
+  function logic [7:0] read(); return a; endfunction
+endinterface
+class cfg;
+  virtual bus vif;
+  static virtual bus shared_bus;
+endclass
+class monitor;
+  cfg c, arr[2], q[$], tab[int];
+  virtual bus vs[2];
+  logic [7:0] a,b,d,e,f,g,h,j;
+  function void sample(int i);
+    a = arr[i].vif.a;
+    b = q[i].vif.a;
+    d = tab[i].vif.a;
+    e = vs[i].a;
+    f = cfg::shared_bus.a;
+    g = c.vif.mem[i];
+    h = c.vif.w.lo;
+    j = c.vif.read();
+  endfunction
+endclass
+module top;
+  bus u(), v();
+  initial begin
+    monitor m=new;
+    cfg other=new;
+    v.a=12; other.vif=v;
+    m.c=new; m.c.vif=u; cfg::shared_bus=v;
+    m.arr[0]=m.c; m.q.push_back(m.c); m.tab[0]=m.c; m.vs[0]=u;
+    m.arr[1]=other; m.q.push_back(other); m.tab[1]=other; m.vs[1]=v;
+    for(int i=0;i<2;i++) begin
+      m.sample(i);
+      $display("T %0d %0d %0d %0d %0d %0d %0d %0d",m.a,m.b,m.d,m.e,m.f,m.g,m.h,m.j);
+    end
+  end
+endmodule
+"#);
+    let lines: Vec<_> = text.lines().filter(|s| s.starts_with("T ")).collect();
+    assert_eq!(
+        lines,
+        ["T 5 5 5 5 12 5 9 5", "T 12 12 12 12 12 7 9 5"],
+        "{text}"
+    );
+    assert!(
+        text.contains("runs-compiled scope=monitor.sample") && text.contains(" fallbacks=0"),
+        "{text}"
+    );
+}
