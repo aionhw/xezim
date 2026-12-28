@@ -462,6 +462,9 @@ const ASSERT_DEFAULT_ERROR: &str = "Assertion error.";
 /// Internal task a waiter resumes to report that a wait made from the
 /// nested (C-called) path is over; see `run_nested_until`.
 const SYNC_WAKE_MARKER: &str = "$__xz_sync_wake";
+/// IEEE 1801-2024 §9.6.7: the UPF power-up glue calls this with a released
+/// variable to re-run the level-sensitive blocks that write it.
+const UPF_REEVAL_TASK: &str = "$__xz_upf_reeval";
 
 /// §21.2.1.7 `%m` bookkeeping: an `m_scope_stack` entry starting with
 /// `M_ROOT_MARK` carries the absolute declaring path of the running
