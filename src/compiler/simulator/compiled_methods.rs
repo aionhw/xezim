@@ -4313,6 +4313,9 @@ impl Simulator {
                         &self.module.dynamic_arrays,
                         &self.module.queue_vars,
                     );
+                    // Scope-level associative arrays are visible to compiled
+                    // module and class methods, including class tasks.
+                    compiler.set_assoc_arrays(&self.module.associative_arrays);
                     compiler.method_enum_constants = method_enum_constants;
                     compiler.method_frame_formal_names = (*pre.frame_formals).clone();
                     compiler.method_frame_leaves = (*pre.frame_leaves).clone();
