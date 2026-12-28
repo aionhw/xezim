@@ -169,6 +169,7 @@ mod nested_row_locators_780;
 
 mod enum_locator_p_782;
 mod assoc_store_context_width;
+mod assoc_method_scope_store;
 mod locator_result_methods;
 
 mod nested_row_locators;
