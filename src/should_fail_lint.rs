@@ -98,6 +98,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     params: &m.params,
                     ports: &m.ports,
                     items: &m.items,
+                    let_sampled_usage_spans: &m.let_sampled_usage_spans,
                     elaborated: elaborated.as_ref().is_none_or(|e| e.contains(&m.name.name)),
                 };
                 check_unit(
@@ -152,6 +153,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     params: &m.params,
                     ports: &m.ports,
                     items: &m.items,
+                    let_sampled_usage_spans: &m.let_sampled_usage_spans,
                     elaborated: elaborated.as_ref().is_none_or(|e| e.contains(&m.name.name)),
                 };
                 check_unit(
@@ -204,6 +206,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     params: &m.params,
                     ports: &m.ports,
                     items: &m.items,
+                    let_sampled_usage_spans: &m.let_sampled_usage_spans,
                     elaborated: elaborated.as_ref().is_none_or(|e| e.contains(&m.name.name)),
                 };
                 check_unit(
@@ -357,6 +360,7 @@ struct Unit<'a> {
     params: &'a [xezim_core::ast::decl::ParameterDeclaration],
     ports: &'a PortList,
     items: &'a [ModuleItem],
+    let_sampled_usage_spans: &'a [(u32, u32)],
     /// Some instance of the definition may be elaborated (see
     /// `elaborated_definitions`); its instantiations are judged only then.
     elaborated: bool,
@@ -436,7 +440,16 @@ fn check_unit<'a>(
     check_imported_hier_refs(modules_by_name, u.items, pkg_decls, errs);
     let classes = visible_classes(global, u.items);
     check_tagged_legality(u.name, u.items, unit_typedefs, &classes, elab, errs);
-    check_let_legality(u.name, u.ports, u.items, unit_typedefs, &classes, elab, errs);
+    check_let_legality(
+        u.name,
+        u.ports,
+        u.items,
+        u.let_sampled_usage_spans,
+        unit_typedefs,
+        &classes,
+        elab,
+        errs,
+    );
     check_inherited_local_access(&classes, u.items, errs);
     check_udp_instance_delays(udp_names, u.items, errs);
     check_member_access_roots(u.items, errs);
@@ -6552,6 +6565,7 @@ fn check_let_legality<'a>(
     owner: &str,
     ports: &'a PortList,
     items: &'a [ModuleItem],
+    let_sampled_usage_spans: &[(u32, u32)],
     unit_tds: &HashMap<&'a str, &'a DataType>,
     classes: &HashMap<&'a str, &'a ClassDeclaration>,
     elab: &'a ElaboratedModule,
@@ -6599,6 +6613,7 @@ fn check_let_legality<'a>(
     }
 
     let mut let_sampled_spans: HashSet<(u32, u32)> = HashSet::default();
+    let_sampled_spans.extend(let_sampled_usage_spans.iter().copied());
     for item in items {
         if let ModuleItem::LetDeclaration(ld) = item {
             let_collect_sampled_value_spans(&ld.expr, &mut let_sampled_spans);
