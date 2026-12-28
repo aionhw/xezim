@@ -753,8 +753,7 @@ impl Simulator {
     }
 
     /// §11.4.13: evaluate the element values of an unpacked array / AA operand in `inside`.
-    pub(super) fn inside_operand_values(&mut self, expr: &Expression) -> Option<Vec<Value>> {
-        if let Some(src) = self.ret_collection_operand(expr) {
+    pub(super) fn inside_operand_values(&mut self, expr: &Expression) -> Option<Vec<Value>> {        if let Some(src) = self.ret_collection_operand(expr) {
             let Some(src) = src else {
                 return Some(Vec::new());
             };
@@ -814,11 +813,81 @@ impl Simulator {
         {
             return Some(self.read_unpacked_elems(&el));
         }
+        // §11.4.13: an unpacked collection whose singular ELEMENTS are
+        // themselves unpacked arrays (a dynamic array or queue of rows —
+        // `row_t a[]`, `row_t q[$]` where `row_t = logic[3:0][0:1]`) is
+        // searched down to its scalar leaves, not its packed rows. The
+        // declared shape says how many outer selects already apply, so the
+        // remaining inner fixed dims are enumerated as leaves.
+        if let Some((_shape, _)) = self.coll_shape_at(&name) {
+            let leaves = self.inside_collection_leaves(&name);
+            if leaves.len() > 1 || self.coll_elem_is_unpacked_array(&name) {
+                return Some(
+                    leaves
+                        .into_iter()
+                        .filter_map(|nm| self.get_signal_value_by_name(&nm))
+                        .collect(),
+                );
+            }
+        }
         Some(
             (0..self.get_queue_size(&name))
                 .filter_map(|i| self.get_signal_value_by_name(&format!("{}[{}]", name, i)))
                 .collect(),
         )
+    }
+
+    /// The declared shape of `name` says how many selects already apply below
+    /// the recorded root; a whole dynamic array or queue of unpacked-array
+    /// rows has further FIXED (or collection) dims to descend. Enumerate the
+    /// scalar-leaf storage names, one per singular element (§11.4.13).
+    fn inside_collection_leaves(&self, name: &str) -> Vec<String> {
+        fn rec(
+            slf: &crate::compiler::simulator::Simulator,
+            prefix: &str,
+            shape: &CollShape,
+            d: usize,
+            out: &mut Vec<String>,
+        ) {
+            if d >= shape.dims.len() {
+                out.push(prefix.to_string());
+                return;
+            }
+            match &shape.dims[d] {
+                Dim::Fixed(Some((l, r))) => {
+                    for i in *l..=*r {
+                        rec(slf, &format!("{prefix}[{i}]"), shape, d + 1, out);
+                    }
+                }
+                Dim::Assoc(_) => {}
+                Dim::Dyn | Dim::Queue => {
+                    let n = slf.live_coll_size(prefix).unwrap_or(0);
+                    for i in 0..n {
+                        rec(slf, &format!("{prefix}[{i}]"), shape, d + 1, out);
+                    }
+                }
+                Dim::Fixed(None) => (),
+            }
+        }
+        let Some((shape, depth)) = self.coll_shape_at(name) else {
+            return vec![name.to_string()];
+        };
+        if depth >= shape.dims.len() {
+            return vec![name.to_string()];
+        }
+        let mut out = Vec::new();
+        rec(self, name, shape, depth, &mut out);
+        out
+    }
+
+    /// §11.4.13: whether the collection `name` has unpacked-array elements
+    /// (a dim beyond the current `depth` select is a fixed array) rather
+    /// than scalar elements, so `inside` must descend to its leaves.
+    fn coll_elem_is_unpacked_array(&self, name: &str) -> bool {
+        let Some((shape, depth)) = self.coll_shape_at(name) else {
+            return false;
+        };
+        shape.dims.get(depth + 1).is_some()
     }
 
     /// The storage name of a bare operation that names a fixed multi-dimensional
