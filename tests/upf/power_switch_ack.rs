@@ -47,7 +47,7 @@ create_power_domain PD_SW -elements {u_blk}
 create_supply_net VDD_SW -domain PD_SW
 create_supply_net VSS -domain PD_SW -reuse
 set_domain_supply_net PD_SW -primary_power_net VDD_SW -primary_ground_net VSS
-create_power_switch sw -domain PD_SW -input_supply_port {vin VDD} -output_supply_port {vout VDD_SW} -control_port {c ctl} -on_state {on vin {c}} -off_state {off {!c}} -ack_port {a ack {c}}
+create_power_switch sw -domain PD_SW -input_supply_port {vin VDD} -output_supply_port {vout VDD_SW} -control_port {c ctl} -on_state {on vin {c}} -off_state {off {!c}} -supply_set PD_TOP.primary -ack_port {a ack {c}}
 "#;
 
 fn run() -> String {

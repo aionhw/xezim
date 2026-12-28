@@ -26,9 +26,9 @@ primitive ff (q, c, d);
   table r 0 : ? : 0; r 1 : ? : 1; f ? : ? : -; ? * : ? : -; endtable
 endprimitive
 module top;
-  logic [1:0] v = 2'b11, d = 2'b10; logic x = 1, clk = 0; wire [1:0] o2, q; wire o1, o3, o4;
+  logic [1:0] v = 2'b11, d = 2'b10; logic x = 1, clk = 0; wire [1:0] o2, o5, q; wire o1, o3, o4;
   my a2 [1:0] (o2, v, 2'b11);
-  my a5 [1:0] (, v, x);
+  my a5 [1:0] (o5, v, x);
   my a1 (o1, x & v[0], 1'b1);
   my a3 (o3, v[1], x ? v[0] : 1'b0);
   my a4 (o4, ~x, 1'b1);
@@ -36,6 +36,7 @@ module top;
   initial begin
     #1 clk = 1; #1 $display("T|%b %b %b %b %b", o2, o1, o3, o4, q);
     v = 2'b01; clk = 0; d = 2'b11; #1 clk = 1; #1 $display("T|%b %b %b %b %b", o2, o1, o3, o4, q);
+    if (o5 !== 2'b01) $display("T|scalar input failed");
     x = 0; #1 $display("T|%b %b %b %b", o2, o1, o3, o4);
   end
 endmodule

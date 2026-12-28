@@ -215,3 +215,26 @@ endmodule
         "@e still waits for the event, not a clock edge"
     );
 }
+
+/// §14.3, §14.4 and §9.4.2.3: honor the guard and time the output
+/// skew against the actual clock even when the block uses an event pulse.
+#[test]
+fn guarded_sampled_event_and_output_edge() {
+    let sim = simulate(
+        r#"
+module top;
+  bit clk, en, o;
+  int woke, drove;
+  always #5 clk = !clk;
+  clocking cb @(posedge clk iff en); output negedge o; endclocking
+  initial begin #2 cb.o <= 1; #6 en=1; #14 $finish; end
+  initial begin @(cb); woke=$time; end
+  always @(posedge o) drove=$time;
+endmodule
+"#,
+        30,
+    )
+    .unwrap();
+    assert_eq!(u(&sim, "woke"), 15);
+    assert_eq!(u(&sim, "drove"), 20);
+}

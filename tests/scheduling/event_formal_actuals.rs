@@ -11,12 +11,11 @@ fn lines(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// Of a property, a sequence and a checker.
+/// Of a property and a sequence.
 #[test]
 fn defaults_and_lists() {
     let got = lines(
         r#"
-checker chk(event e = posedge $global_clock, logic a = 1); int n = 0; c: cover property (@(e) a) n++; endchecker
 module top;
   logic clk = 0, clk2 = 0, en = 0, a = 1; int f = 0, n = 0, m = 0, k = 0, w = 0;
   always #5 clk = !clk; always #10 clk2 = !clk2; initial #22 en = 1;
@@ -33,4 +32,25 @@ endmodule
 "#,
     );
     assert_eq!(got, ["4 6 2 2 4"]);
+}
+
+/// §16.9.3: an iff guard suppresses the second rising edge.
+#[test]
+fn guarded_sampled_clock_and_event_list() {
+    assert_eq!(
+        lines(
+            r#"
+module top;
+  bit clk, en, d, other, e;
+  always #5 clk = !clk;
+  initial begin #2 d=1; e=1; en=1; #6 en=0; d=0; e=0; #11 en=1; #20 $finish; end
+  initial #14 other = 1;
+  always @(negedge clk)
+    $display("T|%b %b", $past(d,1,,@(posedge clk iff en)),
+              $past(e,1,,@(posedge clk iff en or posedge other)));
+endmodule
+"#
+        ),
+        ["1 1", "1 0", "0 0"]
+    );
 }

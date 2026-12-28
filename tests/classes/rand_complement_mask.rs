@@ -59,3 +59,33 @@ endmodule
     let lines: Vec<_> = result.output.iter().map(|e| e.message.as_str()).collect();
     assert_eq!(lines, ["TEST PASSED"], "{:?}", lines);
 }
+
+/// §11.4.8, §18.5: a nonzero mask needs at least one bit set only on
+/// the uncomplemented side. Equal bits do not witness that inequality.
+#[test]
+fn complement_masked_inequality_requires_a_difference() {
+    let result = xezim::simulate(
+        r#"
+class mask;
+  rand bit [7:0] a, b;
+  constraint c { (b & ~a) != 0; }
+endclass
+module top;
+  initial begin
+    mask m = new;
+    int ok = m.randomize() with { a == 8'h00; b == 8'hff; };
+    $display("possible %0d", ok);
+    ok = m.randomize() with { a == 8'hff; b == 8'hff; };
+    $display("impossible %0d", ok);
+  end
+endmodule
+"#,
+        100,
+    )
+    .unwrap();
+    let lines: Vec<_> = result.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        lines.contains(&"possible 1") && lines.contains(&"impossible 0"),
+        "{lines:?}"
+    );
+}

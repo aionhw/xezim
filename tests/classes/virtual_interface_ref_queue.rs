@@ -22,7 +22,7 @@ class c;
     x.push_back(9);
   endfunction
   function void fill(ref int x[]);
-    x = {x, 9};
+    x = {x, 32'd9};
   endfunction
   function void go();
     push(v.q);
@@ -40,7 +40,7 @@ module top;
   endfunction
 
   function automatic void fill(ref int x[]);
-    x = {x, 9};
+    x = {x, 32'd9};
   endfunction
 
   function automatic void formal(virtual ifc w);

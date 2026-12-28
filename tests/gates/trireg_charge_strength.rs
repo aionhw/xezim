@@ -89,3 +89,30 @@ endmodule
         ]
     );
 }
+
+/// §6.6.4.1: larger charge wins, equal conflicting charges yield X.
+/// Disconnecting restores the strength of the receiving capacitor.
+#[test]
+fn trireg_charge_sharing_through_a_switch() {
+    let out = lines(
+        r#"
+module top;
+  reg en=0, drive=1;
+  trireg (large) a;
+  trireg (small) b;
+  trireg (medium) c, d;
+  assign a=drive?1'b1:1'bz;
+  assign b=drive?1'b0:1'bz;
+  assign c=drive?1'b1:1'bz;
+  assign d=drive?1'b0:1'bz;
+  tranif1 g(a,b,en), h(c,d,en);
+  initial begin
+    #1 drive=0; #1 $display("R %b%b %b%b",a,b,c,d);
+    en=1; #1 $display("R %v %v %v %v",a,b,c,d);
+    en=0; #1 $display("R %v %v",a,b);
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R 10 10", "R La1 La1 MeX MeX", "R La1 Sm1"]);
+}

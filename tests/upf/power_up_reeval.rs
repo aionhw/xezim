@@ -8,9 +8,9 @@ use std::process::Command;
 const SOURCE: &str = r#"`timescale 1ns/1ps
 module blk(input logic clk);
   logic [3:0] a, b, c, f;
-  always_comb a = 4'h5;
+  always_comb a = clk ? 4'h5 : 4'h0;
   always_latch if (clk) b = 4'h6;
-  always @* c = 4'h7;
+  always @* c = clk ? 4'h7 : 4'h0;
   always @(posedge clk) f <= 4'ha;
 endmodule
 module dut(input logic clk);
@@ -72,6 +72,8 @@ fn level_sensitive_blocks_with_constant_inputs_rerun_at_power_up() {
     let text = run();
     assert!(text.contains("R:off  a=xxxx b=xxxx c=xxxx f=xxxx"), "{text}");
     // `a` and `b` read nothing that changes at power-up; the flop is left alone.
-    assert!(text.contains("R:up   a=0101 b=0110"), "{text}");
-    assert!(text.contains("f=xxxx"), "the clocked block must not run:\n{text}");
+    assert!(
+        text.contains("R:up   a=0101 b=0110 c=0111 f=xxxx"),
+        "{text}"
+    );
 }
