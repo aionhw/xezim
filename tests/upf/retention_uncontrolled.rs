@@ -58,10 +58,19 @@ set_retention ret0 -domain PD_SW -elements {u_ret} -retention_power_net VDD -ret
 "#;
 
 fn run() -> String {
-    let dir = std::env::temp_dir().join(format!("xezim_upf_ret_kept_{}", std::process::id()));
+    run_with(SOURCE, INTENT)
+}
+
+fn run_with(source: &str, intent: &str) -> String {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "xezim_upf_ret_kept_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("repro.sv"), SOURCE).unwrap();
-    std::fs::write(dir.join("repro.upf"), INTENT).unwrap();
+    std::fs::write(dir.join("repro.sv"), source).unwrap();
+    std::fs::write(dir.join("repro.upf"), intent).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
         .current_dir(&dir)
         .args([
@@ -94,4 +103,42 @@ fn uncontrolled_retention_reads_x_while_off_and_keeps_the_value() {
     ] {
         assert!(text.contains(expected), "missing `{expected}`:\n{text}");
     }
+}
+
+/// The retention strategy gets its own supply `VDD_R`. `fall` drops that supply
+/// for a moment while the domain is off.
+fn with_retention_supply(fall: bool) -> (String, String) {
+    let mut source = SOURCE.replace(
+        "s = supply_on(\"/tb/u/VDD_SW\", 1.0);\n    @(posedge clk)",
+        "s = supply_on(\"/tb/u/VDD_SW\", 1.0); s = supply_on(\"/tb/u/VDD_R\", 1.0);\n    @(posedge clk)",
+    );
+    if fall {
+        source = source.replace(
+            "s = supply_off(\"/tb/u/VDD_SW\"); #1;\n    $display(\"B",
+            "s = supply_off(\"/tb/u/VDD_SW\"); #1; s = supply_off(\"/tb/u/VDD_R\"); #1; s = supply_on(\"/tb/u/VDD_R\", 1.0); #1;\n    $display(\"B",
+        );
+    }
+    assert_ne!(source, SOURCE, "the retention supply must be switched on");
+    let intent = INTENT
+        .replace(
+            "create_power_domain PD_SW",
+            "create_supply_port VDD_R -domain PD_TOP -direction in\ncreate_supply_net VDD_R -domain PD_TOP\nconnect_supply_net VDD_R -ports {VDD_R}\ncreate_power_domain PD_SW",
+        )
+        .replace("-retention_power_net VDD ", "-retention_power_net VDD_R ");
+    (source, intent)
+}
+
+/// IEEE 1801-2013 §9.6.1 a), 2015 and 2018 §9.7.2 a), 2024 §9.7.4 a): the kept
+/// value is corrupted when the retention supply is off. It survives while that
+/// supply stays on, and is lost when it falls while the domain is off.
+#[test]
+fn the_kept_value_follows_the_retention_supply() {
+    let (source, intent) = with_retention_supply(false);
+    let text = run_with(&source, &intent);
+    assert!(text.contains("E after power-up  : q=1010"), "{text}");
+    let (source, intent) = with_retention_supply(true);
+    let text = run_with(&source, &intent);
+    assert!(text.contains("C while off       : q=xxxx"), "{text}");
+    assert!(text.contains("E after power-up  : q=xxxx"), "{text}");
+    assert!(text.contains("F write after on  : q=0101"), "{text}");
 }
