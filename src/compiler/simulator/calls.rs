@@ -2294,6 +2294,25 @@ impl Simulator {
                 return Value::from_u64(h, 64);
             }
 
+            // §13.5.5: the empty parentheses of a no-argument class method
+            // are optional, so `process::self.srandom(seed)` (and
+            // `std::process::self.srandom(seed)`) is `process::self()` with
+            // the method chained on it — a 3-/4-segment scoped-Ident call.
+            // Without this arm it fell through to generic dispatch and
+            // silently did nothing, so the §18.13.3 reseed never happened
+            // and the following `$urandom` sequence was not reproducible.
+            if ((len == 3 && path[0].name.name == "process" && path[1].name.name == "self")
+                || (len == 4
+                    && path[0].name.name == "std"
+                    && path[1].name.name == "process"
+                    && path[2].name.name == "self"))
+                && path.iter().all(|seg| seg.selects.is_empty())
+            {
+                let handle = PROCESS_HANDLE_BASE.wrapping_add(self.current_pid as u64) as usize;
+                let method = path[len - 1].name.name.clone();
+                return self.exec_method_call(handle, &method, args);
+            }
+
             // IEEE 1800-2023 §8.30.5: `weak_reference#(T)::get_id(obj)`,
             // `std::weak_reference#(T)::get_id(obj)`, `wr_t::get_id(obj)`, or
             // `wr.get_id(obj)` (even when `wr == null`).

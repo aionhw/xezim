@@ -257,6 +257,7 @@ mod oor_packed_index_2state;
 mod out_of_class_method_shadow;
 mod param_typedef_ctor_resolution;
 mod process_class_9_7;
+mod process_self_no_parens_srandom;
 mod program_class_task_this_across_delay;
 mod pure_sv_phase_objection;
 mod randomize_countones_count;
