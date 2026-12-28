@@ -60,6 +60,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A UPF retention save event that arrives while the domain is powered off destroys the saved copy, so a later restore gives X; it used to be ignored and the earlier copy came back (IEEE 1801 §9.7, aionhw/xezim-core#746).
 - An enum coverpoint's automatic bins are one per named constant (§19.5.3):
   sampling one of three values reports 33.33% (not 64 bins over the base
   type's width), `option.auto_bin_max` no longer caps an enum coverpoint,
