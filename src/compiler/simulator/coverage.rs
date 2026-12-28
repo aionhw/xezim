@@ -534,6 +534,75 @@ impl Simulator {
         true
     }
 
+    fn bind_bin_sets(
+        &mut self,
+        def: &CovergroupDeclaration,
+        args: &[Expression],
+    ) -> Option<Box<CovergroupDeclaration>> {
+        if !def.items.iter().any(|it| {
+            matches!(it, CovergroupItem::Coverpoint(cp)
+            if cp.bins.iter().any(|b| b.set_expr.is_some()))
+        }) {
+            return None;
+        }
+        let mut bound = Box::new(def.clone());
+        for item in &mut bound.items {
+            let CovergroupItem::Coverpoint(cp) = item else {
+                continue;
+            };
+            if !cp.bins.iter().any(|b| b.set_expr.is_some()) {
+                continue;
+            }
+            let width = self.infer_width(&cp.expr).clamp(1, 64);
+            let signed = self.expression_signed_hint(&cp.expr).unwrap_or(false);
+            for bin in &mut cp.bins {
+                let Some(set) = &bin.set_expr else { continue };
+                let lit = |v| Self::int_literal_expr(v, set.span);
+                // §19.5.1.1: the coverpoint name denotes its full domain.
+                // Keep it as one range so a wide point needs no enumeration.
+                if bin.with_filter.is_some() {
+                    let (lo, hi) = if signed {
+                        let max = (1i64 << (width - 1)).wrapping_sub(1);
+                        (!max, max)
+                    } else {
+                        (0, (u64::MAX >> (64 - width)) as i64)
+                    };
+                    bin.values.push(ConstraintRange::Range {
+                        lo: lit(lo),
+                        hi: lit(hi),
+                    });
+                    continue;
+                }
+                // §19.5.1.2: evaluate the array once in the constructor's
+                // scope, including array arguments, in declaration order.
+                let actual = Self::plain_ident_name(set)
+                    .and_then(|name| def.ports.iter().position(|p| p.name.name == name))
+                    .and_then(|i| args.get(i))
+                    .unwrap_or(set);
+                let values = self.unpacked_item_values(actual).unwrap_or_default();
+                for value in values {
+                    let mut value = value.resize_for_assign(width);
+                    value.is_signed = signed;
+                    if let Some(n) = value.to_i64() {
+                        bin.values.push(ConstraintRange::Value(lit(n)));
+                    }
+                }
+            }
+        }
+        Some(bound)
+    }
+
+    fn cg_bound_definition<'a>(
+        &'a self,
+        name: &str,
+        instances: &[&'a CovergroupInstance],
+    ) -> Option<&'a CovergroupDeclaration> {
+        instances
+            .first()
+            .and_then(|i| i.bound_bins.as_deref())
+            .or_else(|| self.module.covergroups.get(name))
+    }
+
     pub(super) fn instantiate_covergroup(
         &mut self,
         cg_def: &CovergroupDeclaration,
@@ -581,6 +650,7 @@ impl Simulator {
             }
         }
         let instance = CovergroupInstance {
+            bound_bins: self.bind_bin_sets(cg_def, args),
             real_points: self.cg_real_points(cg_def, owner),
             cg_name: cg_def.name.name.clone(),
             owner,
@@ -1370,7 +1440,7 @@ impl Simulator {
         cg_name: &str,
         insts: &[&CovergroupInstance],
     ) -> f64 {
-        let def = if let Some(d) = self.module.covergroups.get(cg_name) {
+        let def = if let Some(d) = self.cg_bound_definition(cg_name, insts) {
             d
         } else {
             return 0.0;
@@ -1829,7 +1899,7 @@ impl Simulator {
         item_name: &str,
         insts: &[&CovergroupInstance],
     ) -> Option<(u64, u64, f64)> {
-        let def = self.module.covergroups.get(cg_name)?;
+        let def = self.cg_bound_definition(cg_name, insts)?;
         let item = def.items.iter().find(|it| match it {
             CovergroupItem::Coverpoint(cp) => cp.name.as_ref().is_some_and(|n| n.name == item_name),
             CovergroupItem::Cross(cr) => cr.name.as_ref().is_some_and(|n| n.name == item_name),
@@ -2218,7 +2288,7 @@ impl Simulator {
                     .any(|(_, atoms)| Self::cg_trans_remains(atoms, &ignored))
             {
                 // §19.5.5: every sequence of the bin contains an ignored one.
-            } else if b.values.is_empty()
+            } else if (b.values.is_empty() && b.set_expr.is_none())
                 || !constant
                 || ranges
                     .iter()
@@ -3266,7 +3336,8 @@ impl Simulator {
             inst.sample_count += 1;
         }
 
-        let def = if let Some(d) = self.module.covergroups.get(&cg_name).cloned() {
+        let def = if let Some(d) = self.cg_heap[handle].as_ref()
+            .and_then(|i| self.cg_bound_definition(&cg_name, &[i])).cloned() {
             d
         } else {
             return;

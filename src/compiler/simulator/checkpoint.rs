@@ -118,7 +118,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §10.4.2: pending class writes carry their scheduling specialization.
 // §7.8.4, §7.9.11: associative key state domains and compound defaults.
 // §19.3/§19.4: Simulator::cg_member_waiters and ::cg_member_polling.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xad";
+// §19.5.1.2: per-instance bin set values.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xae";
 
 #[derive(Default)]
 struct Session {

@@ -7,6 +7,9 @@ pub(super) const CG_HANDLE_TAG: usize = 1 << 30;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct CovergroupInstance {
+    /// §19.5.1.2: only groups with set-expression bins need a private
+    /// definition, frozen at construction so later array writes are invisible.
+    pub(super) bound_bins: Option<Box<CovergroupDeclaration>>,
     /// Coverpoints whose declared expression or sample formal is real (§19.5).
     pub(super) real_points: HashSet<String>,
     pub(super) cg_name: String,
