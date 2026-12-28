@@ -509,6 +509,9 @@ impl Simulator {
             {
                 return v;
             }
+            if let Some(v) = self.compound_default_leaf(&key, &member.name) {
+                return v;
+            }
             if let Some(w) = self.coll_field_width(&su, &member.name) {
                 // §7.8.6: a missing struct element has its member types'
                 // defaults; reading it must not insert an associative entry.
@@ -733,13 +736,9 @@ impl Simulator {
         {
             let base_name = match &expr.kind {
                 ExprKind::Ident(h) => Some(self.resolve_hier_name(h).clone()),
-                ExprKind::Index { expr: base, .. } => {
-                    if let ExprKind::Ident(h) = &base.kind {
-                        Some(self.resolve_hier_name(h).clone())
-                    } else {
-                        None
-                    }
-                }
+                // An indexed receiver (`q[i].size`) selects the element, not
+                // the outer collection; do not fall back to `q.size`.
+                ExprKind::Index { .. } => None,
                 _ => None,
             };
             if let Some(base) = base_name {
@@ -1520,7 +1519,9 @@ impl Simulator {
             // §7.10.2.1 (queue).
             {
                 let mname = member.name.as_str();
-                if mname == "size" || mname == "num" {
+                let receiver_is_indexed = matches!(expr.kind, ExprKind::Index { .. })
+                    || matches!(expr.kind, ExprKind::Ident(ref h) if h.path.iter().any(|s| !s.selects.is_empty()));
+                if (mname == "size" || mname == "num") && !receiver_is_indexed {
                     if let Some(scoped) = self.instance_assoc_member(&name) {
                         // Associative array: count live keys
                         // (`<h>#<name>[<key>` prefix).
@@ -1731,6 +1732,11 @@ impl Simulator {
             // property, so dispatch to a same-named parameterless
             // function if the class declares one (e.g. `if (port.size < 1)`).
             let cls = self.heap[handle].as_ref().map(|i| i.class_name.to_string());
+            if let Some(cn) = cls.as_deref()
+                && let Some(value) = self.class_enum_member(cn, &member.name)
+            {
+                return value;
+            }
             match cls {
                 Some(cn) if self.class_bare_method(&cn, &member.name) => {
                     let res = self.exec_method_call(handle, &member.name, &[]);

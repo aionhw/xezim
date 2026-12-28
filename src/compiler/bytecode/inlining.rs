@@ -1448,6 +1448,8 @@ impl<'a> BytecodeCompiler<'a> {
                 real_formal_names.push(p.name.name.clone());
             }
             let eff_dt = Self::port_effective_type(&sfd.ports, i);
+            self.note_local_decl_type(slot, eff_dt);
+            self.note_formal_actual(slot, p, a, &items);
             if let Some(k) = self.inlined_local_kind_of(eff_dt, scope) {
                 self.local_kinds.insert(slot, k);
                 self.emit_local_fit(slot);
@@ -1626,6 +1628,7 @@ impl<'a> BytecodeCompiler<'a> {
         func: &Expression,
         args: &[Expression],
     ) -> Option<RegId> {
+        let skip_delegation = std::mem::take(&mut self.skip_call_delegation);
         let name = match &func.kind {
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                 Some(h.path[0].name.name.clone())
@@ -1871,7 +1874,31 @@ impl<'a> BytecodeCompiler<'a> {
                 && input_only_scalar
                 && arity_le
                 && (hier_scope.is_some() || has_string_port || !fn_pure(self))
+                && !skip_delegation
             {
+                // §13.4: where the call runs exactly once, in order
+                // (`impure_inline_ok`), a function with effects inlines
+                // (module writes compile as the caller's own stores), which
+                // is far cheaper than re-entering the interpreter. Try that
+                // first; a body the inliner cannot take is delegated as
+                // before.
+                if self.impure_inline_ok
+                    && !self.comb_block
+                    && !self.method_mode
+                    && hier_scope.is_none()
+                    && !has_string_port
+                {
+                    let start = self.insns.len();
+                    let first_reg = self.next_reg;
+                    let saved_bail = self.bail_reason;
+                    self.skip_call_delegation = true;
+                    if let Some(r) = self.compile_pure_call(func, args) {
+                        return Some(r);
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = first_reg;
+                    self.bail_reason = saved_bail;
+                }
                 let call_start = self.insns.len();
                 let call_next = self.next_reg;
                 let mut ok = true;
@@ -2312,7 +2339,21 @@ impl<'a> BytecodeCompiler<'a> {
                 ));
                 continue;
             }
+            // §13.5.2: a `ref` actual that is a register-backed local (a
+            // block local, or a formal or local of an enclosing inlined body)
+            // is copied in and written back like a signal actual. The pure
+            // check above keeps the callee from naming it any other way, and
+            // `ref_actuals_may_overlap` from reaching it through a second
+            // writable actual, so the alias is unobservable during the call.
+            let local_ref = matches!(&a.kind, ExprKind::Ident(h)
+                    if self.local_var_reg_of(h).is_some()
+                        && !self.local_var_is_string.contains(&h.path[0].name.name)
+                        && !self.local_var_is_real.contains(&h.path[0].name.name))
+                && p.dimensions.is_empty()
+                && !self.decl_is_string(&p.data_type, Some(&name))
+                && !self.decl_is_real(&p.data_type, Some(&name));
             if matches!(p.direction, PortDirection::Ref)
+                && !local_ref
                 && (matches!(&a.kind, ExprKind::Ident(h) if self.local_var_reg_of(h).is_some())
                     || self.expr_to_signal_id(a).is_none())
             {
@@ -2328,6 +2369,8 @@ impl<'a> BytecodeCompiler<'a> {
             let formal_is_real = self.decl_is_real(&p.data_type, Some(&name));
             let slot = self.alloc_reg();
             self.record_local_packed_type(slot, &p.data_type);
+            // §13.5: the parser copies the preceding type for a bare name (`input s_t a, b`).
+            self.note_local_decl_type(slot, Self::port_effective_type(&fd.ports, i));
             if matches!(p.direction, PortDirection::Output) {
                 // §13.5.3: an output formal does NOT read the actual; it
                 // starts at its type's default and is copied out on return.
@@ -2369,6 +2412,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_local_fit(slot);
             }
             binds.push((p.name.name.clone(), (slot, w)));
+            self.note_formal_actual(slot, p, a, &items);
             if let Some(fields) =
                 self.packed_formal_layout(Self::port_effective_type(&fd.ports, i), w)
             {
@@ -2486,6 +2530,7 @@ impl<'a> BytecodeCompiler<'a> {
         // register too, so a body that assigns it (possibly across several
         // statements) works exactly like the single-assignment form.
         let ret_slot = self.alloc_reg();
+        self.note_local_decl_type(ret_slot, &fd.return_type);
         let ret_init = self.type_default_value_in(&fd.return_type, ret_w, Some(&name));
         self.emit(Insn::LoadConst(ret_slot, Box::new(ret_init)));
         if let Some(kind) = self.inlined_local_kind_of(&fd.return_type, Some(&name)) {
@@ -2803,6 +2848,20 @@ impl<'a> BytecodeCompiler<'a> {
         lifetime: &Option<crate::ast::types::Lifetime>,
         decl: &crate::ast::stmt::VarDeclarator,
     ) -> bool {
+        if self.method_mode
+            && let crate::ast::types::DataType::Interface { name, .. } = data_type
+            && decl.dimensions.is_empty()
+            && decl.init.is_none()
+        {
+            let slot = self.alloc_reg();
+            self.vif_registers
+                .insert(decl.name.name.clone(), name.name.clone());
+            self.local_var_regs
+                .insert(decl.name.name.clone(), (slot, 32));
+            self.local_kinds.insert(slot, LocalKind::Handle);
+            self.emit(Insn::LoadConst(slot, Box::new(Value::zero(32))));
+            return true;
+        }
         if self.decl_is_shortreal(data_type, None) {
             self.bail("shortreal_local");
             return false;
@@ -3600,8 +3659,6 @@ impl<'a> BytecodeCompiler<'a> {
         let mut string_formals: Vec<String> = Vec::new();
         let mut real_formals: Vec<String> = Vec::new();
         for (i, (p, a)) in ports.iter().zip(args).enumerate() {
-            // §13.5.2: a formal that omits its type inherits the previous
-            // formal's (the parser leaves it `Implicit`).
             let eff_dt = Self::port_effective_type(&ports, i);
             // §6.16 string formal: no declared width, so no Resize — a
             // resize would truncate the front of the text.
@@ -3659,6 +3716,7 @@ impl<'a> BytecodeCompiler<'a> {
             if is_string {
                 string_formals.push(p.name.name.clone());
             }
+            self.note_local_decl_type(slot, eff_dt);
             if let Some(fields) = self.packed_formal_layout(eff_dt, w) {
                 struct_binds.push((p.name.name.clone(), (slot, fields)));
             }

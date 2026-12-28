@@ -772,9 +772,11 @@ impl Simulator {
         if self.signal_real.get(id).copied().unwrap_or(false) {
             return VcdVarKind::Real;
         }
-        // An array element (`mem[0]`) inherits its base's declared type.
-        let base = match name.find('[') {
-            Some(p) => &name[..p],
+        // Strip selects only on the leaf. In lane[1].g the index belongs
+        // to the scope, and g is the iteration's implicit parameter (§27.4).
+        let leaf = name.rsplit('.').next().unwrap_or(name);
+        let base = match leaf.find('[') {
+            Some(p) => &name[..name.len() - leaf.len() + p],
             None => name,
         };
         match self.module.var_decl_types.get(base) {

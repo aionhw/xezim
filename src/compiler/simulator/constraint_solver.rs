@@ -5,6 +5,88 @@ use super::*;
 use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
+    /// §18.5.14.1–2: remove lower-priority preferences before any solver
+    /// or domain narrowing sees them. Walk inline, derived and then base
+    /// blocks, in reverse declaration order within each level. Preserve
+    /// item storage because constraint_scopes keys it by address.
+    fn remove_disabled_soft(
+        constraints: &mut [ClassConstraint],
+        depths: &[usize],
+    ) -> Option<Vec<ConstraintItem>> {
+        use ConstraintItem as Item;
+        if !constraints
+            .iter()
+            .flat_map(|c| &c.items)
+            .any(|it| matches!(it, Item::DisableSoft { .. }))
+        {
+            return None;
+        }
+        fn filter(item: &mut Item, disabled: &mut HashSet<String>) {
+            match item {
+                Item::DisableSoft { expr, .. } => {
+                    if let Some(path) = Simulator::member_path_key(expr) {
+                        disabled.insert(path.trim_start_matches("this.").to_owned());
+                    }
+                    *item = Item::Block(Vec::new());
+                }
+                Item::Soft(inner) if !disabled.is_empty() => {
+                    let mut paths = Vec::new();
+                    Simulator::collect_item_member_paths(inner, &mut paths);
+                    if let Item::Inside { expr, .. } = inner.as_ref()
+                        && let Some(path) = Simulator::member_path_key(expr)
+                    {
+                        paths.push(path);
+                    }
+                    if paths
+                        .iter()
+                        .any(|p| disabled.contains(p.trim_start_matches("this.")))
+                    {
+                        *item = Item::Block(Vec::new());
+                    }
+                }
+                Item::Block(items) => {
+                    for child in items.iter_mut().rev() {
+                        filter(child, disabled);
+                    }
+                }
+                Item::IfElse {
+                    then_item,
+                    else_item,
+                    ..
+                } => {
+                    filter(then_item, disabled);
+                    if let Some(child) = else_item {
+                        filter(child, disabled);
+                    }
+                }
+                Item::Foreach { item, .. }
+                | Item::Implication {
+                    constraint: item, ..
+                } => filter(item, disabled),
+                _ => {}
+            }
+        }
+        let mut order: Vec<_> = (0..constraints.len()).collect();
+        order.sort_by_key(|&i| {
+            let c = &constraints[i];
+            (
+                c.name.name != "__inline__",
+                depths[i],
+                std::cmp::Reverse(c.span.start),
+            )
+        });
+        let mut disabled = HashSet::default();
+        for i in order {
+            for item in constraints[i].items.iter_mut().rev() {
+                filter(item, &mut disabled);
+            }
+        }
+        constraints
+            .iter()
+            .find(|c| c.name.name == "__inline__")
+            .map(|c| c.items.clone())
+    }
+
     /// §18.14.1: `obj.randomize()` draws from the OBJECT's random stream —
     /// mark it the active stream owner for the whole solve (constraints, dist
     /// picks, randc, pre/post_randomize) so every draw routes through
@@ -1136,6 +1218,8 @@ impl Simulator {
             // the soft-priority contest below handles it by name.
             constraint_depth.push(0);
         }
+        let filtered = Self::remove_disabled_soft(&mut constraints, &constraint_depth);
+        let inline = filtered.as_deref().unwrap_or(inline);
         // §18.8: the elements whose rand_mode is off keep their values.
         let pins = self.rand_mode_element_pins(handle);
         if !pins.is_empty() {

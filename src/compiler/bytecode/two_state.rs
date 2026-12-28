@@ -620,11 +620,14 @@ pub enum TsInsn {
         mask: u64,
     },
     /// `sig[i +: w] = s` at a run-time offset; a slice past the signal
-    /// aborts to the four-state re-run.
+    /// aborts to the four-state re-run. `iw` is the width of a signed offset
+    /// and 0 for an unsigned one: the x-plane executor, which can't abort,
+    /// writes the bits inside the signal.
     RangeStoreDyn {
         sig: u32,
         i: u16,
         s: u16,
+        iw: u8,
         w: u16,
         sw: u32,
         mask: u64,
@@ -634,6 +637,7 @@ pub enum TsInsn {
         sig: u32,
         i: u16,
         s: u16,
+        iw: u8,
         w: u16,
         sw: u32,
         mask: u64,
@@ -4061,9 +4065,33 @@ pub fn lower_two_state(
                     }
                 },
                 Insn::RealMath(d, a, b, op) => {
-                    let fa = fsrc!(*a, s0);
+                    // §20.5: `$bitstoreal` and `$bitstoshortreal` read the
+                    // operand's bits (`Value::to_u64`), which a register
+                    // holds as they are: a real's IEEE 754 pattern, an
+                    // integral value zero-extended. Converting it to real
+                    // first read `64'h3FF0...` as 4.6e18.
+                    let fa = if op.reads_bits() {
+                        let r = *a as usize;
+                        if !rr[r] {
+                            let w = narrow_reg!(rw, r, "wide operand (bit conversion)");
+                            if w == 0 || xc[r].is_some() {
+                                gate!("bit conversion of a folded/empty integral");
+                            }
+                        }
+                        r as u16
+                    } else {
+                        fsrc!(*a, s0)
+                    };
                     let fb = if b == a { fa } else { fsrc!(*b, s1) };
-                    defr!(*d);
+                    // §20.5: `$rtoi`, `$realtobits` and `$shortrealtobits`
+                    // give integral results (`RealMathOp::apply_bits`).
+                    match op.integral_result() {
+                        Some((w, signed)) => {
+                            def!(rw, *d, w);
+                            sg[*d as usize] = signed;
+                        }
+                        None => defr!(*d),
+                    }
                     out.push(TsInsn::FMath {
                         d: *d as u16,
                         a: fa,
@@ -5197,7 +5225,7 @@ pub fn lower_two_state(
             Insn::StrOp(..) => return None,
             Insn::BlockingAssignString(..) => return None,
             // 1-bit results. CaseEq/CaseNeq equal Eq/Neq on X-free values.
-            Insn::CasezEq(d, a, b) => {
+            Insn::CasezEq(d, a, b) | Insn::CasexEq(d, a, b) => {
                 has_wild_case = true;
                 let sw = narrow_reg!(rw, *a, "wide operand (casez)");
                 let Some(pw) = rw[*b as usize] else {
@@ -5214,48 +5242,44 @@ pub fn lower_two_state(
                 } else {
                     gate!("casez pattern not const");
                 };
-                let m = ts_mask(sw.max(pw));
-                // Z (val=1,xz=1) is the wildcard for casez; casex also
-                // treats X (val=0,xz=1) as one. A literal X in a casez
-                // pattern never equals a clean selector bit.
-                let wild = if casex { px } else { px & pv };
-                let (d, a) = (*d as u16, *a as u16);
-                def!(rw, d, 1);
-                if !casex && (px & !pv) != 0 {
-                    rc[d as usize] = Some(0);
-                    out.push(TsInsn::Const { d, v: 0 });
-                } else {
-                    let mask = m & !wild;
-                    out.push(TsInsn::MaskEq {
-                        d,
-                        s: a,
-                        mask,
-                        v: pv & mask,
+                let w = sw.max(pw);
+                let m = ts_mask(w);
+                // §12.5 sizes selector and label to the wider of them; §11.8.2
+                // sign-extends a signed operand to that width. The masked
+                // compare below reads the selector register raw, so a signed
+                // selector narrower than the label must be sign-extended into a
+                // scratch register first; an unsigned selector keeps its
+                // zero-extension (§11.8.1).
+                let mut sel = *a as u16;
+                if sw < w && mn!(*a) {
+                    scratch_used = true;
+                    let ext = s0;
+                    let sh = (64 - sw) as u64;
+                    out.push(TsInsn::Const { d: ext, v: sh });
+                    out.push(TsInsn::Shl {
+                        d: s1,
+                        a: sel,
+                        b: ext,
+                        w: 64,
+                        mask: u64::MAX,
                     });
+                    out.push(TsInsn::AShr {
+                        d: ext,
+                        s: s1,
+                        amt: ext,
+                        w: 64,
+                    });
+                    out.push(TsInsn::Mask {
+                        d: ext,
+                        mask: ts_mask(w),
+                    });
+                    sel = ext;
                 }
-            }, Insn::CasexEq(d, a, b) => {
-                has_wild_case = true;
-                let sw = narrow_reg!(rw, *a, "wide operand (casez)");
-                let Some(pw) = rw[*b as usize] else {
-                    gate!("casez pattern width unknown");
-                };
-                if pw > 64 {
-                    gate!("wide operand (casez)");
-                }
-                let casex = matches!(insn, Insn::CasexEq(..));
-                let (pv, px) = if let Some((v, x)) = xc[*b as usize] {
-                    (v, x)
-                } else if let Some(v) = rc[*b as usize] {
-                    (v, 0u64)
-                } else {
-                    gate!("casez pattern not const");
-                };
-                let m = ts_mask(sw.max(pw));
                 // Z (val=1,xz=1) is the wildcard for casez; casex also
                 // treats X (val=0,xz=1) as one. A literal X in a casez
                 // pattern never equals a clean selector bit.
                 let wild = if casex { px } else { px & pv };
-                let (d, a) = (*d as u16, *a as u16);
+                let d = *d as u16;
                 def!(rw, d, 1);
                 if !casex && (px & !pv) != 0 {
                     rc[d as usize] = Some(0);
@@ -5264,7 +5288,7 @@ pub fn lower_two_state(
                     let mask = m & !wild;
                     out.push(TsInsn::MaskEq {
                         d,
-                        s: a,
+                        s: sel,
                         mask,
                         v: pv & mask,
                     });
@@ -5775,6 +5799,14 @@ pub fn lower_two_state(
                 if let Some(k) = rc[*r as usize] {
                     rc[*r as usize] = Some(k & ts_mask(*w));
                 }
+                // A negative constant cut to fewer bits is negative only if its
+                // new sign bit is set (§6.24.1, §10.7).
+                if let Some(k) = rneg[*r as usize] {
+                    let k = k & ts_mask(*w);
+                    let neg = *w > 0 && (k >> (*w - 1)) & 1 == 1;
+                    rneg[*r as usize] = neg.then_some(k);
+                    rc[*r as usize] = (!neg).then_some(k);
+                }
             }
             Insn::BranchIfSignalFalse(sig, t, bit) => {
                 let sig = *sig as usize;
@@ -6211,7 +6243,8 @@ pub fn lower_two_state(
                 if xc[*r as usize].is_some() || wfill[*r as usize].is_some() {
                     gate!("x-const dyn range store");
                 }
-                narrow_reg!(rw, *lo, "wide range offset");
+                let lw = narrow_reg!(rw, *lo, "wide range offset");
+                let iw = if mn!(*lo) { lw as u8 } else { 0 };
                 let cw = narrow_reg!(rw, *r, "wide store source");
                 if cw < w && mn!(*r) {
                     gate!("signed widening (dyn range store)");
@@ -6228,6 +6261,7 @@ pub fn lower_two_state(
                         sig,
                         i,
                         s,
+                        iw,
                         w: w16,
                         sw,
                         mask,
@@ -6237,6 +6271,7 @@ pub fn lower_two_state(
                         sig,
                         i,
                         s,
+                        iw,
                         w: w16,
                         sw,
                         mask,
@@ -6287,7 +6322,8 @@ pub fn lower_two_state(
                 if xc[*r as usize].is_some() || wfill[*r as usize].is_some() {
                     gate!("x-const dyn range store");
                 }
-                narrow_reg!(rw, *lo, "wide range offset");
+                let lw = narrow_reg!(rw, *lo, "wide range offset");
+                let iw = if mn!(*lo) { lw as u8 } else { 0 };
                 let cw = narrow_reg!(rw, *r, "wide store source");
                 if cw < w && mn!(*r) {
                     gate!("signed widening (dyn range store)");
@@ -6304,6 +6340,7 @@ pub fn lower_two_state(
                         sig,
                         i,
                         s,
+                        iw,
                         w: w16,
                         sw,
                         mask,
@@ -6313,6 +6350,7 @@ pub fn lower_two_state(
                         sig,
                         i,
                         s,
+                        iw,
                         w: w16,
                         sw,
                         mask,
@@ -7318,6 +7356,44 @@ pub fn lower_two_state(
             idx_map[pc as usize] = ix;
         }
     }
+    // §21.2: output cannot be rolled back when a later X/Z read makes
+    // the VM retry the block. Probe those inputs before the first effect.
+    // LoadSig already performs that check in each two-state executor.
+    // A wait resumes at a different entry, and dynamic reads have no
+    // fixed signal to probe. Keep those cases on the four-state path.
+    if let Some(first) = out.iter().position(|op| matches!(op, TsInsn::Fallback(..))) {
+        let start = if back_branch { 0 } else { first + 1 };
+        let mut probes = Vec::new();
+        for op in &out[start..] {
+            match op {
+                TsInsn::Fallback(..) | TsInsn::CovHit(..) | TsInsn::RealTime { .. }
+                | TsInsn::TimeInt { .. } | TsInsn::DelayNba(..) => continue,
+                TsInsn::Abort => gate!("abort after a fallback"),
+                _ => {}
+            }
+            let Some((reads, _)) = ts_read_masks(std::slice::from_ref(op), signal_widths) else {
+                gate!("unbounded read after a fallback");
+            };
+            for (sig, _) in reads {
+                if signal_real.get(sig as usize) == Some(&true) {
+                    continue;
+                }
+                if has_wait || !sig_ok(sig as usize) {
+                    gate!("unprobed read after a fallback");
+                }
+                probes.push(sig);
+            }
+        }
+        if !probes.is_empty() {
+            probes.sort_unstable();
+            probes.dedup();
+            scratch_used = true;
+            for ix in &mut idx_map {
+                *ix += probes.len() as u32;
+            }
+            out.splice(0..0, probes.into_iter().map(|sig| TsInsn::LoadSig { d: s0, sig }));
+        }
+    }
     // Fixup: branch targets were recorded as 4-state indices.
     for insn in out.iter_mut() {
         match insn {
@@ -7631,6 +7707,14 @@ pub fn lower_two_state(
                 ts_for_each_reg_def(ins, |d| have_def |= d == r);
             }
         }
+    }
+    // §9.3.1, §21.2.1: a process state machine hands a failed segment back to
+    // the VM, which runs it again from its resume point. The blocking signal
+    // stores ahead of a report's abort are not journaled, so the re-run read
+    // its own stores and ran them a second time (`g = f(g); $display(.., r)`
+    // advanced `g` twice per pass). Such a stream stays on the VM.
+    if has_wait && report_abort {
+        gate!("report abort in a process state machine");
     }
     if track && std::env::var_os("XEZIM_TS_DUMP").is_some() {
         eprintln!("[TS-DUMP] {} insns:", out.len());

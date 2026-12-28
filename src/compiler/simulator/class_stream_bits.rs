@@ -71,7 +71,8 @@ impl Simulator {
         let ExprKind::Ident(hier) = &arg.kind else {
             return self
                 .class_bits_operand(arg, &mut false)
-                .or_else(|| self.dyn_aggregate_bits(arg));
+                .or_else(|| self.dyn_aggregate_bits(arg))
+                .or_else(|| self.struct_member_bits(arg));
         };
         let seg = hier.path.first()?;
         let entry = (key, seg.name.name.as_ptr() as usize, seg.name.name.len());
@@ -86,6 +87,9 @@ impl Simulator {
         if let Some(bits) = self.dyn_aggregate_bits(arg) {
             return Some(bits);
         }
+        if let Some(bits) = self.struct_member_bits(arg) {
+            return Some(bits);
+        }
         if stable
             && plain
             && let Some(s) = self.class_bits_plain.get_mut(slot)
@@ -93,6 +97,18 @@ impl Simulator {
             *s = entry;
         }
         None
+    }
+
+    /// §20.6.2, §6.24.3: `$bits` of an unpacked struct with dynamically
+    /// sized members is the size of what it holds now, as its bit
+    /// stream packs it; `None` for any other operand.
+    fn struct_member_bits(&mut self, arg: &Expression) -> Option<u64> {
+        if !self.design_has_unpacked_structs() {
+            return None;
+        }
+        let (_, su) = self.stream_struct_operand(arg)?;
+        self.struct_streams_member_wise(&su, 0)
+            .then(|| u64::from(self.struct_member_stream_packed(arg, &su).width))
     }
 
     /// §20.6.2: `$bits` of a class-typed operand, or `None` when `arg` is
@@ -227,7 +243,7 @@ impl Simulator {
 
     /// Whether a variable or property operand is declared with a class type.
     /// A property's type is read from the class that declares it.
-    fn operand_is_class_handle(&mut self, arg: &Expression) -> bool {
+    pub(super) fn operand_is_class_handle(&mut self, arg: &Expression) -> bool {
         // A local of the running subroutine or block is what its own frame
         // declares; a name-keyed table shared by every subroutine may hold
         // another subroutine's same-named local.

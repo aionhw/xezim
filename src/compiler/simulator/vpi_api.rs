@@ -1271,7 +1271,9 @@ fn element_id(sim: &Simulator, view: &ArrayView, idx: &[i64]) -> Option<usize> {
 /// for a multi-dimensional array or a sub-array of one.
 fn array_handle(sim: &Simulator, view: &ArrayView) -> Option<VpiHandle> {
     let mut first: Vec<i64> = view.fixed.clone();
-    first.extend(view.remaining().iter().map(|&(l, _)| l));
+    // Memory iteration uses the lowest physical word as the object's
+    // representative. Declaration order is retained in the view.
+    first.extend(view.remaining().iter().map(|&(l, r)| l.min(r)));
     let id = element_id(sim, view, &first)?;
     let is_net = sim.module.nets.contains(&view.base);
     let type_code = if view.dims.len() == 1 {

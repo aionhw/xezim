@@ -32,5 +32,6 @@ set_isolation acc_iso -domain PD_ACC -applies_to outputs \
 set_isolation_control acc_iso -domain PD_ACC \
     -isolation_signal acc_iso_en -isolation_sense high
 
-# The configuration register keeps its value through the power-down.
+# The configuration register keeps its power-down value: it reads X while
+# the domain is off and the value is back at power-up.
 set_retention cfg_ret -domain PD_ACC -elements {u_cfg}

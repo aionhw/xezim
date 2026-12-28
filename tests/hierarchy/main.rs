@@ -58,6 +58,7 @@ mod inout_port_default;
 mod instance_var_init_signedness;
 mod interface_array_element_ports;
 mod interface_array_whole_ports;
+mod lookup_keeps_scope;
 mod interface_default_clocking;
 mod interface_exported_tasks;
 mod interface_forkjoin_disable;
@@ -361,3 +362,5 @@ mod typed_array_ports;
 mod package_body_names;
 
 mod config_declarations;
+
+mod upward_path_heads;

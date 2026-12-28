@@ -981,6 +981,80 @@ impl<'a> BytecodeCompiler<'a> {
         Some(self.emit_dyn_slice(root_value, lo_reg, width))
     }
 
+    /// §7.4.1: resolve fields below a multidimensional packed member
+    /// at the least-significant element. Every other element has the
+    /// same field offset relative to its own packed slot.
+    pub(super) fn compile_indexed_leaf(&mut self, expr: &Expression) -> Option<RegId> {
+        let mut tail = Vec::new();
+        let mut cur = expr;
+        while let ExprKind::MemberAccess(m) = &cur.kind {
+            tail.push(m.member.name.as_str());
+            cur = &m.expr;
+        }
+        let mut indices = Vec::new();
+        while let ExprKind::Index { expr, index } = &cur.kind {
+            indices.push(index.as_ref());
+            cur = expr;
+        }
+        if tail.is_empty() || indices.len() < 2 || self.frame_bound_target(expr) {
+            return None;
+        }
+        let (hier, member) = match &cur.kind {
+            ExprKind::Ident(h) if h.path.len() > 1 => {
+                let mut root = h.clone();
+                let member = root.path.pop()?.name.name;
+                (*root, member)
+            }
+            ExprKind::MemberAccess(m) => {
+                let ExprKind::Ident(h) = &m.expr.kind else { return None };
+                ((**h).clone(), m.member.name.clone())
+            }
+            _ => return None,
+        };
+        let (key, layout) = self.packed_struct_layout_for_hier(&hier)?;
+        let id = self.lookup_signal_id(&hier)?;
+        if self.lookup_signal_id_by_name(&key) != Some(id) || self.lookup_array_name(&hier).is_some() {
+            return None;
+        }
+        let dims = self.packed_full_dims?.get(&format!("{key}.{member}"))?.to_vec();
+        if dims.len() <= indices.len() { return None; }
+        tail.reverse();
+        let leaf = tail.join(".");
+        let signed = self.packed_member_signed(&key, &format!("{member}.{leaf}"))?;
+        let mut path = member.clone();
+        for &(_, right) in &dims[..indices.len()] {
+            path.push_str(&format!("[{right}]"));
+        }
+        let f = layout.get(&format!("{path}.{leaf}"))?;
+        let stride = dims[indices.len()..].iter()
+            .try_fold(1u64, |a, &(l,r)| a.checked_mul(l.abs_diff(r) + 1))?;
+        let field = layout.get(&member)?;
+        if f.width == 0 || f.offset < field.offset
+            || u64::from(f.offset - field.offset + f.width) > stride
+            || dims.iter().try_fold(1u64, |a, &(l,r)| a.checked_mul(l.abs_diff(r) + 1))?
+                != u64::from(field.width)
+        {
+            return None;
+        }
+        let mut regs = Vec::new();
+        for index in indices.into_iter().rev() {
+            regs.push((index, self.compile_expr(index, 0)?));
+        }
+        let mut offset = self.emit_packed_chain_offset(&dims, regs, false)?;
+        if f.offset != 0 {
+            let base = self.alloc_reg();
+            self.emit(Insn::LoadConst(base, Box::new(Value::from_u64(f.offset as u64, 32))));
+            let sum = self.alloc_reg();
+            self.emit(Insn::Add(sum, base, offset));
+            offset = sum;
+        }
+        let root = self.alloc_reg();
+        self.emit(Insn::LoadSignal(root, as_sig_id(id)));
+        let dest = self.emit_dyn_slice(root, offset, f.width);
+        if signed { self.emit(Insn::SetSigned(dest)); }
+        Some(dest)
+    }
+
     /// Emit a dynamic element/field slice from a packed struct container.
     fn emit_packed_member_slice(
         &mut self,
@@ -1018,7 +1092,7 @@ impl<'a> BytecodeCompiler<'a> {
             hi
         };
         let dest = self.alloc_reg();
-        self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, root, hi, lo)));
+        self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, root, hi, lo, width)));
         Some(dest)
     }
 
@@ -1168,8 +1242,107 @@ impl<'a> BytecodeCompiler<'a> {
     /// named by `hier`, if recorded. Same raw / last-segment lookup the
     /// `packed_elem_widths` sites use.
     pub(super) fn packed_outer_dim(&self, hier: &HierarchicalIdentifier) -> Option<(i64, i64)> {
+        if let Some((_, dims)) = self.class_packed_element(hier) {
+            return Some(dims);
+        }
         self.packed_full_dims_of(hier)
             .and_then(|d| d.first().copied())
+    }
+
+    /// §13.4: notes the declared type of the formal or local held in `reg`
+    /// when it can hold a member, for `member_chain_dims`.
+    pub(super) fn note_local_decl_type(&mut self, reg: RegId, dt: &crate::ast::types::DataType) {
+        use crate::ast::types::DataType as D;
+        // The synthetic type operator is resolved in the interpreter's
+        // lexical scope. Its placeholder width cannot place member selects.
+        if matches!(dt, D::TypeReference { name, .. } if name.name.name == "$__xz_type_op") {
+            return;
+        }
+        if matches!(dt, D::TypeReference { .. } | D::Struct(_)) {
+            self.local_decl_types.insert(reg, dt.clone());
+        }
+    }
+
+    /// §13.5.1: notes an input formal held in `reg` that was copied from a
+    /// whole design signal of the formal's own named type, when the body
+    /// `items` never writes the formal. The callee is pure and writes no
+    /// design signal, so for the whole call a read of that signal is a read
+    /// of the formal, as `frame_chain_hides` allows.
+    pub(super) fn note_formal_actual(
+        &mut self,
+        reg: RegId,
+        formal: &crate::ast::decl::FunctionPort,
+        actual: &Expression,
+        items: &[Statement],
+    ) {
+        if let Some(id) = self.formal_actual_signal(formal, actual, items) {
+            self.formal_actual_signals.insert(reg, id);
+        }
+    }
+
+    /// §13.5.1: the design signal that `formal` stays equal to during the call,
+    /// for `note_formal_actual`. There is one only if all of these hold:
+    /// - `formal` is an input of a named type, with no dimensions of its own;
+    /// - `actual` is the plain name of a design signal, not a select, a member
+    ///   or a formal or local of the calling frame;
+    /// - that signal is declared with the same named type, with no dimensions;
+    /// - the body `items` never writes the formal.
+    fn formal_actual_signal(
+        &self,
+        formal: &crate::ast::decl::FunctionPort,
+        actual: &Expression,
+        items: &[Statement],
+    ) -> Option<usize> {
+        use crate::ast::types::DataType as D;
+        if !matches!(formal.direction, PortDirection::Input) || !formal.dimensions.is_empty() {
+            return None;
+        }
+        let D::TypeReference {
+            name: formal_ty,
+            dimensions,
+            ..
+        } = &formal.data_type
+        else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &actual.kind else {
+            return None;
+        };
+        if !dimensions.is_empty()
+            || h.root.is_some()
+            || h.path.len() != 1
+            || !h.path[0].selects.is_empty()
+        {
+            return None;
+        }
+        let raw = h.path[0].name.name.as_str();
+        if self.frame_binds(raw) {
+            return None;
+        }
+        let id = self.lookup_signal_id(h)?;
+        let scoped = self.scope_hint.as_deref().map(|s| cat_dot(s, raw));
+        let name = scoped
+            .into_iter()
+            .chain([raw.to_string()])
+            .find(|n| self.signal_name_to_id.get(n.as_str()) == Some(&id))?;
+        let decls = self.var_decl_types?;
+        let D::TypeReference {
+            name: actual_ty,
+            dimensions,
+            ..
+        } = crate::compiler::packed_assignment_pattern_plan::declared_type(
+            &name,
+            decls,
+            self.port_aliases,
+        )?
+        else {
+            return None;
+        };
+        let body: Vec<&Statement> = items.iter().collect();
+        (dimensions.is_empty()
+            && actual_ty.name.name == formal_ty.name.name
+            && super::locals::static_local_never_written(&body, 0, &formal.name.name, false))
+        .then_some(id)
     }
 
     pub(super) fn record_local_packed_type(
@@ -1177,6 +1350,7 @@ impl<'a> BytecodeCompiler<'a> {
         reg: RegId,
         dt: &crate::ast::types::DataType,
     ) {
+        self.note_local_decl_type(reg, dt);
         let (Some(params), Some(types)) = (self.params, self.typedef_types) else {
             return;
         };
@@ -1710,9 +1884,29 @@ impl<'a> BytecodeCompiler<'a> {
         (count > 0 && total % count == 0).then(|| total / count)
     }
 
-    /// §7.4.1: whether `expr` (an index chain on a plain packed variable)
-    /// selects an element whose type is a named signed type — see
-    /// `signed_named_packed_elem_depth`.
+    /// Number of unpacked dimensions selected before the packed element
+    /// chain begins. Those indices must be subtracted from the total index
+    /// count when comparing against the named packed element's typedef depth.
+    fn unpacked_array_dimensions(&self, h: &HierarchicalIdentifier) -> usize {
+        let raw = Self::hier_raw_name(h);
+        if let Some(nd) = self.arrays_nd.and_then(|m| m.get(&raw)) {
+            return nd.0.len();
+        }
+        if let Some(dims) = self.unpacked_decl_dims.and_then(|m| m.get(&raw)) {
+            return dims.len();
+        }
+        if self.arrays_2d.and_then(|m| m.get(&raw)).is_some() {
+            return 2;
+        }
+        if self.lookup_array_name(h).is_some() {
+            return 1;
+        }
+        0
+    }
+
+    /// §7.4.1: whether `expr` (an index chain on a packed variable, or an
+    /// unpacked array of packed variables) selects an element whose type is a
+    /// named signed type — see `signed_named_packed_elem_depth`.
     pub(super) fn packed_named_select_signed(&mut self, expr: &Expression) -> bool {
         let (Some(decls), Some(types)) = (self.var_decl_types, self.typedef_types) else {
             return false;
@@ -1746,17 +1940,17 @@ impl<'a> BytecodeCompiler<'a> {
         let ExprKind::Ident(h) = &root.kind else {
             return false;
         };
+        let raw = Self::hier_raw_name(h);
         if h.root.is_some()
             || h.path.iter().any(|s| !s.selects.is_empty())
             || self.local_var_reg_of(h).is_some()
-            || self.lookup_array_name(h).is_some()
-            || self.is_multi_dim_array(h)
+            || self.assoc_arrays.and_then(|m| m.get(&raw)).copied().unwrap_or(false)
         {
             return false;
         }
-        let raw = Self::hier_raw_name(h);
+        let packed_selects = selects.saturating_sub(self.unpacked_array_dimensions(h));
         if let Some(&depth) = self.named_elem_depth.get(&raw) {
-            return depth == Some(selects);
+            return depth == Some(packed_selects);
         }
         let scoped = self
             .scope_hint
@@ -1768,7 +1962,7 @@ impl<'a> BytecodeCompiler<'a> {
             .or_else(|| declared_type_of(&raw, decls, types))
             .and_then(|dt| signed_named_packed_elem_depth(dt, types));
         self.named_elem_depth.insert(raw, depth);
-        depth == Some(selects)
+        depth == Some(packed_selects)
     }
 
     /// §6.11.2, §7.2.1: whether a static member-path store (`member` of
@@ -1848,6 +2042,15 @@ impl<'a> BytecodeCompiler<'a> {
                 .iter()
                 .find(|m| m.declarators.iter().any(|d| d.name.name == segment))?
                 .data_type;
+        }
+        // §7.4.1: a packed array of a named type is unsigned as a whole.
+        if is_named_packed_array(dt, |t| match t {
+            D::TypeReference { name, .. } => {
+                crate::compiler::elaborate::lookup_scoped_type(name, types)
+            }
+            _ => None,
+        }) {
+            return Some(false);
         }
         let resolved = crate::compiler::elaborate::resolve_typedef_chain(dt, types);
         match resolved {

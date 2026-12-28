@@ -125,3 +125,66 @@ endmodule
         &[],
     );
 }
+
+/// §11.4.13, §11.4.14, §11.8.1: set membership and an explicitly
+/// unsigned stream cast zero-extend the adjacent signed operand. A stream
+/// needs a bit-stream cast before it participates in arithmetic.
+#[test]
+fn c11_8_inside_and_streaming_results_are_unsigned() {
+    check(
+        "inside_streaming_unsigned",
+        r#"
+module top;
+  typedef logic [3:0] stream_t;
+  logic [3:0] n;
+  logic signed [7:0] sb;
+  logic signed [3:0] s4;
+  logic clk = 0;
+  logic [12:0] a0, a1, a3, c0, c1, f0, f1;
+  logic a2, c2, f2;
+  function automatic logic [12:0] g0(logic [3:0] x, logic signed [7:0] y);
+    return (x inside {4'd3, 4'd7}) + y;
+  endfunction
+  function automatic logic [12:0] g1(logic [3:0] x);
+    return (x inside {4'd3, 4'd5}) - 1'sb1;
+  endfunction
+  function automatic logic g2(logic [3:0] x, logic signed [3:0] y);
+    return (x inside {4'd3}) > y;
+  endfunction
+  always_ff @(posedge clk) begin
+    a0 <= (n inside {4'd3, 4'd7}) + sb;
+    a1 <= (n inside {[4'd2:4'd5]}) - 1'sb1;
+    a2 <= (n inside {4'd3}) < sb;
+    a3 <= stream_t'({<<{n}}) - 1'sb1;
+  end
+  assign c0 = stream_t'({<<{n}}) + sb;
+  assign c1 = (n inside {4'd3, 4'd7}) - sb;
+  assign c2 = (n inside {4'd3}) > s4;
+  always_comb begin
+    f0 = g0(n, sb);
+    f1 = g1(n);
+    f2 = g2(n, s4);
+  end
+  initial begin
+    n = 4'd3; sb = 8'h87; s4 = 4'h9;
+    #1 clk = 1; #1 clk = 0;
+    $display("T|0=%h %h %h %h / %h %h %h / %h %h %h", a0, a1, a2, a3, c0, c1, c2, f0, f1, f2);
+    n = 4'd4; sb = 8'hf0; s4 = 4'h8;
+    #1 clk = 1; #1 clk = 0;
+    $display("T|1=%h %h %h %h / %h %h %h / %h %h %h", a0, a1, a2, a3, c0, c1, c2, f0, f1, f2);
+    n = 4'd7; sb = 8'h05; s4 = 4'h1;
+    #1 clk = 1; #1 clk = 0;
+    $display("T|2=%h %h %h %h / %h %h %h / %h %h %h", a0, a1, a2, a3, c0, c1, c2, f0, f1, f2);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|0=0088 0000 1 000b / 0093 1f7a 0 / 0088 0000 0",
+            "T|1=00f0 0000 1 0001 / 00f2 1f10 0 / 00f0 1fff 0",
+            "T|2=0006 1fff 1 000d / 0013 1ffc 0 / 0006 1fff 0",
+        ],
+        &[],
+    );
+}

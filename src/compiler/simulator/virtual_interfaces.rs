@@ -396,13 +396,15 @@ impl Simulator {
             return None;
         }
         let scope_hint = self.name_resolve_hint.borrow();
-        let scope = scope_hint.as_deref()?;
-        if self.is_interface_instance(head)
-            || !self
-                .instance_by_path(scope)
-                .is_some_and(|i| i.def_name == head)
-        {
+        let mut scope = scope_hint.as_deref()?;
+        if self.is_interface_instance(head) {
             return None;
+        }
+        // A selected child can already be the active scope during a
+        // write. Resolve the qualifier at the nearest enclosing instance
+        // of that definition (§23.8).
+        while !self.instance_by_path(scope).is_some_and(|i| i.def_name == head) {
+            scope = scope.rsplit_once('.')?.0;
         }
         let mut path = Self::iface_path_segs(scope, e.span);
         path.extend(h.path[1..].iter().cloned());
@@ -3131,7 +3133,10 @@ impl Simulator {
                 return Some(aliased);
             }
         }
-        None
+        // §23.6: `top.i.cb` and `$root.top.i.cb` are `i.cb`, whose key does
+        // not carry the top module's name.
+        Self::rooted_clocking_key(&self.module, segs)
+            .filter(|key| self.clocking_meta.contains_key(key))
     }
 
     /// §14.3, §7.2: a dotted path that names a clockvar followed by members
@@ -3307,38 +3312,120 @@ impl Simulator {
         if self.clocking_array_leaves.is_empty() {
             return None;
         }
-        let leaf = match &base.kind {
-            ExprKind::MemberAccess(bx_member_access31) => { let member = &bx_member_access31.member; member.name.as_str() },
+        let mut inner = base;
+        while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &inner.kind {
+            inner = expr;
+        }
+        let leaf = match &inner.kind {
+            ExprKind::MemberAccess(m) => m.member.name.as_str(),
             ExprKind::Ident(h) => h.path.last()?.name.name.as_str(),
             _ => return None,
         };
         if !self.clocking_array_leaves.contains(leaf) {
             return None;
         }
-        let segs = Self::flatten_member_path(base)?;
-        let (leaf, owner) = segs.split_last()?;
-        let owner: Vec<&str> = owner.iter().map(String::as_str).collect();
-        let cb = self.resolve_clocking_key(&owner)?;
-        // Samples are keyed by the clocking-visible name, which for a block
-        // of an instance is the net's path (`bus.ready[0]`).
-        let prefix = format!("{}[", leaf);
-        let is_elem_of = |k: &str| k.rsplit('.').next().is_some_and(|l| l.starts_with(&prefix));
-        if !self
-            .clocking_snapshots
-            .get(&cb)?
-            .keys()
-            .any(|k| is_elem_of(k))
+        let (array, mut indices, exact) = self.clocking_array_chain(base)?;
+        indices.push(index);
+        // `cb.v[1][2]` on a one-dimensional array is a bit of element 1: the
+        // caller takes it from that element's sample.
+        if exact
+            && indices.len() == array.dims + 1
+            && let ExprKind::Index { expr: elem, index: last } = &base.kind
+            && self.module.packed_struct_fields.contains_key(array.net.as_str())
         {
+            // A bit of a packed structure, numbered down to 0 (§7.2.1).
+            let sampled = self.clocking_array_elem_read(elem, last)?;
+            let bit = self.eval_expr(index);
+            return Some(match bit.to_i64().filter(|_| !bit.has_xz()) {
+                Some(i) if (0..i64::from(sampled.width)).contains(&i) => {
+                    sampled.range_select(i as usize, i as usize)
+                }
+                _ => Value::all_x(1),
+            });
+        }
+        if !exact || indices.len() != array.dims {
             return None;
         }
-        let iv = self.eval_expr(index);
-        let i = iv.to_i64().filter(|_| !iv.has_xz())?;
-        let elem = format!("{}{}]", prefix, i);
-        self.clocking_snapshots
-            .get(&cb)?
+        let mut select = String::new();
+        for index in indices {
+            use std::fmt::Write as _;
+            let iv = self.eval_expr(index);
+            let i = iv.to_i64().filter(|_| !iv.has_xz())?;
+            let _ = write!(select, "[{i}]");
+        }
+        if let Some(v) = self
+            .clocking_snapshots
+            .get(&array.cb)
+            .and_then(|snap| snap.get(&format!("{}{select}", array.vis)))
+        {
+            return Some(v.clone());
+        }
+        // Before the first clocking event the element holds its type's
+        // default, as the hidden sample does.
+        let hidden = array.sample() + &select;
+        let &id = self.signal_name_to_id.get(hidden.as_str())?;
+        Some(self.signal_table[id].clone())
+    }
+
+    /// §14.3, §7.2: a member of a packed-structure element of an array
+    /// clocking input (`cb.v[1].x`), taken from the element's sample.
+    pub(super) fn clocking_array_member_read(&mut self, e: &Expression) -> Option<Value> {
+        if self.clocking_array_leaves.is_empty() {
+            return None;
+        }
+        // The path split at the array element: the element, and the member
+        // names after it.
+        let mut members: Vec<&str> = Vec::new();
+        let mut cur = e;
+        while let ExprKind::MemberAccess(m) = &cur.kind {
+            members.push(&m.member.name);
+            cur = &m.expr;
+        }
+        let elem = match &cur.kind {
+            ExprKind::Index { .. } => cur.clone(),
+            ExprKind::Ident(h) if members.is_empty() => {
+                let at = h.path.iter().rposition(|s| !s.selects.is_empty())?;
+                members.extend(h.path[at + 1..].iter().rev().map(|s| s.name.name.as_str()));
+                let mut base = (**h).clone();
+                base.path.truncate(at + 1);
+                let selects = std::mem::take(&mut base.path[at].selects);
+                base.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                base.cached_resolved_name = crate::ast::cache::NameCache::new();
+                let base = Expression::new(ExprKind::Ident(Box::new(base)), e.span);
+                selects.into_iter().fold(base, |expr, index| {
+                    Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(expr),
+                            index: Box::new(index),
+                        },
+                        e.span,
+                    )
+                })
+            }
+            _ => return None,
+        };
+        if members.is_empty() {
+            return None;
+        }
+        let ExprKind::Index { expr: base, index } = &elem.kind else {
+            return None;
+        };
+        let (array, _, _) = self.clocking_array_chain(base)?;
+        let sampled = self.clocking_array_elem_read(base, index)?;
+        members.reverse();
+        let member = members.join(".");
+        let &(_, off, w) = self
+            .module
+            .packed_struct_fields
+            .get(array.net.as_str())?
             .iter()
-            .find(|(k, _)| k.rsplit('.').next() == Some(elem.as_str()))
-            .map(|(_, v)| v.clone())
+            .find(|(m, _, _)| *m == member)?;
+        if w == 0 || off + w > sampled.width {
+            return None;
+        }
+        let mut v = sampled.range_select((off + w - 1) as usize, off as usize);
+        v.is_signed = self.struct_member_signed(&array.net, &member);
+        Some(v)
     }
 
     pub(super) fn try_clocking_signal_read(&self, segs: &[&str]) -> Option<Value> {
@@ -6120,5 +6207,122 @@ impl Simulator {
         self.virtual_iface_bindings
             .get(&(handle, prop.to_string()))
             .map(|(n, _)| n.clone())
+    }
+}
+
+impl Simulator {
+    pub(super) fn vm_vif_read(
+        &mut self,
+        owner: usize,
+        read: &super::bytecode::VifSignalRead,
+    ) -> Option<Value> {
+        use super::bytecode::{VifAccess, VifSource};
+        let owned;
+        if let VifAccess::CopyTo {
+            receiver,
+            property,
+            modport,
+        } = &read.access
+        {
+            let target = self.vm_regs[*receiver as usize].to_u64().unwrap_or(0) as usize;
+            if owner == 0 && self.null_this_property_fault(owner, &read.property) {
+                return Some(Value::zero(1));
+            }
+            note_store_write(name_key(property));
+            let slot = (target, property.clone());
+            match self.virtual_iface_binding_get(owner, &read.property) {
+                Some((path, _)) => {
+                    let binding = (path.clone(), modport.clone());
+                    self.virtual_iface_bindings.insert(slot, binding);
+                }
+                None => {
+                    self.virtual_iface_bindings.remove(&slot);
+                }
+            }
+            return Some(Value::zero(1));
+        }
+        if matches!(read.access, VifAccess::Token) && matches!(read.source, VifSource::Instance) {
+            let token = self
+                .virtual_iface_binding_get(owner, &read.property)
+                .map_or(0, |(path, _)| Self::iface_handle_token(path));
+            return Some(Value::from_u64(token, 32));
+        }
+        let bound = match &read.source {
+            VifSource::Register(reg) => {
+                self.iface_by_token(self.vm_regs[*reg as usize].to_u64()?)?
+            }
+            VifSource::Instance => {
+                let (path, port) = self.virtual_iface_binding_get(owner, &read.property)?;
+                if port.is_some() && matches!(read.access, VifAccess::Store(..)) {
+                    return None;
+                }
+                path.as_str()
+            }
+            VifSource::Static(class) => {
+                owned = self.static_vif_binding_of_scope(class, &read.property, None)?;
+                &owned
+            }
+            VifSource::Element(reg) => {
+                let index = self.vm_regs[*reg as usize].to_index()?;
+                let store = self.handle_collection_name(owner, &read.property)?;
+                let token = self
+                    .get_signal_value_by_name(&format!("{store}[{index}]"))?
+                    .to_u64()?;
+                self.iface_by_token(token)?
+            }
+        };
+        match read.access {
+            VifAccess::Token => return Some(Value::from_u64(Self::iface_handle_token(bound), 32)),
+            VifAccess::Function => {
+                let name = format!("{bound}.{}", read.leaf);
+                return Some(self.call_scoped_subroutine(&name, &[]));
+            }
+            VifAccess::Memory(reg) => {
+                let index = self.vm_regs[reg as usize].to_index()?;
+                return self.lookup_signal_value(&format!("{bound}.{}[{index}]", read.leaf));
+            }
+            _ => {}
+        }
+        let id = if let Some((path, id)) = read.cached.get()
+            && path == bound
+        {
+            *id
+        } else {
+            let name = format!("{bound}.{}", read.leaf);
+            let id = *self.signal_name_to_id.get(name.as_str())?;
+            read.cached.get_or_init(|| (bound.to_string(), id));
+            id
+        };
+        if let VifAccess::Store(src, part) = read.access {
+            if self.forced_signals.contains_key(&id) {
+                return None;
+            }
+            if part.is_some()
+                && self
+                    .module
+                    .packed_full_dims
+                    .get(self.id_to_name.get(id)?.as_ref())
+                    .is_some_and(|dims| dims.len() != 1 || dims[0].1 != 0 || dims[0].0 < 0)
+            {
+                return None;
+            }
+            let src = &self.vm_regs[src as usize];
+            let value = if let Some((hi, lo)) = part {
+                let mut merged = self.signal_table[id].clone();
+                let w = hi - lo + 1;
+                merged.copy_bits_from(lo as usize, &src.resize_for_assign(w), 0, w as usize);
+                merged
+            } else {
+                src.clone()
+            };
+            self.store_named_cell(id, value);
+            return Some(Value::zero(1));
+        }
+        let value = &self.signal_table[id];
+        Some(if let VifAccess::Packed(off, w) = read.access {
+            value.range_select((off + w - 1) as usize, off as usize)
+        } else {
+            value.clone()
+        })
     }
 }

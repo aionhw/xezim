@@ -1239,10 +1239,15 @@ impl Simulator {
                 .flatten()
             })
             .collect();
+        // A scoped store from an instance must bypass its same-named signal.
+        let instance_leaves: HashSet<_> = module.signals.keys()
+            .filter_map(|key| key.rsplit_once('.').map(|(_, leaf)| leaf))
+            .filter(|leaf| owners.contains_key(leaf)).collect();
         let contested: HashSet<String> = owners
             .into_iter()
             .filter(|(base, n)| {
                 *n >= 2
+                    || instance_leaves.contains(*base)
                     || package_arrays.contains(*base)
                     || module.wildcard_shadowed.contains(*base)
                     || module.foreign_displaced.contains(*base)
@@ -3050,16 +3055,57 @@ impl Simulator {
                 });
                 out
             }
-            // §26.3: module and package subroutine bodies spell `P::m` the
-            // way the process bodies do (see `flatten_pkg_member_refs`).
-            if !module.packages.is_empty() {
-                let pkgs: std::collections::HashSet<String> =
-                    module.packages.iter().cloned().collect();
-                let flat = |items: &[Statement]| -> Vec<Statement> {
+            // §23.8, §26.3: tasks and functions must use the same
+            // hierarchical signal paths as inlined process bodies.
+            if (!module.packages.is_empty() || !module.instances.is_empty())
+                && (!module.tasks.is_empty() || !module.functions.is_empty())
+            {
+                let instances: std::collections::HashSet<_> = module.instances.iter()
+                    .filter(|inst| inst.parent.is_empty())
+                    .map(|inst| inst.path.to_string())
+                    .collect();
+                let flat = |items: &[Statement], ports: &[crate::ast::decl::FunctionPort]| -> Vec<Statement> {
+                    // Only flatten direct signal selects. Other member paths may
+                    // be methods, modports or dynamically bound interfaces.
+                    let mut heads = std::collections::HashSet::new();
+                    for stmt in items {
+                        super::elaborate::for_each_stmt_expr(stmt, &mut |root| {
+                            super::elaborate::for_each_sub_expr(root, &mut |e| {
+                                let base = match &e.kind {
+                                    ExprKind::Index { expr, .. } => expr,
+                                    ExprKind::RangeSelect(sel) => &sel.expr,
+                                    _ => return,
+                                };
+                                let ExprKind::MemberAccess(m) = &base.kind else { return };
+                                let ExprKind::Ident(h) = &m.expr.kind else { return };
+                                if m.scoped || h.root.is_some() || h.path.len() != 1
+                                    || !h.path[0].selects.is_empty() {
+                                    return;
+                                }
+                                let head = &h.path[0].name.name;
+                                if instances.contains(head)
+                                    && module.signals.contains_key(&format!("{head}.{}", m.member.name))
+                                {
+                                    heads.insert(head.clone());
+                                }
+                            });
+                        });
+                    }
+                    for port in ports {
+                        heads.remove(&port.name.name);
+                    }
+                    for stmt in items {
+                        Simulator::for_each_decl_name(stmt, &mut |name, _| {
+                            heads.remove(name);
+                        });
+                    }
+                    heads.extend(module.packages.iter().cloned());
+                    if heads.is_empty() {
+                        return items.to_vec();
+                    }
                     crate::ast::cache::without_scope_caches(|| {
-                        items
-                            .iter()
-                            .map(|s| super::elaborate::flatten_pkg_member_refs(s, &pkgs))
+                        items.iter()
+                            .map(|s| super::elaborate::flatten_scope_member_refs(s, &mut heads))
                             .collect()
                     })
                 };
@@ -3072,7 +3118,7 @@ impl Simulator {
                     let ptr = std::sync::Arc::as_ptr(td.items.as_arc()) as usize;
                     td.items = flat_cache
                         .entry(ptr)
-                        .or_insert_with(|| flat(&td.items).into())
+                        .or_insert_with(|| flat(&td.items, &td.ports).into())
                         .clone();
                 }
                 let fnames: Vec<String> = module.functions.keys().cloned().collect();
@@ -3090,7 +3136,7 @@ impl Simulator {
                     if let Some(mut fd) = module.functions.remove(&n) {
                         fd.items = flat_cache
                             .entry(ptr)
-                            .or_insert_with(|| flat(&fd.items).into())
+                            .or_insert_with(|| flat(&fd.items, &fd.ports).into())
                             .clone();
                         module.functions.insert(n, fd);
                     }
@@ -3116,7 +3162,7 @@ impl Simulator {
                 bodies.extend(module.final_blocks.iter_mut().map(|b| &mut b.stmt));
                 let mut renamed: Vec<(usize, Statement)> = Vec::new();
                 for (k, b) in bodies.iter().enumerate() {
-                    if !Self::shadow_rename_possible(b, &claims) {
+                    if !Self::shadow_rename_possible(std::slice::from_ref(b), &claims) {
                         continue;
                     }
                     let mut st = (**b).clone();
@@ -3268,7 +3314,7 @@ impl Simulator {
                 let mut needs_shadow = |items: &crate::ast::shared_vec::SharedVec<Statement>| -> bool {
                     let ptr = std::sync::Arc::as_ptr(items.as_arc()) as usize;
                     *shadow_cache.entry(ptr).or_insert_with(|| {
-                        items.iter().any(|s| Self::shadow_rename_possible(s, &claims))
+                        Self::shadow_rename_possible(items, &claims)
                     })
                 };
                 let t_shadow_keys: Vec<String> = module
@@ -3893,7 +3939,7 @@ impl Simulator {
         // a hash of `pkg_ambiguous_names` for every bare name it resolves.
         let pkg_ambiguous_filter = pkg_ambiguous_names
             .iter()
-            .map(|n| crate::compiler::simulator::write_tracking::name_bits(n))
+            .map(|n| crate::compiler::simulator::write_tracking::shape_bits(n))
             .fold(0u64, |acc, bits| acc | bits);
 
         // §9.7: register built-in `process::state` / `std::process::state`
@@ -4099,29 +4145,36 @@ impl Simulator {
                 if !is_input {
                     continue;
                 }
-                let net = csig
-                    .bound_to
-                    .as_ref()
-                    .and_then(Self::flatten_member_path)
-                    .map(|segs| segs.join("."))
-                    .unwrap_or_else(|| csig.name.name.clone());
-                let width = signal_name_to_id
-                    .get(net.as_str())
-                    .map(|&id| signal_widths_vec[id])
-                    .unwrap_or(1);
-                let hidden = format!("{}{}.{}", CB_SAMPLE_PREFIX, cb_name, csig.name.name);
-                if signal_name_to_id.contains_key(hidden.as_str()) {
-                    continue;
+                let net = Self::clocking_signal_net(csig);
+                // §7.4, §14.3: an unpacked array is sampled per element, so
+                // each element has a mirror of its own.
+                let selects = if signal_name_to_id.contains_key(net.as_str()) {
+                    None
+                } else {
+                    Self::clocking_array_selects(&module, &net)
+                };
+                for select in selects.unwrap_or_else(|| vec![String::new()]) {
+                    let width = signal_name_to_id
+                        .get(format!("{net}{select}").as_str())
+                        .map(|&id| signal_widths_vec[id])
+                        .unwrap_or(1);
+                    let hidden = format!(
+                        "{}{}.{}{}",
+                        CB_SAMPLE_PREFIX, cb_name, csig.name.name, select
+                    );
+                    if signal_name_to_id.contains_key(hidden.as_str()) {
+                        continue;
+                    }
+                    let id = signal_table.len();
+                    let arc_name: Arc<str> = Arc::from(hidden.as_str());
+                    signal_name_to_id.insert(arc_name.clone(), id);
+                    id_to_name.push(arc_name);
+                    signal_table.push(Value::new(width));
+                    signal_default_values.push(None);
+                    signal_widths_vec.push(width);
+                    signal_signed_vec.push(false);
+                    signal_real_vec.push(false);
                 }
-                let id = signal_table.len();
-                let arc_name: Arc<str> = Arc::from(hidden.as_str());
-                signal_name_to_id.insert(arc_name.clone(), id);
-                id_to_name.push(arc_name);
-                signal_table.push(Value::new(width));
-                signal_default_values.push(None);
-                signal_widths_vec.push(width);
-                signal_signed_vec.push(false);
-                signal_real_vec.push(false);
             }
         }
         // Register hidden proxy signals for non-parameterized class static
@@ -5828,7 +5881,12 @@ impl Simulator {
             sva_sample_depth: 0,
             sva_preponed_slot: None,
             sva_preponed_sites: 0,
+            sva_preponed_watched: false,
+            sva_preponed_retake: Vec::new(),
+            sva_preponed_counts: [0; 2],
             sva_edge_counts: [0; 3],
+            sva_scan: SvaScan::default(),
+            sva_sites_gen: 0,
             sva_owed: false,
             sva_clk_mask: u64::MAX,
             sva_mc_clocks: None,
@@ -5846,6 +5904,8 @@ impl Simulator {
             packed_array_copy_values: HashMap::default(),
             clocking_edge: HashMap::default(),
             clocking_mirror_dirty: false,
+            sva_clocked_by_sample: false,
+            sva_tick_samples: false,
             clocking_edge_drive_dirty: false,
             clocking_cycle_pending: HashMap::default(),
             clocking_select_due: Vec::new(),
@@ -6289,6 +6349,7 @@ impl Simulator {
             cond_read_union: HashSet::default(),
             cond_read_union_dirty: false,
             colliding_static_colls: HashSet::default(),
+            clashing_class_colls: HashSet::default(),
             colliding_static_colls_ready: false,
             rng: SvRng::from_seed(SvRng::DEFAULT_SEED),
             proc_rng: HashMap::default(),
@@ -6564,6 +6625,7 @@ impl Simulator {
             prop_width_memo: std::cell::RefCell::new(HashMap::default()),
             struct_member_offset_memo: std::cell::RefCell::new(HashMap::default()),
             instance_packed_types: std::cell::RefCell::new((0, HashMap::default())),
+            top_packed_types: std::cell::RefCell::new((0, HashMap::default())),
             packed_struct_member_memo: std::cell::RefCell::new(HashMap::default()),
             formal_parts_pool: Vec::new(),
             queue_save_pool: Vec::new(),
@@ -6571,6 +6633,9 @@ impl Simulator {
             queue_name_pool: Vec::new(),
             spec_buf_pool: Vec::new(),
             method_plans: std::cell::RefCell::new(HashMap::default()),
+            two_state_name_memo: std::cell::RefCell::new(HashMap::default()),
+            class_scope_memo: std::cell::RefCell::new(HashMap::default()),
+            type_name_index: std::cell::RefCell::new(None),
             meta_frames: Vec::new(),
             meta_pending: 0,
             declaration_typedefs: None,
@@ -6656,6 +6721,8 @@ impl Simulator {
             cg_event_waiters: Vec::new(),
             cg_named_event_waiters: HashMap::default(),
             cg_instance_event_waiters: HashMap::default(),
+            cg_member_waiters: Vec::new(),
+            cg_member_polling: false,
             triggered_conts_buf: Vec::new(),
             sig_wake_rank: HashMap::default(),
             wake_rank_built: false,
@@ -6822,6 +6889,7 @@ impl Simulator {
             comb_dep_entries: Vec::new(),
             comb_dep_edges: Vec::new(),
             bit_sens_pending: Vec::new(),
+            delayed_bit_reads: HashMap::default(),
             bit_sens_on: !matches!(std::env::var("XEZIM_BIT_SENS").as_deref(), Ok("0")),
             sens_check: sens_check::SensCheck::from_env(),
             sig_part_read: Vec::new(),

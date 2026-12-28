@@ -196,6 +196,42 @@ impl Simulator {
         }
     }
 
+    /// The instructions of entry `eidx` changed: run them on the four-state
+    /// VM, and forget every faster form made from the old ones.
+    pub(super) fn drop_comb_plan(&mut self, eidx: usize) {
+        if let Some(h) = self.ts_hdr.get_mut(eidx) {
+            h.len_kind = 0;
+        }
+        if let Some(slot) = self.ts_comb.get_mut(eidx) {
+            *slot = TsSlot::No;
+        }
+        if eidx >= self.comb_plan.len() {
+            self.comb_plan.resize(eidx + 1, CombPlan::Unresolved);
+        }
+        self.comb_plan[eidx] = CombPlan::Interp;
+        // A sleeping plan would come back when it wakes.
+        for rec in &mut self.ts_sleep_recs {
+            if let Some(r) = rec
+                && r.kind != 2
+                && r.idx as usize == eidx
+            {
+                (r.len_kind, r.plan, r.slot) = (0, None, None);
+            }
+        }
+        #[cfg(feature = "jit")]
+        {
+            if let Some(f) = self.ts_jit_fns.get_mut(eidx) {
+                *f = None;
+            }
+            if let Some(f) = self.comb_tpl_fns.get_mut(eidx) {
+                *f = None;
+            }
+            if let Some(f) = self.comb_jit_fns.get_mut(eidx) {
+                *f = None;
+            }
+        }
+    }
+
     #[inline]
     pub(super) fn note_comb_path(&mut self, eidx: usize, path: usize) {
         if eidx >= self.comb_path_counts.len() {
@@ -5343,6 +5379,7 @@ impl Simulator {
                     w,
                     sw,
                     mask,
+                    ..
                 } => {
                     let (lo, v) = (*regs.add(*i as usize), *regs.add(*s as usize) & mask);
                     (!self.ts_range_store_dyn(*sig, lo, v, *w, *sw, false)) as u8
@@ -5354,6 +5391,7 @@ impl Simulator {
                     w,
                     sw,
                     mask,
+                    ..
                 } => {
                     let (lo, v) = (*regs.add(*i as usize), *regs.add(*s as usize) & mask);
                     (!self.ts_range_store_dyn(*sig, lo, v, *w, *sw, true)) as u8
@@ -5483,7 +5521,7 @@ impl Simulator {
     /// `sig[lo +: w]` at a run-time offset, for the two-state executors.
     #[inline(never)]
     pub(super) fn ts_sig_range_dyn(&self, sig: u32, lo: u64, w: u16, sw: u32) -> TsDyn {
-        if lo + w as u64 > sw as u64 {
+        if lo.saturating_add(w as u64) > sw as u64 {
             return TsDyn::Oob;
         }
         let (v, x) = Self::raw_bits_slice(&self.signal_table[sig as usize], lo as u16, w);
@@ -5494,8 +5532,8 @@ impl Simulator {
     }
 
     /// `sig[lo +: w] = v` (or `<=` with `nba`) at a run-time offset; false
-    /// when the slice runs past the signal, which the four-state re-run
-    /// handles.
+    /// when the slice runs past either end of the signal, which the
+    /// four-state re-run handles. A negative `lo` is a huge number here.
     #[inline(never)]
     pub(super) fn ts_range_store_dyn(
         &mut self,
@@ -5506,7 +5544,7 @@ impl Simulator {
         sw: u32,
         nba: bool,
     ) -> bool {
-        if lo + w as u64 > sw as u64 {
+        if lo.saturating_add(w as u64) > sw as u64 {
             return false;
         }
         let (id, lo, hi) = (sig as usize, lo as u32, lo as u32 + w as u32 - 1);
@@ -8805,6 +8843,7 @@ impl Simulator {
                         | BcInsn::StoreClassStatic(..)
                         | BcInsn::CallCollMethod(..)
                         | BcInsn::LoadCollElem(..)
+                        | BcInsn::NbaMember(..)
                         | BcInsn::StoreCollElem(..)
                         | BcInsn::InitLocalColl(..)
                         | BcInsn::Cast(..)
@@ -9488,7 +9527,9 @@ pub(super) unsafe fn ts_exec_real(insn: &super::bytecode::TsInsn, rp: *mut u64) 
             TsInsn::FToI { d, s, mask } => {
                 *rp.add(*d as usize) = super::bytecode::ts_real_to_bits(f(s)) & mask
             }
-            TsInsn::FMath { d, a, b, op } => *rp.add(*d as usize) = op.apply(f(a), f(b)).to_bits(),
+            TsInsn::FMath { d, a, b, op } => {
+                *rp.add(*d as usize) = op.apply_bits(*rp.add(*a as usize), *rp.add(*b as usize))
+            }
             _ => {}
         }
     }

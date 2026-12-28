@@ -7,6 +7,9 @@ pub(super) const CG_HANDLE_TAG: usize = 1 << 30;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct CovergroupInstance {
+    /// §19.5.1.2: only groups with set-expression bins need a private
+    /// definition, frozen at construction so later array writes are invisible.
+    pub(super) bound_bins: Option<Box<CovergroupDeclaration>>,
     /// Coverpoints whose declared expression or sample formal is real (§19.5).
     pub(super) real_points: HashSet<String>,
     pub(super) cg_name: String,
@@ -49,6 +52,22 @@ pub(super) struct CovergroupInstance {
     pub(super) stopped_items: HashSet<String>,
     /// §19.7 `cg.option.<name> = v` written at run time.
     pub(super) options: HashMap<String, Value>,
+}
+
+/// §19.3/§19.4: a covergroup clocking term with no signal to arm — a class
+/// property (`@m_z`, `@(posedge clk)` in the class), a member reached
+/// through a handle (`@(o.clk)`), or a `ref` formal's actual. The term's
+/// value is re-read on writes naming one of `reads` and on every edge pass,
+/// and an edge against `prev` samples instance `handle`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct CgMemberWaiter {
+    pub(super) handle: usize,
+    pub(super) owner: Option<usize>,
+    pub(super) expr: Expression,
+    pub(super) edge: EdgeKind,
+    pub(super) iff: Option<Expression>,
+    pub(super) prev: Value,
+    pub(super) reads: HashSet<String>,
 }
 
 /// One bin of a coverpoint as coverage counts it (§19.5).
@@ -94,6 +113,10 @@ pub(super) struct CpShape {
     pub(super) bins: Vec<CgBin>,
     /// Automatic bins: (value space, values per bin, bin count).
     pub(super) auto: Option<(u64, u64, u64)>,
+    /// §19.5.3 automatic bins of an enum coverpoint: one bin per named
+    /// constant, matched by signed value against `bins` ranges (the
+    /// width-based `auto` shape does not apply, nor `auto_bin_max`).
+    pub(super) enum_auto: bool,
     /// Values removed by `ignore_bins` / `illegal_bins`.
     pub(super) excl: Vec<(i64, i64)>,
 }

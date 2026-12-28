@@ -32,14 +32,21 @@ pub(super) const WATCH_SNAP: u8 = 2;
 /// A parked `wait(expr)` condition waiter reads the signal and no write is
 /// queued yet: the next write queues it in `EventWaiters::cond_dirty`.
 pub(super) const WATCH_COND: u8 = 16;
-/// Any waiter (event or condition) has something to note on a write.
-pub(super) const WATCH_ANY: u8 = WATCH_DRAIN | WATCH_SNAP | WATCH_COND;
+/// A concurrent assertion samples the signal and its Preponed sample
+/// (`Simulator::sva_preponed`) equals its value: the next write queues it in
+/// `EventWaiters::sva_dirty` (§16.5.1).
+pub(super) const WATCH_SVA: u8 = 64;
+/// Any waiter (event or condition) or assertion sample has something to
+/// note on a write.
+pub(super) const WATCH_ANY: u8 = WATCH_DRAIN | WATCH_SNAP | WATCH_COND | WATCH_SVA;
 /// Queued in `EventWaiters::dirty`.
 const QUEUED_DRAIN: u8 = 4;
 /// Queued in `EventWaiters::snap_dirty`.
 const QUEUED_SNAP: u8 = 8;
 /// Queued in `EventWaiters::cond_dirty`.
 const QUEUED_COND: u8 = 32;
+/// Queued in `EventWaiters::sva_dirty`.
+pub(super) const QUEUED_SVA: u8 = 128;
 
 /// The indexed waiters with a term on one signal.
 #[derive(Default)]
@@ -99,6 +106,12 @@ pub(super) struct EventWaiters {
     pub(super) snap_dirty: Vec<u32>,
     /// Signals written since the last condition-waiter check re-armed them.
     pub(super) cond_dirty: Vec<u32>,
+    /// Assertion-sampled signals written since the last Preponed refresh
+    /// re-armed them (`Simulator::refresh_sva_preponed`).
+    pub(super) sva_dirty: Vec<u32>,
+    /// Some signal carries `WATCH_SVA` or `QUEUED_SVA`, so the compact
+    /// filter of `check_and_note_write` cannot answer for it.
+    pub(super) sva_on: bool,
     /// Bitmap of the signals made observable for the index: a write to one
     /// reaches `note_edge_write` as a write to an edge signal does.
     hooked: Vec<u64>,
@@ -174,7 +187,10 @@ impl EventWaiters {
     /// Use the compact list to filter writes when at most 16 signals are watched.
     #[inline(always)]
     pub(super) fn check_and_note_write(&mut self, id: usize) {
-        if self.live_signals.len() <= 16 && !self.live_signals.contains(&(id as u32)) {
+        if self.live_signals.len() <= 16
+            && !self.sva_on
+            && !self.live_signals.contains(&(id as u32))
+        {
             return;
         }
         if id < self.watch.len() && self.watch[id] & WATCH_ANY != 0 {
@@ -198,6 +214,10 @@ impl EventWaiters {
         if *f & WATCH_COND != 0 {
             *f = (*f & !WATCH_COND) | QUEUED_COND;
             self.cond_dirty.push(id as u32);
+        }
+        if *f & WATCH_SVA != 0 {
+            *f = (*f & !WATCH_SVA) | QUEUED_SVA;
+            self.sva_dirty.push(id as u32);
         }
     }
 

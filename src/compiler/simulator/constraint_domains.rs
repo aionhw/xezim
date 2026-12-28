@@ -195,12 +195,9 @@ impl Simulator {
             return None;
         }
         let tn = name.name.name.as_str();
-        // A class or a typedef name (the common case) is no parameter.
-        if !self.class_member_names().params.contains(tn)
-            || self.module.classes.contains_key(tn)
-            || self.module.typedefs.contains_key(tn)
-            || self.module.typedef_types.contains_key(tn)
-        {
+        // §8.25: a global typedef or unrelated class does not hide a
+        // type parameter. Check the declaring class and its ancestors.
+        if !self.class_member_names().params.contains(tn) {
             return None;
         }
         // The class declaring `tn` as a type parameter, at or above the
@@ -5743,7 +5740,7 @@ impl Simulator {
         skip: &HashSet<String>,
     ) {
         match item {
-            ConstraintItem::Expr(e) => self.scope_qualify_expr(e, scope, skip),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => self.scope_qualify_expr(e, scope, skip),
             ConstraintItem::Inside { expr, range, .. } => {
                 self.scope_qualify_expr(expr, scope, skip);
                 for r in range {
@@ -6224,6 +6221,7 @@ impl Simulator {
 
     pub(super) fn constraint_unmodeled(item: &ConstraintItem) -> bool {
         match item {
+            ConstraintItem::DisableSoft { .. } => false,
             ConstraintItem::Foreach { .. }
             | ConstraintItem::Solve { .. }
             // `unique {arr}` is enforced by its solve_forced arm; the

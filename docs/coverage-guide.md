@@ -247,6 +247,9 @@ axb : cross cp_a, cp_b {
 - **Automatic bins** (a coverpoint with no `bins`): one bin per value of the sampled
   expression's width, or `option.auto_bin_max` (default 64) equal ranges when there
   are more values than that. A 4-bit coverpoint has 16 bins; an `int` has 64.
+  An enum coverpoint instead has one bin per named constant, named
+  `auto[<constant>]`, however wide its base type is, and `option.auto_bin_max`
+  does not apply to it (§19.5.3).
   A coverpoint of a `real` expression has no automatic bins; its explicit bins
   match the sampled value numerically (`bins lo = {[0.0:1.5]};`) (§19.5).
 - **Array bins** `name[]`: one bin per value, named `name[<value>]`. `name[N]`: N bins
@@ -267,7 +270,11 @@ axb : cross cp_a, cp_b {
   combinations whose `cp` bin holds a value in `{v}`, and `with (expr)` those with a
   value tuple for which `expr` holds.
 - **Covergroup:** the average of its coverpoints and crosses, weighted by each
-  one's `option.weight` (default 1).
+  one's `option.weight` (default 1). A coverpoint or cross left with no bins
+  (every bin ignored, or an automatic bin emptied by `ignore_bins`) does not
+  contribute to that average; queried directly it returns 0.0, or 100.0 when
+  its `option.weight` is 0, with covered/total counts of 0/0 (§19.11.1,
+  §19.11.2).
 
 A hit on an `illegal_bins` value or transition is a run-time error: xezim prints
 `** Error: Illegal bin hit at value 7: cg.cp_s.bad` with the time and scope, like

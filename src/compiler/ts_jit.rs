@@ -144,17 +144,42 @@ pub mod enabled {
     pub extern "C" fn xezim_tsjit_ftoi(bits: u64) -> u64 {
         super::super::bytecode::ts_real_to_bits(f64::from_bits(bits))
     }
-    /// Real math functions, by index in `MATH_OPS` (`RealMathOp::apply`).
+    /// Real math functions and the §20.5 conversions, by index in
+    /// `MATH_OPS`, on register bits (`RealMathOp::apply_bits`).
     pub extern "C" fn xezim_tsjit_fmath(op: u32, a: u64, b: u64) -> u64 {
-        MATH_OPS[op as usize]
-            .apply(f64::from_bits(a), f64::from_bits(b))
-            .to_bits()
+        MATH_OPS[op as usize].apply_bits(a, b)
     }
-    const MATH_OPS: [RealMathOp; 22] = {
+    const MATH_OPS: [RealMathOp; 28] = {
         use RealMathOp::*;
         [
-            Ln, Log10, Log2, Exp, Sqrt, Floor, Ceil, Sin, Cos, Tan, Asin, Acos, Atan, Sinh, Cosh,
-            Tanh, Asinh, Acosh, Atanh, Pow, Atan2, Hypot,
+            Ln,
+            Log10,
+            Log2,
+            Exp,
+            Sqrt,
+            Floor,
+            Ceil,
+            Sin,
+            Cos,
+            Tan,
+            Asin,
+            Acos,
+            Atan,
+            Sinh,
+            Cosh,
+            Tanh,
+            Asinh,
+            Acosh,
+            Atanh,
+            Pow,
+            Atan2,
+            Hypot,
+            BitsToReal,
+            RealToBits,
+            Rtoi,
+            Itor,
+            ShortRealToBits,
+            BitsToShortReal,
         ]
     };
 

@@ -531,7 +531,8 @@ impl Simulator {
         }
         // §7.8.2: reading with an x/z index yields the element
         // type's default rather than folding to another key.
-        if self.is_associative_array(&name) && idx_val.has_xz() {
+        if self.is_associative_array(&name) && idx_val.has_xz()
+            && self.assoc_key_from_val(&name, &idx_val).is_none() {
             self.warn_invalid_assoc_index(&name);
             return Value::zero(ctx_width.max(1));
         }

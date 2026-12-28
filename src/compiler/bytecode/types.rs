@@ -151,6 +151,32 @@ impl<'a> BytecodeCompiler<'a> {
         false
     }
 
+    /// §7.4.1: whether the declared type `dt` (written in `scope`) is a
+    /// packed array of a named type or of an enum, through its typedefs as
+    /// `resolved_decl_type` follows them: unsigned as a whole.
+    pub(super) fn decl_is_named_packed_array<'b>(
+        &'b self,
+        dt: &'b crate::ast::types::DataType,
+        scope: Option<&str>,
+    ) -> bool {
+        use crate::ast::types::DataType;
+        let mut owner = scope.map(str::to_string);
+        is_named_packed_array(dt, |t| {
+            let DataType::TypeReference {
+                name, type_args, ..
+            } = t
+            else {
+                return None;
+            };
+            if !type_args.is_empty() || name.has_specialized_scope() {
+                return None;
+            }
+            let (key, next) = self.typedef_type_entry(name, owner.as_deref())?;
+            owner = Some(key.to_string());
+            Some(next)
+        })
+    }
+
     pub(super) fn resolved_decl_type<'b>(
         &'b self,
         dt: &'b crate::ast::types::DataType,
@@ -344,23 +370,13 @@ impl<'a> BytecodeCompiler<'a> {
         value
     }
 
-    /// Declared width of a block-local variable's data type, resolved against
-    /// the module's parameters/typedefs (0 when unknown, meaning "leave as-is").
-    /// §13.5.2: a formal that omits its type inherits the PREVIOUS formal's.
-    /// The parser leaves such a port's data_type Implicit, and sizing it
-    /// directly gives 1 bit — `input logic [7:0] a0, a1` bound a1 one bit
-    /// wide and truncated every argument passed through it.
+    /// §13.5: the parser has already copied the type for a bare name
+    /// (`input [7:0] a, b`). An implicit type left after a direction or a
+    /// new non-ANSI declaration (`input x`) is a separate scalar.
     pub(super) fn port_effective_type(
         ports: &[crate::ast::decl::FunctionPort],
         i: usize,
     ) -> &crate::ast::types::DataType {
-        for k in (0..=i).rev() {
-            let dt = &ports[k].data_type;
-            if !matches!(dt, crate::ast::types::DataType::Implicit { dimensions, .. } if dimensions.is_empty())
-            {
-                return dt;
-            }
-        }
         &ports[i].data_type
     }
 
@@ -397,14 +413,7 @@ impl<'a> BytecodeCompiler<'a> {
         i: usize,
         scope: Option<&str>,
     ) -> u32 {
-        for k in (0..=i).rev() {
-            let dt = &ports[k].data_type;
-            if !matches!(dt, crate::ast::types::DataType::Implicit { dimensions, .. } if dimensions.is_empty())
-            {
-                return self.decl_width_in(dt, scope);
-            }
-        }
-        self.decl_width_in(&ports[i].data_type, scope)
+        self.decl_width_in(Self::port_effective_type(ports, i), scope)
     }
 
     pub(super) fn decl_width(&self, dt: &crate::ast::types::DataType) -> u32 {

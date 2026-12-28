@@ -135,3 +135,155 @@ endmodule
     );
     assert_line(&l, "cls 37.50");
 }
+
+/// §19.4: an embedded covergroup samples on its clocking event — a member
+/// signal (`@m_z`), an edge of a member (`@(posedge clk)`), and a member
+/// event (`@m_e`) — with no manual `sample()`. Each shape used to stay at
+/// zero coverage: the bare form armed on no signal, and the edge form
+/// armed on a same-named module signal or nothing.
+#[test]
+fn embedded_covergroup_samples_on_member_event() {
+    let l = lines(
+        r#"
+class xyz;
+  bit [3:0] m_x;
+  bit m_z;
+  covergroup cov1 @m_z;
+    cp : coverpoint m_x { bins b = {3}; }
+  endgroup
+  function new(); cov1 = new(); endfunction
+endclass
+class mon;
+  bit clk;
+  event m_e;
+  bit [1:0] x;
+  covergroup cv1 @(posedge clk);
+    cp : coverpoint x { bins b = {1}; }
+  endgroup
+  covergroup cv2 @m_e;
+    cp : coverpoint x { bins b = {1}; }
+  endgroup
+  function new(); cv1 = new(); cv2 = new(); endfunction
+endclass
+module t;
+  xyz o;
+  mon m;
+  initial begin
+    o = new(); o.m_x = 3; o.m_z = 0; #1; o.m_z = 1; #1;
+    m = new(); m.x = 1; #1; m.clk = 1; #1; -> m.m_e; #1;
+    $display("member %0.0f edge %0.0f event %0.0f",
+             o.cov1.get_inst_coverage(), m.cv1.get_inst_coverage(),
+             m.cv2.get_inst_coverage());
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_line(&l, "member 100 edge 100 event 100");
+}
+
+/// §19.4: sequential toggles in one time step each sample, with the
+/// coverpoint values of that moment; a negedge does not sample a posedge
+/// covergroup. A same-named module signal is not the member clock.
+#[test]
+fn embedded_posedge_samples_each_toggle_not_module_signal() {
+    let l = lines(
+        r#"
+class c;
+  bit clk;
+  bit [1:0] x;
+  covergroup cv @(posedge clk);
+    cp : coverpoint x { bins b1 = {1}; bins b2 = {2}; }
+  endgroup
+  function new(); cv = new(); endfunction
+endclass
+module t;
+  logic clk = 0;
+  c o;
+  initial begin
+    o = new(); o.x = 1;
+    #1 clk = 1; #1;
+    $display("module %0.0f", o.cv.get_inst_coverage());
+    o.clk = 1; o.x = 2; o.clk = 0; o.clk = 1;
+    $display("toggles %0.0f", o.cv.get_inst_coverage());
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_line(&l, "module 0");
+    assert_line(&l, "toggles 100");
+}
+
+/// §19.4/§19.3: a member object's event (`@(o.ev)`) and a `ref event`
+/// formal used as the clocking event (`@(e)`) sample their covergroups.
+#[test]
+fn member_object_event_and_ref_event_sample() {
+    let l = lines(
+        r#"
+class inner;
+  event ev;
+endclass
+class c;
+  inner o;
+  bit [1:0] x;
+  covergroup cv @(o.ev);
+    cp : coverpoint x { bins b = {1}; }
+  endgroup
+  function new(); o = new(); cv = new(); endfunction
+endclass
+module t;
+  event ev;
+  bit [1:0] x;
+  covergroup cg(ref event e) @(e);
+    cp : coverpoint x { bins lo = {[0:1]}; bins hi = {[2:3]}; }
+  endgroup
+  cg h;
+  c m;
+  initial begin
+    m = new(); m.x = 1; #1; -> m.o.ev; #1;
+    h = new(ev); x = 1; #1; -> ev; #1;
+    $display("nested %0.0f ref %0.0f",
+             m.cv.get_inst_coverage(), h.get_inst_coverage());
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_line(&l, "nested 100 ref 50");
+}
+
+/// §19.4: two objects of one class sample independently on their own
+/// member clocks, and an `iff` on the embedded event gates the sample.
+#[test]
+fn embedded_instances_and_iff() {
+    let l = lines(
+        r#"
+class c;
+  bit clk;
+  bit en;
+  bit [1:0] x;
+  covergroup cv @(posedge clk iff en);
+    option.per_instance = 1;
+    option.get_inst_coverage = 1;
+    cp : coverpoint x { bins b = {1}; }
+  endgroup
+  function new(); cv = new(); endfunction
+endclass
+module t;
+  c a, b;
+  initial begin
+    a = new(); b = new();
+    a.x = 1; b.x = 1; a.en = 1; b.en = 0;
+    #1 a.clk = 1; b.clk = 1; #1;
+    $display("a %0.0f b %0.0f", a.cv.get_inst_coverage(), b.cv.get_inst_coverage());
+    b.en = 1; b.clk = 0; #1; b.clk = 1; #1;
+    $display("b2 %0.0f", b.cv.get_inst_coverage());
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_line(&l, "a 100 b 0");
+    assert_line(&l, "b2 100");
+}

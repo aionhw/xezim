@@ -167,11 +167,21 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::Format(_, fs) => fs.args.iter().for_each(|&a| f(a)),
             // §21.3.1: the descriptor, then the template's arguments.
             Insn::FormatWrite(d) => {
-                f(d.fd);
+                if let Some(fd) = d.fd { f(fd); }
                 d.fmt.args.iter().for_each(|&a| f(a));
             }
             Insn::StrOp(b_str_op) => { let (_, _, args) = (&b_str_op.dest, &b_str_op.kind, &b_str_op.args); args.iter().for_each(|&a| f(a))},
             Insn::BlockingAssignString(_, v) => f(*v),
+            Insn::AppendStruct(h, _, _) => {f(*h);}
+            Insn::NewSequence(h, n, _) => {f(*h); f(*n);}
+            Insn::InsideEq(_, a, b) => { f(*a); f(*b); }
+            Insn::ClassParameter(..) => {}
+            Insn::FlushChannels(fd) => {
+                if let Some(r) = fd { f(*r); }
+            }
+            Insn::Urandom(..) => {}
+            Insn::DynamicBits(..) => {}
+            Insn::BitQuery(_, s, _) => f(*s),
             Insn::LoadProcessStatus(_d, h) => {
                 f(*h);
             }
@@ -198,10 +208,14 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::Resize(a, _) => f(*a), Insn::SetSigned(a) => f(*a), Insn::ClearSigned(a) => f(*a), Insn::DropXz(a) => f(*a), Insn::RealToInt(a) => f(*a),
             // Class-member access: Load reads the handle; Store reads the
             // handle AND the stored value register.
-            Insn::LoadClassMember(b_load_class_member) => { let (_, h, _) = (&b_load_class_member.reg0, &b_load_class_member.reg1, &b_load_class_member.r#ref); f(*h)},
-            Insn::StoreClassMember(b_store_class_member) => {let (h, v, _) = (&b_store_class_member.reg0, &b_store_class_member.reg1, &b_store_class_member.r#ref);
-                f(*h);
-                f(*v);
+            Insn::LoadClassMember(d) | Insn::StoreClassMember(d) => {
+                if let Some(idx) = d.cell.as_ref().and_then(|c| c.index) {
+                    f(idx);
+                }
+                if matches!(insn, Insn::StoreClassMember(_)) {
+                    f(d.reg0);
+                }
+                f(d.reg1);
             }
             Insn::CallMethod(d) => {
                 f(d.handle_reg);
@@ -254,10 +268,18 @@ impl<'a> BytecodeCompiler<'a> {
             // Collection element access: Load reads handle + index; Store
             // reads handle + index + value.
             Insn::LoadCollElem(d) => {
+                if let Some(regs)=&d.fixed_prefix {for r in regs.iter(){f(*r)}}
+                if let Some(r)=d.row {f(r)}
                 f(d.handle_reg);
                 f(d.index_reg);
             }
+            Insn::NbaMember(r,_)=>f(*r),
             Insn::StoreCollElem(d) => {
+                if let Some(regs)=&d.fixed_prefix {for r in regs.iter(){f(*r)}}
+                if let Some(p) = &d.packed {
+                    f(p.original);
+                    f(p.select);
+                }
                 f(d.handle_reg);
                 f(d.index_reg);
                 f(d.value_reg);
@@ -265,7 +287,7 @@ impl<'a> BytecodeCompiler<'a> {
             // Compiled foreach: ForeachKeys reads only the handle;
             // ForeachNext WRITES its var register (and the ok flag) — the
             // liveness check must not fuse away its load.
-            Insn::ForeachKeys(d) => f(d.handle_reg),
+            Insn::ForeachKeys(d) => {f(d.handle_reg); if let Some(r)=d.row {f(r)}},
             Insn::ForeachNext(..) => {}
             // `$cast`: reads the source (and, for the register route, the
             // dest slot's current value for the width fit); the Member route
@@ -438,7 +460,7 @@ impl<'a> BytecodeCompiler<'a> {
                 f(d.value_reg);
             }
             // AST fallback can read anything through the interpreter.
-            Insn::StmtFallback(..) => return false,
+            Insn::LoadVifSignal(..) | Insn::StmtFallback(..) => return false,
             // A local-collection declaration has storage side effects.
             Insn::InitLocalColl(..) => return false,
             Insn::EvalExprFallback(b_eval_expr_fallback) => { let (_, _, _) = (&b_eval_expr_fallback.fallback, &b_eval_expr_fallback.dest, &b_eval_expr_fallback.width); return false }, Insn::QueuePop(..) => return false, Insn::StoreDynElem(b_store_dyn_elem) => { let (_, _, _) = (&b_store_dyn_elem.op, &b_store_dyn_elem.index_reg, &b_store_dyn_elem.value_reg); return false },
@@ -786,6 +808,7 @@ impl<'a> BytecodeCompiler<'a> {
             insn,
             Insn::StmtFallback(..)
                 | Insn::InitLocalColl(..)
+                | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::Format(..)
                 | Insn::FormatWrite(..)
@@ -4151,7 +4174,7 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::LoadCollElem(d) => store(&mut rw, d.dest, None),
                 // Collection element store defines nothing (the storage key
                 // is a flat string in `signals`).
-                Insn::StoreCollElem(..) => {}
+                Insn::NbaMember(..) | Insn::StoreCollElem(..) => {}
                 // A dynamic element store writes a collection element, not
                 // a register.
                 Insn::StoreDynElem(..) => {}
@@ -4238,6 +4261,18 @@ impl<'a> BytecodeCompiler<'a> {
                     store(&mut rw, *d, f);
                 }
                 Insn::LoadProcessLocal(d) => store(&mut rw, d.dest, None),
+                Insn::AppendStruct(_, d, _) => store(&mut rw, *d, Some((64, false))),
+                Insn::NewSequence(..) => {}
+                Insn::InsideEq(d, ..) => store(&mut rw, *d, Some((1, false))),
+                Insn::ClassParameter(d, _) => store(&mut rw, *d, None),
+                Insn::FlushChannels(..) => {}
+                Insn::Urandom(d) => store(&mut rw, *d, Some((32, false))),
+                Insn::DynamicBits(d, _) => store(&mut rw, *d, Some((32, true))),
+                Insn::BitQuery(d, _, unknown) => store(
+                    &mut rw,
+                    *d,
+                    Some(if *unknown { (1, false) } else { (32, true) }),
+                ),
                 Insn::LoadProcessStatus(d, _) => store(&mut rw, *d, Some((32, true))),
                 // `Value::bit_select` is 1 bit on every path, including the
                 // §11.5.1 out-of-range read.
@@ -4503,7 +4538,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // The AST interpreter runs with the whole machine in reach.
                 Insn::StmtFallback(..) => rw.iter_mut().for_each(|f| *f = None),
                 Insn::InitLocalColl(..) => rw.iter_mut().for_each(|f| *f = None),
-                Insn::EvalExprFallback(..) => rw.iter_mut().for_each(|f| *f = None),
+                Insn::LoadVifSignal(..) | Insn::EvalExprFallback(..) => rw.iter_mut().for_each(|f| *f = None),
             }
         }
     }

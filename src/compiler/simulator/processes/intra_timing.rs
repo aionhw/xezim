@@ -373,6 +373,11 @@ impl Simulator {
             }
         }
         if let ExprKind::AssignmentPattern(xs) = &rhs.kind {
+            // §7.4.5: the items of a collection of arrays are rows, not
+            // values; `capture_intra_pattern` captures each one nested.
+            if !self.concat_has_non_array_elements(&dst) {
+                return None;
+            }
             // Positional patterns include already captured intra-assignment
             // operands. Keyed/default patterns retain their existing path.
             if !xs
@@ -605,6 +610,7 @@ impl Simulator {
                                 value: val.resize_for_assign(w),
                                 resolved_id: None,
                                 slow: Some(Box::new(NbaSlow {
+                                    specialization: self.current_spec.clone(),
                                     elements: None,
                                     lhs: None,
                                     static_key: Some(key),
@@ -945,6 +951,118 @@ impl Simulator {
         Expression::new(ExprKind::AssignmentPattern(items), span)
     }
 
+    /// Whether `e` is `q.pop_front()` or `q.pop_back()` in either parse shape.
+    fn is_pop_call(e: &Expression) -> bool {
+        let ExprKind::Call(call) = &Self::unparen(e).kind else {
+            return false;
+        };
+        let method = match &call.func.kind {
+            ExprKind::MemberAccess(access) => Some(access.member.name.as_str()),
+            ExprKind::Ident(h) if h.path.len() >= 2 => h.path.last().map(|s| s.name.name.as_str()),
+            _ => None,
+        };
+        matches!(method, Some("pop_front" | "pop_back"))
+    }
+
+    /// §7.4.5, §7.5, §7.8, §7.10: the row `e` selects from a collection
+    /// whose elements are arrays (`q[1]` of `int q[$][$]` or `row_t q[$]`),
+    /// or that whole collection (`q`), read now as a pattern nested like its
+    /// remaining dimensions. None, with no select evaluated, when `e` is
+    /// neither.
+    fn capture_collection_row(
+        &mut self,
+        e: &Expression,
+        slots: &mut Vec<u64>,
+    ) -> Option<Expression> {
+        use crate::compiler::elaborate::Dim;
+        let (root, selects) = Self::split_row_selects(e);
+        let named = matches!(root.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_));
+        if !named {
+            return None;
+        }
+        let name = self
+            .expr_assoc_name(&root)
+            .or_else(|| self.pending_coll_dst(&root))
+            .or_else(|| self.flat_member_name(&root))?;
+        let dims = self.root_coll_shape(&name)?.dims.clone();
+        if dims.len() < 2 || selects.len() >= dims.len() || dims.iter().all(|d| matches!(d, Dim::Fixed(_))) {
+            return None;
+        }
+        let dt = self
+            .class_member_coll_type(&name)
+            .cloned()
+            .or_else(|| self.p_elem_type(&name))?;
+        let declared = self.unpacked_decl_dims_of(&name).unwrap_or_default();
+        let literal = |v: i64| Box::new(Self::int_literal_expr(v, e.span));
+        let mut rest = Vec::new();
+        for (k, dim) in dims.iter().enumerate().skip(selects.len()) {
+            rest.push(match dim {
+                Dim::Dyn => UnpackedDimension::Unsized(e.span),
+                Dim::Queue => UnpackedDimension::Queue {
+                    max_size: None,
+                    span: e.span,
+                },
+                Dim::Assoc(_) => UnpackedDimension::Associative {
+                    data_type: None,
+                    span: e.span,
+                },
+                Dim::Fixed(bounds) => {
+                    let (lo, hi) = (*bounds)?;
+                    // The declared bounds may leave out a dynamic dimension,
+                    // so they are matched from the last one.
+                    let descending = declared
+                        .len()
+                        .checked_sub(dims.len() - k)
+                        .is_some_and(|i| declared[i] == (hi, lo));
+                    let (left, right) = if descending { (hi, lo) } else { (lo, hi) };
+                    UnpackedDimension::Range {
+                        left: literal(left),
+                        right: literal(right),
+                        span: e.span,
+                    }
+                }
+            });
+        }
+        let mut row = name;
+        let mut base = root;
+        for index in &selects {
+            // §7.10.1: `$` is the last element of the collection selected.
+            let index = self.capture_index_literal(index, &base);
+            row = if self.is_associative_array(&row) {
+                let key = self.eval_assoc_key(&row, &index)?;
+                Self::name_with_key(&row, &key.to_canon_string())
+            } else {
+                let i = self.eval_expr(&index).to_index()?;
+                Self::name_with_index(&row, i)
+            };
+            base = Expression::new(
+                ExprKind::Index {
+                    expr: Box::new(base),
+                    index: Box::new(index),
+                },
+                e.span,
+            );
+        }
+        Some(self.snapshot_struct_member(&row, &dt, &rest, e.span, slots))
+    }
+
+    /// Give every member of the scratch struct `name` its default value
+    /// (§6.8), so it keeps nothing of the struct it held before.
+    fn reset_scratch_struct(&mut self, name: &str, su: &StructUnionType) {
+        let mut leaves = Vec::new();
+        self.unpacked_struct_leaf_defaults(name, su, 0, &mut leaves);
+        for (leaf, value, _) in leaves {
+            self.set_signal_value_by_name(&leaf, value);
+        }
+        for (member, kind, dt, string_key) in self.struct_coll_members(su) {
+            let member = format!("{name}.{member}");
+            if !self.ensure_struct_member_coll(&member) {
+                self.register_struct_member_coll_as(&member, kind, &dt, string_key);
+            }
+            self.clear_coll(&member, kind);
+        }
+    }
+
     fn snapshot_struct(
         &mut self,
         name: &str,
@@ -1204,6 +1322,21 @@ impl Simulator {
                 )
             }
             _ => {
+                // §7.10.1, §11.4.2: a select that is not a plain read
+                // (`q[$]`, `q[q.size() - 1]`, `q[i++]`) names its element
+                // once, before the members of a struct element are read.
+                let folded = matches!(
+                    shape,
+                    Some(super::intra_pattern_shape::ItemShape::Struct(_))
+                )
+                .then(|| self.rewrite_lvalue_index_side_effects(e))
+                .flatten();
+                let e = folded.as_ref().unwrap_or(e);
+                // §7.4.5, §7.10, §10.9.1: a row of a collection of arrays
+                // (`'{q[1], q[0]}` of `int q[$][$]`) supplies its elements.
+                if let Some(row) = self.capture_collection_row(e, slots) {
+                    return row;
+                }
                 // §10.9.1: an array matched to a sub-array (`'{wc, wc}`)
                 // supplies its elements, read now.
                 // A target whose shape is not known here (a class property,
@@ -1261,6 +1394,25 @@ impl Simulator {
                             .collect();
                         return self.kept_element_pattern(Self::leaf_rows(values), e.span, slots);
                     }
+                }
+                // §7.2, §13.4.1: any other struct-valued item (a call, a
+                // conditional, `q.pop_back()`, a struct with a dynamic
+                // member) is stored now as an element of its type would be,
+                // and its members are read back from there.
+                if let Some(super::intra_pattern_shape::ItemShape::Struct(su)) = shape
+                    && (Self::is_pop_call(e) || self.expr_is_struct_pattern_item(e, su))
+                {
+                    if Self::operand_chain_effect_free(e)
+                        && let Some(source) = self
+                            .flat_member_name(e)
+                            .filter(|name| self.struct_storage_exists(name, su))
+                    {
+                        return self.snapshot_struct(&source, su, e.span, slots);
+                    }
+                    const ITEM: &str = "__xz_pattern_item__";
+                    self.reset_scratch_struct(ITEM, su);
+                    self.assign_pattern_or_leaf(ITEM, &DataType::Struct(su.clone()), e);
+                    return self.snapshot_struct(ITEM, su, e.span, slots);
                 }
                 let val = self.intra_item_value(shape, e);
                 self.kept_item(val, e.span, slots)

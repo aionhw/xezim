@@ -237,6 +237,30 @@ impl Simulator {
         self.mark_release_sources_dirty(id);
     }
 
+    /// IEEE 1801-2024 §9.6.7: on the transition to NORMAL the combinational and
+    /// level-sensitive logic of the domain is re-evaluated, and edge-sensitive
+    /// logic is not. `release` of a variable keeps its value (IEEE 1800-2023
+    /// §10.6.2), so the UPF glue calls this after the release: it runs every
+    /// level-sensitive block that writes the variable once more. Inside a
+    /// settle pass the entry table is taken out, so the request is queued.
+    pub(super) fn upf_reevaluate_writers(&mut self, args: &[Expression]) {
+        let Some((_, Some(id))) = args.first().and_then(|a| self.force_target(a)) else {
+            return;
+        };
+        if self.settling || self.comb_entries.is_empty() {
+            self.redrive_released_signal(id);
+            return;
+        }
+        let writers: Vec<CombEntry> = self
+            .comb_writers_of(id)
+            .into_iter()
+            .map(|eidx| self.comb_entries[eidx].clone())
+            .collect();
+        for entry in &writers {
+            self.eval_released_comb_entry(entry);
+        }
+    }
+
     /// The indices of the comb entries that write signal `id`, in table
     /// order (§10.6.2). A release re-drives the net from them; looking them
     /// up in `comb_writer_index` replaces a scan of every entry, which a
@@ -1152,10 +1176,8 @@ impl Simulator {
                     && entry.cold.write_signal_ids.iter().any(|&id| {
                         self.sdf_delays.get(id as usize).copied().unwrap_or(0) > 0
                     });
-                // A packed-array read is polled on every settle because its
-                // cell has no dependency epoch. An implicit array-port
-                // connection still drives only when its source changes;
-                // otherwise polling erases a deposited net value (§38.34).
+                // A packed segment wakes all of its readers. Only redrive
+                // cells whose source changed, preserving deposits (§38.34).
                 let copy_ids = if delay == 0 && matches!(rhs.kind, ExprKind::Index { .. }) {
                     let cell = |e: &Expression| {
                         let (base, idx) = Self::const_elem_ref(e, &self.module)?;
@@ -1166,6 +1188,12 @@ impl Simulator {
                         .filter(|&(_, src)| is_packed_id(src))
                 } else {
                     None
+                };
+                // A parent actual can share its leaf name with the formal.
+                // Use the resolved cell rather than the destination scope.
+                let val = match copy_ids {
+                    Some((_, src)) if !*hdl_delay && runtime.is_none() => self.cell_read(src),
+                    _ => val,
                 };
                 if let Some(ids) = copy_ids {
                     if self.packed_array_copy_values.get(&ids) == Some(&val) {
@@ -1390,7 +1418,7 @@ impl Simulator {
     /// §10.3.3: schedule bits `lo..lo + width` of `id` to take `value`, with
     /// the fall and turn-off delays that apply to this slice.
     #[allow(clippy::too_many_arguments)]
-    fn schedule_delayed_bits(
+    pub(super) fn schedule_delayed_bits(
         &mut self,
         id: usize,
         lo: u32,
@@ -1403,6 +1431,11 @@ impl Simulator {
     ) {
         let value = self.two_state_fit(id, value.resize(width));
         let rise = if rise == 0 { self.sdf_delays.get(id).copied().unwrap_or(0) } else { rise };
+        let rise = if !hdl && runtime.is_none() {
+            self.interconnect_rise(id, rise)
+        } else {
+            rise
+        };
         let fall_off = runtime
             .or(target.and_then(|t| t.select_delays))
             .or_else(|| {
@@ -3718,6 +3751,14 @@ impl Simulator {
                     {
                         triggered[eidx] = true;
                         next_list.push(eidx);
+                    }
+                }
+                if !self.delayed_bit_reads.is_empty()
+                    && let Some((src, previous)) = self.delayed_bit_reads.get_mut(&eidx)
+                {
+                    let bit = self.signal_table[src.sig_id as usize].get_bit(src.bit as usize);
+                    if previous.replace(bit) == Some(bit) {
+                        continue;
                     }
                 }
                 evaluated_any = true;

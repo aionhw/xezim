@@ -1075,3 +1075,17 @@ int later = 9; endmodule"#,
         "later",
     );
 }
+
+#[test]
+fn bin_set_requires_a_prior_array_declaration() {
+    rejects(
+        "coverpoint set",
+        "module top; bit v;
+           covergroup cg;
+             cp: coverpoint v { bins chosen[] = values; }
+           endgroup
+           int values[2];
+         endmodule",
+        "values",
+    );
+}

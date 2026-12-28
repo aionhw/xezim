@@ -292,6 +292,13 @@ impl Simulator {
                     if let Some(uq) = self.dyn_name_lookup(&h.path[0].name.name) {
                         return Some(uq.to_string());
                     }
+                    // §8.6, §23.9: a method's own class member hides the
+                    // variable of the same name outside the class.
+                    if !self.clashing_class_colls.is_empty()
+                        && let Some(k) = self.own_clashing_coll(&h.path[0].name.name)
+                    {
+                        return Some(k);
+                    }
                     // §8/§23.9: in a method of a class declared inside a
                     // module, the instance's own struct / variable.
                     if self.modclass_depth.get() > 0

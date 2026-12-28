@@ -379,16 +379,39 @@ impl Simulator {
         }
     }
 
-    /// Read through the newline, honoring the ungetc pushback buffer.
-    pub(super) fn sv_read_line(&mut self, fd: i32, track_eof: bool) -> Vec<u8> {
+    /// §21.3.4.2: `$fgets` reads until the destination is filled, a newline
+    /// is read and transferred, or EOF. `cap` is the destination capacity in
+    /// bytes (`None` for a `string` destination, which grows); bytes past
+    /// the capacity stay in the stream for the next read.
+    pub(super) fn sv_read_line_capped(
+        &mut self,
+        fd: i32,
+        track_eof: bool,
+        cap: Option<usize>,
+    ) -> Vec<u8> {
         let mut line = Vec::new();
-        while let Some(c) = self.read_file_byte(fd, track_eof) {
+        while cap.is_none_or(|c| line.len() < c) {
+            let Some(c) = self.read_file_byte(fd, track_eof) else {
+                break;
+            };
             line.push(c);
             if c == b'\n' {
                 break;
             }
         }
         line
+    }
+
+    /// §21.3.4.2 capacity of a `$fgets` destination: a `string` destination
+    /// is unbounded; an integral destination holds `width / 8` characters
+    /// (a most-significant partial byte does not count, so a 13-bit
+    /// destination holds one character).
+    pub(super) fn fgets_dest_capacity(&mut self, dest: &Expression) -> Option<usize> {
+        if self.expr_is_string_valued(dest) {
+            None
+        } else {
+            Some((self.infer_lhs_width(dest) / 8) as usize)
+        }
     }
 
     /// §21.3.4 formatted input: match `fmt` against `src`, assigning matched

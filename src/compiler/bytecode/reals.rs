@@ -14,6 +14,36 @@ impl<'a> BytecodeCompiler<'a> {
         self.emit(Insn::Mul(reg, reg, one));
     }
 
+    pub(super) fn bare_real_property(&self, name: &str) -> bool {
+        if !self.method_mode
+            || !self.inlining_stack.is_empty()
+            || self.local_var_regs.contains_key(name)
+            || !self.class_shadow_names.contains(name)
+        {
+            return false;
+        }
+        let Some(cd) = self
+            .method_class
+            .as_ref()
+            .and_then(|c| self.classes?.get(c))
+        else {
+            return false;
+        };
+        !cd.static_properties.contains(name)
+            && !cd.array_properties.contains_key(name)
+            && !cd.queue_properties.contains_key(name)
+            && !cd.assoc_properties.contains_key(name)
+            && cd.property_types.get(name).is_some_and(|dt| {
+                matches!(
+                    dt,
+                    crate::ast::types::DataType::Real {
+                        kind: crate::ast::types::RealType::Real,
+                        ..
+                    }
+                )
+            })
+    }
+
     /// §11.8.2: true when `e` is REAL-typed by declaration — a real literal, a
     /// real variable, a real-valued system function, a cast to a real type,
     /// or an arithmetic/conditional operator over such an operand. Exact,
@@ -29,6 +59,9 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_) | NumberLiteral::Time(_)),
             ExprKind::Ident(h) => {
                 self.local_var_is_real.contains(&Self::hier_raw_name(h))
+                    || (h.path.len() == 1
+                        && h.path[0].selects.is_empty()
+                        && self.bare_real_property(&h.path[0].name.name))
                     || self.lookup_signal_id(h).is_some_and(|id| {
                         self.signal_real
                             .is_some_and(|r| r.get(id).copied().unwrap_or(false))
@@ -718,7 +751,9 @@ impl<'a> BytecodeCompiler<'a> {
             }
         }
         let raw = Self::hier_raw_name(h);
-        if self.local_var_is_real.contains(&raw) {
+        if self.local_var_is_real.contains(&raw)
+            || (simple && h.path.len() == 1 && self.bare_real_property(&raw))
+        {
             return true;
         }
         if let Some((r, _)) = self.local_var_reg_of(h) {

@@ -138,22 +138,27 @@ pub(super) fn name_key(n: &str) -> NameKey {
     NameKey(name_hash(n))
 }
 
-/// Two bits of a 64-bit filter for a name, so two short names rarely share
-/// both. See [`name_bit_may_be_set`].
+/// Two bits of a 64-bit filter for a name, from its length and its first
+/// and last bytes: constant time, as the filter is asked on every
+/// resolution of a bare name (hashing every byte of the name there cost 7 %
+/// of an interpreted statement). See [`shape_bit_may_be_set`].
 #[inline]
-pub(super) fn name_bits(n: &str) -> u64 {
-    let h = name_hash(n);
-    (1u64 << (h & 63)) | (1u64 << ((h >> 6) & 63))
+pub(super) fn shape_bits(n: &str) -> u64 {
+    let b = n.as_bytes();
+    let first = u64::from(b.first().copied().unwrap_or(0));
+    let last = u64::from(b.last().copied().unwrap_or(0));
+    let h = ((b.len() as u64) << 16 | first << 8 | last).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (1u64 << (h >> 58)) | (1u64 << ((h >> 52) & 63))
 }
 
-/// Whether `filter` — an OR of [`name_bits`] over a name set — can hold
+/// Whether `filter` — an OR of [`shape_bits`] over a name set — can hold
 /// `name`. `false` means the set certainly does NOT contain it, so the
 /// caller may skip its exact (hashing) lookup. A saturated filter answers
 /// `true` for every name, which is the conservative direction: it can only
 /// cost a redundant lookup, never hide a member.
 #[inline]
-pub(super) fn name_bit_may_be_set(filter: u64, name: &str) -> bool {
-    let bits = name_bits(name);
+pub(super) fn shape_bit_may_be_set(filter: u64, name: &str) -> bool {
+    let bits = shape_bits(name);
     filter & bits == bits
 }
 

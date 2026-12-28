@@ -3,6 +3,30 @@
 use super::*;
 
 impl Simulator {
+    /// §7.8.6: a leaf write below a struct-valued associative element
+    /// (`aa[k].v[2] = x`, including a second fixed dimension) must allocate
+    /// that element before the member-leaf write runs. The scalar member path
+    /// initializes the same row; this covers the indexed receiver that path
+    /// does not see.
+    fn ensure_assoc_struct_member_row(&mut self, expr: &Expression) {
+        let row_expr = match &expr.kind {
+            ExprKind::MemberAccess(ma) => ma.expr.as_ref(),
+            ExprKind::Index { expr: inner, .. } => match &inner.kind {
+                ExprKind::MemberAccess(ma) => ma.expr.as_ref(),
+                _ => return,
+            },
+            _ => return,
+        };
+        let Some((elem, Some((base, key)), su)) = self.resolve_assoc_struct_elem(row_expr)
+        else {
+            return;
+        };
+        if !self.is_associative_array(&base) {
+            return;
+        }
+        self.init_assoc_struct_elem_defaults(&base, key, &elem, &su);
+    }
+
     /// Outlined from `assign_value_inner` (see `exec_stmt_blocking_assign`): keeps
     /// the dispatcher's stack frame small.
     #[inline(never)]
@@ -13,8 +37,59 @@ impl Simulator {
         expr: &Box<Expression>,
         index: &Box<Expression>,
     ) -> bool {
+        self.ensure_assoc_struct_member_row(expr);
         if let Some(r) = self.try_string_index_char_write(expr, index, val) {
             return r;
+        }
+        // A fully selected element of an unpacked array member (`f[1].v[2]`,
+        // `q[0].v[2]`, `aa[1].v[2]`) is an ordinary packed element. The
+        // trailing index selects a bit of that element, so the bit must be
+        // spliced into the element and written back; storing the bit under a
+        // separate `<element>[<bit>]` name leaves the element unchanged.
+        if Self::cond_expr_is_effect_free(expr, false)
+            && let Some(flat) = self.flat_member_name(expr)
+            && let Some((member_ty, dims, selected)) = self.struct_member_path_decl(&flat)
+            && !dims.is_empty()
+            && dims.len() == selected
+            && let Some(mut current) = self
+                .get_signal_value_by_name(&flat)
+                .or_else(|| Some(self.eval_expr(expr)))
+            && current.width > 1
+        {
+            let member_ty = self.resolve_dt(&member_ty);
+            let bit_val = self.eval_expr(index);
+            if bit_val.has_xz() {
+                return false;
+            }
+            let Some(bit) = bit_val.to_i64() else {
+                return false;
+            };
+            let range = self
+                .lone_offset_range(&member_ty)
+                .or_else(|| {
+                    self.module
+                        .packed_full_dims
+                        .get(&flat)
+                        .and_then(|dims| dims.first().copied())
+                })
+                .or_else(|| self.module.ascending_packed.get(&flat).copied())
+                .unwrap_or((current.width as i64 - 1, 0));
+            if !(range.0.min(range.1)..=range.0.max(range.1)).contains(&bit) {
+                return false;
+            }
+            let phys = if range.0 >= range.1 {
+                bit - range.1
+            } else {
+                range.1 - bit
+            };
+            let two_state = self.name_is_two_state(&flat);
+            let new_bit = Self::coerce_bit_two_state(val.get_bit(0), two_state);
+            let changed = current.get_bit(phys as usize) != new_bit;
+            if changed {
+                current.set_bit(phys as usize, new_bit);
+                return self.assign_value(expr, &current);
+            }
+            return false;
         }
         if matches!(expr.kind, ExprKind::MemberAccess(_))
             && Self::cond_expr_is_effect_free(expr, false)
@@ -35,7 +110,7 @@ impl Simulator {
             return changed;
         }
         // An unpacked struct element keeps its members in separate cells.
-        if matches!(expr.kind, ExprKind::MemberAccess(_))
+        if matches!(expr.kind, ExprKind::MemberAccess(_) | ExprKind::Index { .. })
             && Self::cond_expr_is_effect_free(expr, false)
             && let Some(path) = self.class_struct_element_path(expr)
             && let Some((ty, dims, selected)) = self.struct_member_path_decl(&path)
@@ -1780,7 +1855,9 @@ impl Simulator {
                 let Some(label) = idx_val.to_index() else {
                     return false;
                 };
-                if self.fixed_array_has_label(&name, label) == Some(false) {
+                // A dynamic array has no negative index: `d[k]` with `k = -1`
+                // of `logic signed [1:0] k` wrote `d[3]`.
+                if !self.fixed_array_has_label(&name, label).unwrap_or(label >= 0) {
                     return false;
                 }
                 // Compact-resolver fast path for 1D arrays: compute
@@ -1789,9 +1866,8 @@ impl Simulator {
                 // array elements are no longer materialised as
                 // per-element entries in signal_name_to_id.
                 if let Some(&(first_id, lo, hi)) = self.array_first_id.get(name.as_ref()) {
-                    let idx = idx_val.to_u64().unwrap_or(0) as i64;
-                    if idx >= lo && idx <= hi {
-                        let id = first_id + (idx - lo) as usize;
+                    if label >= lo && label <= hi {
+                        let id = first_id + (label - lo) as usize;
                         if is_packed_id(id) {
                             return self.fast_signal_write_id(id, val);
                         }
@@ -2079,8 +2155,12 @@ impl Simulator {
                     }
                 }
             }
-            // Fall back to bit select assignment
-            let idx = idx_val.to_u64().unwrap_or(0) as usize;
+            // Fall back to bit select assignment. §11.5.1: an index that is
+            // x or negative selects no bit. Read unsigned, `k = -1` of
+            // `logic signed [1:0] k` wrote bit 3.
+            let Some(idx) = idx_val.to_index().and_then(|i| usize::try_from(i).ok()) else {
+                return false;
+            };
             // Bit-select write on a LOCAL packed vector (e.g.
             // `bit [7:0] seen; seen[i] = 1'b1;` inside an initial /
             // task). Locals live in local_stack, not signal_table —

@@ -307,6 +307,13 @@ impl Simulator {
             } else {
                 val.clone()
             }
+        } else if self.member_cell_is_string(key) {
+            // §6.16, §7.2, §13.5.1: a `string` member is dynamic. The leaf's
+            // width is the length of the text last stored there (the binder
+            // copies an input formal's member in at the actual's length), not
+            // a declared width, so fitting to it cut `x.kind = "ZZ"` to the
+            // old one-character length.
+            val.clone()
         } else if p.width > 0 {
             let mut r = self.fit_member_cell(key, p.width, val);
             if r.has_xz()
@@ -1060,22 +1067,39 @@ impl Simulator {
         false
     }
 
+    /// §13.5: only a bare name inherits the previous type, already
+    /// copied by the parser. An implicit scalar port is one-bit logic.
+    /// Keep this rule local to ports: an implicit result type has separate
+    /// handling, as do unpacked formals.
+    pub(super) fn port_integral(
+        &self,
+        port: &crate::ast::decl::FunctionPort,
+    ) -> Option<(u32, bool)> {
+        if port.dimensions.is_empty()
+            && matches!(&port.data_type, DataType::Implicit { dimensions, .. } if dimensions.is_empty())
+        {
+            return Some((1, super::elaborate::is_type_signed(&port.data_type)));
+        }
+        self.scalar_formal_integral(&port.data_type)
+    }
+
     /// A formal no collection, struct, array or associative binder claims:
     /// no unpacked dimensions and a built-in integral, real or string type.
     pub(super) fn port_is_plain_scalar(port: &crate::ast::decl::FunctionPort) -> bool {
-        // §13.5.1: `[W-1:0] v` is an integral formal even when the
-        // declaration omits `logic`; its actual takes the declared width.
+        // §13.5: the parser has resolved inherited types. A remaining
+        // implicit formal is integral, including scalar `input v`.
         port.dimensions.is_empty()
-            && (matches!(
+            && matches!(
                 port.data_type,
                 DataType::IntegerAtom { .. }
                     | DataType::IntegerVector { .. }
+                    | DataType::Implicit { .. }
                     | DataType::Real { .. }
                     | DataType::Simple {
                         kind: crate::ast::types::SimpleType::String,
                         ..
                     }
-            ) || matches!(&port.data_type, DataType::Implicit { dimensions, .. } if !dimensions.is_empty()))
+            )
     }
 
     /// The SHAPE a call actual may be context-sized for: a plain scalar
@@ -1169,9 +1193,6 @@ impl Simulator {
             }
         }
         match dt {
-            // An omitted formal type can inherit the preceding formal's
-            // type (§13.5.2); an empty placeholder is not a one-bit vector.
-            DataType::Implicit { dimensions, .. } if dimensions.is_empty() => false,
             DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. } => {
                 dimensions.iter().all(|d| match d {
                     PackedDimension::Range { left, right, .. } => {
@@ -2770,6 +2791,13 @@ impl Simulator {
         // (`base_h.p`).
         let seen = self.shadowed_coll_rewrite(arg);
         let arg = seen.as_ref().unwrap_or(arg);
+        if matches!(arg.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_))
+            && let Some(rebased) = self.vif_aggregate_canon(arg)
+        {
+            if let Some(name) = self.array_actual_storage(&rebased) {
+                return Some(name);
+            }
+        }
         if matches!(arg.kind, ExprKind::Call(_)) {
             return self.collection_call_actual(arg);
         }
@@ -3009,6 +3037,7 @@ impl Simulator {
                     super::assoc_store::AssocTable {
                         entries: moved_entries,
                         evaluated_default: table.evaluated_default,
+                        compound_default: table.compound_default,
                     },
                 )
             );

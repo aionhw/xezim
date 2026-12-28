@@ -13,6 +13,7 @@ mod array_of_collections;
 mod array_of_queues;
 mod assoc_array_reductions;
 mod assoc_compliance;
+mod assoc_compound_2911;
 mod assoc_method_dispatch;
 mod assoc_missing_key_default;
 mod assoc_noparen_size;
@@ -169,8 +170,10 @@ mod nested_row_locators_780;
 
 mod enum_locator_p_782;
 mod assoc_store_context_width;
+mod assoc_method_scope_store;
 mod locator_result_methods;
 
+mod last_index_of_member_row;
 mod nested_row_locators;
 
 mod string_key_order;
@@ -244,6 +247,7 @@ mod queue_front_shift;
 mod stream_with_range_1197;
 mod stream_with_range_unpack;
 mod pattern_self_read;
+mod pattern_self_read_dynamic;
 mod pattern_self_read_scopes;
 mod queue_pop_drain_loop_1210;
 mod unpacked_concat_targets;
@@ -281,8 +285,13 @@ mod queue_delete_rows;
 mod formal_shape_queries;
 
 mod assoc_struct_whole_write_entry;
+mod assoc_struct_array_member_entry;
+mod struct_array_member_single_bit_write;
+mod struct_array_select_member;
 
 mod assoc_handle_long_keys;
 mod part_select_element_index;
+mod push_row_sources;
 mod queue_element_semantics;
 mod queue_of_queues_concat;
+mod three_level_member_patterns;

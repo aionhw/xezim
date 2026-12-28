@@ -1,5 +1,8 @@
 //! Integration-test group: classes.
 
+#[path = "../fixtures/check_output.rs"]
+mod check_output;
+
 mod chained_call_static_type;
 mod class_new_receiver_rejected;
 mod struct_member_handle_method;
@@ -43,6 +46,7 @@ mod compiled_method_static_locals;
 mod static_local_init_once;
 mod class_param_default_scope;
 mod foreach_parameterized_class_scope;
+mod foreach_variable_is_int;
 mod class_param_string_ref_formal_key_walk;
 mod class_queue_struct_prop_copy;
 mod class_property_x_default;
@@ -94,6 +98,7 @@ mod randomize_scaled_wrapped_relation;
 mod randomize_unsigned_reads_and_products;
 mod static_fixed_array_storage;
 mod static_param_class_collection_reuse;
+mod static_nested_collections;
 mod package_param_spec_args;
 mod struct_member_bitselect_frame_local;
 mod struct_member_class_handle_new;
@@ -132,6 +137,7 @@ mod compiled_method_coll_elems;
 mod compiled_method_coll_shadow;
 mod compiled_method_collection_calls;
 mod compiled_method_enum_formals;
+mod compiled_method_enum_type_param_name;
 mod compiled_method_ref_formals;
 mod class_member_ref_alias;
 mod ref_formal_array_of_collections_row;
@@ -208,6 +214,7 @@ mod covergroup_bins;
 mod covergroup_coverage_query;
 mod covergroup_cross_bins;
 mod covergroup_iff_unparenthesized;
+mod covergroup_ignored_exclusion;
 mod covergroup_illegal_bins;
 mod covergroup_implicit_names;
 mod covergroup_cross_implicit_points;
@@ -253,6 +260,7 @@ mod oor_packed_index_2state;
 mod out_of_class_method_shadow;
 mod param_typedef_ctor_resolution;
 mod process_class_9_7;
+mod process_self_no_parens_srandom;
 mod program_class_task_this_across_delay;
 mod pure_sv_phase_objection;
 mod randomize_countones_count;
@@ -269,6 +277,7 @@ mod randomize_wide_sets;
 mod randomize_wide_open;
 mod randomize_shift_mask_wide_peer;
 mod rand_masked_eq_variable_mask;
+mod rand_complement_mask;
 mod randomize_inside_range;
 mod rand_inline_bitand_bool;
 mod rand_logequiv_decode_table;
@@ -345,6 +354,7 @@ mod uvm_objection_bridge;
 mod uvm_printer_fixes;
 mod uvm_resource_db_raw_type_roundtrip;
 mod virtual_iface_this_binding;
+mod virtual_interface_ref_queue;
 
 mod class_init_cast_copy;
 
@@ -399,6 +409,7 @@ mod compiled_method_admission_regression;
 mod compiled_task_and_free_fn_chain;
 mod compiled_collection_return_store;
 mod static_method_through_any_null;
+mod class_scope_operator_names;
 mod compiled_string_local_byte;
 mod compiled_string_formal_byte;
 mod compiled_member_redeclared;
@@ -793,6 +804,7 @@ mod class_struct_array_member_patterns;
 mod multidim_property_pattern_init;
 mod static_string_queue_percent_p;
 mod typename_specialized_property;
+mod element_property_size;
 mod queue_row_name_collision;
 mod rand_srandom_reseed_repeats;
 mod review_rand_srandom_streams;
@@ -893,6 +905,7 @@ mod issue_1772_reproducers;
 mod compiled_method_class_scope_namesake;
 mod issue_1704_reproducers;
 mod class_member_select_chain_namesake;
+mod collection_named_like_outer_variable;
 mod static_multidim_class_array;
 mod class_packed_member_select_namesake;
 mod method_bits_property;
@@ -927,6 +940,7 @@ mod rand_sub_object_dist_weight_scope;
 mod type_param_struct_formal_forward;
 mod type_param_struct_formal_compiled;
 mod struct_formal_member_reads;
+mod struct_formal_string_member_store;
 
 mod covergroup_item_options;
 
@@ -972,6 +986,7 @@ mod extern_method_class_only;
 mod bare_param_class_scope_default_spec;
 
 mod abstract_factory_registration;
+mod class_constant_scope;
 mod property_specialization_width;
 
 mod class_element_stores;
@@ -983,3 +998,7 @@ mod queue_element_semantics;
 mod static_type_param_new;
 mod conditional_handle_arms;
 mod conditional_class_handle_width;
+mod plain_class_constants;
+mod static_struct_collection_init;
+mod constraint_and_bin_sets;
+mod struct_member_nested_collections;

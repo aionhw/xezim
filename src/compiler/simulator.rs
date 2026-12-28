@@ -359,7 +359,26 @@ thread_local! {}
 // passes it whole to method calls, which bind it by name from the frame (§13.5.2, `frame_args`).
 // 5f52: a method reading members of an unpacked-struct input formal (declared, or a type parameter
 // bound to one) compiles, each read leaf a register seeded from the frame (§13.5.2, `frame_leaves`).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f52;
+// 5f53: `$bits` and `$clog2` of constant operands compile to constants (§20.6.2, §20.8.1), and
+// `int'(x)` as an operand of a shift has the width of its target type (§6.24.1).
+// 5f54: selects of members and class properties take their declared ranges, widths and signs, and a
+// local or a formal hides a design signal of its name (§7.4.1, §8.5, §11.8.1, §13.4).
+// 5f55: a class collection named like a variable outside the class resolves to its own store (§8.6).
+// 5f56: static collections of arrays have a recorded shape and element type, which decides whether
+// methods naming them compile (§7.4.5, §8.9).
+// 5f57: a narrow signed index is widened before it addresses an element or bit (§7.4.6, §11.5.1).
+// 5f58: the variable of a `foreach` over a class's queue or dynamic array is an `int` (§12.7.3).
+// 5f59: a call whose `ref` actual is a register-backed local or formal inlines, a body passing its
+// own name to a pure callee's `ref` formal is pure, and a call that runs once inlines a function with
+// effects before delegating it (§13.4, §13.5.2).
+// 5f7a: `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to `Insn::RealMath`
+// (§20.5).
+// 5f7b: widen signed int bases before computing indexed store bounds.
+// 5f7c: compiled virtual interface signal reads.
+// 5f80: struct cells, class ranges, collection operations and formatted output.
+// Collection projections, fixed cells and class-member NBA operands.
+// 5f82: scale class member slices, preserve select widths and restart type inheritance at explicit directions.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f82;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -432,6 +451,11 @@ const SAMPLED_DEFAULT_MARKER: &str = "$__xz_sampled_default";
 /// A signal of a concurrent assertion resolved at registration: `(<id>)`
 /// reads `signal_table[id]` (see `sva_resolve_signals`).
 const SVA_SIG_MARKER: &str = "$__xz_sva_sig";
+/// §16.9.11 / §16.13.5: a `triggered` / `matched` application in an
+/// assertion body, rewritten to this marker: the end-point site,
+/// whether it is `matched`, and the actuals the match values flow out
+/// into (§16.10).
+const SEQ_ENDPOINT_MARKER: &str = "$__xz_seq_endpoint";
 /// The index of a compiled dynamic-array or queue element store
 /// (`Insn::StoreDynElem`): reads `Simulator::vm_store_index`.
 pub(crate) const VM_INDEX_MARKER: &str = "$__xz_vm_index";
@@ -441,6 +465,9 @@ const ASSERT_DEFAULT_ERROR: &str = "Assertion error.";
 /// Internal task a waiter resumes to report that a wait made from the
 /// nested (C-called) path is over; see `run_nested_until`.
 const SYNC_WAKE_MARKER: &str = "$__xz_sync_wake";
+/// IEEE 1801-2024 §9.6.7: the UPF power-up glue calls this with a released
+/// variable to re-run the level-sensitive blocks that write it.
+const UPF_REEVAL_TASK: &str = "$__xz_upf_reeval";
 
 /// §21.2.1.7 `%m` bookkeeping: an `m_scope_stack` entry starting with
 /// `M_ROOT_MARK` carries the absolute declaring path of the running
@@ -918,7 +945,17 @@ macro_rules! write_sig {
 // §23.8: CallFreeFunction carries the callee instance scope.
 // §13.5.2: CallMethod and CallScopedMethod carry the actuals bound by name from the frame.
 // §10.6.2: a continuous assign to a select below a member lists its signal as a write.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T2";
+// §9.2.2.2: a struct member or whole array read listed second no longer depends on the slot of
+// the top-level instance it sits in.
+// §11.5.1: a part-select target whose bounds do not fold is not compiled.
+// §7.4.1, §11.8.1: a member reached through an element select has its declared range, width and sign.
+// §7.4.6, §11.5.1: a narrow signed index is widened before it addresses an element or bit.
+// §13.5.2: a function passing its own formal or local to a pure callee's `ref` formal inlines.
+// §20.5: `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to `Insn::RealMath`,
+// and the two-state lowering reads the bit conversions' operands as bits.
+// §14.13, §7.4: a block that reads an element of an array clocking input depends on its sample.
+// RangeSelect carries the declared element width (§11.5.1).
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TB";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1710,9 +1747,9 @@ pub struct Simulator {
     deferred_asserts: Vec<DeferredReport>,
     /// §12.4.2.1 / §12.5.3.1: pending unique/unique0/priority `if`/`case`
     /// violation reports awaiting maturity in the Observed region. Each entry
-    /// is `(pid, message)` so a flush point on `pid` discards only that
+    /// retains the originating scope for control and diagnostics, so a flush point on `pid` discards only that
     /// process's pending reports.
-    pending_unique_violations: Vec<(usize, crate::ast::Span, String, u8)>,
+    pending_unique_violations: Vec<(usize, crate::ast::Span, String, u8, String)>,
     /// §20.12: an assertion control is in force (the control log is not
     /// empty); every assertion path tests only this until then.
     assert_ctl_on: bool,
@@ -1802,10 +1839,35 @@ pub struct Simulator {
     /// a site registered since adds its own at the next slot. Derived, not
     /// saved: a restored run takes every site's cells again.
     sva_preponed_sites: usize,
+    /// Every signal-table cell of `sva_preponed` is watched (`WATCH_SVA`)
+    /// and holds its value unless a write has queued it since, so a slot
+    /// takes again only the queued cells and `sva_preponed_retake` (§16.5.1).
+    /// Derived, not saved: the watch flags are not either.
+    #[serde(skip)]
+    sva_preponed_watched: bool,
+    /// The cells of `sva_preponed` that no write note reaches: those of the
+    /// memory arena, and the signal-table cells a variable select first
+    /// named once the others were watched whose writes could not be made
+    /// observable then. Taken again at every slot while the others are
+    /// watched.
+    #[serde(skip)]
+    sva_preponed_retake: Vec<usize>,
+    /// Preponed refresh work (`[PROF] sva_preponed cells=… full=… taken=…`):
+    /// slots that compared every cell, and the cells a watched slot took.
+    #[serde(skip)]
+    sva_preponed_counts: [u64; 2],
     /// Assertion edge pass work (`[PROF] sva_site_visits=… sva_event_evals=…
     /// sva_guard_evals=…`): the sites visited, those whose clock events were
     /// evaluated, and the `disable iff` guards evaluated (#1654).
     sva_edge_counts: [u64; 3],
+    /// The sites each assertion clock cell can tick (`SvaScan`). Derived,
+    /// not saved.
+    #[serde(skip)]
+    sva_scan: SvaScan,
+    /// Moves when a site's guard or clocks change after registration, so
+    /// `sva_scan` is built again.
+    #[serde(skip)]
+    sva_sites_gen: u64,
     /// A site's clock event is recorded (`fired`) and not evaluated yet.
     sva_owed: bool,
     /// §16.13: while a multiclocked site steps its attempts, the clocks
@@ -1876,6 +1938,13 @@ pub struct Simulator {
     /// slot's edge detection, and the next iteration's snapshot would
     /// otherwise absorb the change and swallow the `@(cb.sig)` event.
     clocking_mirror_dirty: bool,
+    /// Whether a concurrent assertion's or sequence's clock reads the hidden
+    /// sample of a clocking input (`@(posedge cb.a)`): such a site ticks
+    /// after `tick_clocking_blocks`.
+    sva_clocked_by_sample: bool,
+    /// The Observed-region pass under way ticks the sites clocked by a
+    /// clocking input, else all the others.
+    sva_tick_samples: bool,
     /// Set when `tick_clocking_blocks` drove an edge-skew output, or a
     /// concurrent assertion's action block ran, so the caller settles and
     /// runs one more edge pass: the write lands after this slot's edge
@@ -2241,9 +2310,9 @@ pub struct Simulator {
     /// cascade may run past `cascade_limit` generations and is only declared a
     /// livelock when the signal state recurs (it is cycling, not progressing).
     cascade_limit_explicit: bool,
-    /// SDF delay annotation (None if no SDF loaded).
+    /// The SDF file to annotate, until its delays and limits are applied.
     #[serde(skip)]
-    pub sdf_annotation: Option<super::sdf::SdfAnnotation>,
+    pub sdf_annotation: Option<super::sdf::ResolvedSdf>,
     preserve_sdf_wiring: bool,
     /// min/typ/max selection from the CLI (--sdf-min/typ/max or the
     /// +mindelays/+typdelays/+maxdelays plusargs). A runtime `$sdf_annotate`
@@ -3205,8 +3274,8 @@ pub struct Simulator {
     /// only ones whose bare hoisted entry is ambiguous. Empty for a design
     /// without such a collision, which short-circuits the qualified lookup.
     pkg_ambiguous_names: HashSet<String>,
-    /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two FNV bits each
-    /// (see [`write_tracking::name_bits`]). A leaf whose two bits are not both
+    /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two bits each
+    /// (see [`write_tracking::shape_bits`]). A leaf whose two bits are not both
     /// set in this word names no ambiguous package name, so `resolve_hier_name`
     /// may take its memo without hashing the set. Only ever a false-positive
     /// filter: a saturated word falls back to the exact `contains` lookup.
@@ -3313,17 +3382,16 @@ pub struct Simulator {
     /// registration loop). `static_coll_name_collides` used to rescan every
     /// class on every static-collection access.
     colliding_static_colls: HashSet<String>,
+    /// Names of class collections that something else also uses as a storage
+    /// name: a variable outside the class, or another class's static
+    /// collection. A bare use of one in a method is resolved to the class's
+    /// own store before the plain name is tried (§8.6, §23.9).
+    clashing_class_colls: HashSet<String>,
     colliding_static_colls_ready: bool,
-    /// Default random number generator — the stream used by any object or
-    /// process that has not been given a private one (§18.14).
+    /// Initialization seed for independent static processes (§18.14).
     rng: SvRng,
-    /// §18.14.1 per-PROCESS random stream. Populated lazily: a process only
-    /// gets a private stream once `process::self().srandom()` /
-    /// `.set_randstate()` / `.get_randstate()` is called on it. Until then it
-    /// draws from `rng`, preserving the historical (entropy) behaviour.
-    /// Keyed by pid, so forked threads are independent of each other and of
-    /// their parent — their `$urandom` sequence no longer depends on the
-    /// scheduling order of the other threads.
+    /// Static streams are materialized on demand. Fork children receive
+    /// a seed from their parent at creation.
     proc_rng: HashMap<usize, SvRng>,
     /// §18.14.1/§18.14.2 per-OBJECT random stream, keyed by class handle.
     /// Populated lazily by `obj.srandom(seed)` / `obj.set_randstate(s)` /
@@ -4258,6 +4326,14 @@ pub struct Simulator {
     #[serde(skip)]
     #[allow(clippy::type_complexity)]
     instance_packed_types: std::cell::RefCell<(u64, HashMap<Box<str>, Option<LaidOutPackedType>>)>,
+    /// See `top_packed_type`: keyed by the address of a declared type the
+    /// entry holds, valid for the `type_tables_gen` of the first field.
+    #[serde(skip)]
+    #[allow(clippy::type_complexity)]
+    top_packed_types: std::cell::RefCell<(
+        u64,
+        HashMap<usize, (std::rc::Rc<crate::ast::types::DataType>, Option<LaidOutPackedType>)>,
+    )>,
     #[serde(skip)]
     #[allow(clippy::type_complexity)]
     packed_struct_member_memo: std::cell::RefCell<
@@ -4337,6 +4413,16 @@ pub struct Simulator {
     meta_pending: usize,
     /// Call plans by `Arc<ClassMethod>` address (see `MethodCallPlan`).
     method_plans: std::cell::RefCell<HashMap<usize, std::rc::Rc<MethodCallPlan>>>,
+    /// `design_two_state` by bare type name, with the `type_tables_gen` of
+    /// each answer.
+    two_state_name_memo: std::cell::RefCell<HashMap<String, (u64, Option<bool>)>>,
+    /// `class_scope_shared` by class name, with the `type_tables_gen` of
+    /// each answer.
+    class_scope_memo: std::cell::RefCell<HashMap<String, (u64, bool)>>,
+    /// The design's type names by their last name (`TypeNameIndex`), a
+    /// cache that a restored run builds again.
+    #[serde(skip)]
+    type_name_index: std::cell::RefCell<Option<Rc<method_types::TypeNameIndex>>>,
     /// Declaration-scope typedefs before a procedural typedef shadows a name.
     /// The tables share storage until a write (§6.18, §23.9).
     declaration_typedefs: Option<(
@@ -4651,6 +4737,12 @@ pub struct Simulator {
     /// Class-embedded covergroups sampled on an event property of their
     /// object, by (object, event name).
     cg_instance_event_waiters: HashMap<(usize, String), Vec<(usize, Option<Expression>)>>,
+    /// Covergroups sampled on a class-property / handle-member clocking
+    /// term (§19.3/§19.4; see `CgMemberWaiter`).
+    cg_member_waiters: Vec<CgMemberWaiter>,
+    /// A `poll_cg_member_waiters` pass is running; a write from inside a
+    /// sample it triggered does not start a nested pass.
+    cg_member_polling: bool,
     /// Reused per tick: the triggered continuations of
     /// `drain_triggered_event_waiters` and the clock generators' tree
     /// roots were fresh Vecs on every tick, and `drain_deferred_comb`
@@ -5191,6 +5283,8 @@ pub struct Simulator {
     comb_dep_edges: Vec<DepEdge>,
     /// Entries lowered since the masks were last refined.
     bit_sens_pending: Vec<u32>,
+    // Last evaluated RHS of constant bit-select delay stages (§10.3.3).
+    delayed_bit_reads: HashMap<usize, (BitRef, Option<LogicBit>)>,
     /// XEZIM_BIT_SENS=0 turns the masks off (every dependent triggers).
     bit_sens_on: bool,
     /// XEZIM_SENS_CHECK (debug): run the dependents a change mask skipped
@@ -6226,4 +6320,3 @@ use sva_state::*;
 pub use vpi_entry::*;
 pub(crate) use word_ops::*;
 use write_tracking::*;
-

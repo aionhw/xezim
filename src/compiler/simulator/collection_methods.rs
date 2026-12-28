@@ -1,5 +1,6 @@
 //! Simulator collection methods.
 
+use super::aggregate_assignments::PushedRow;
 use super::*;
 use crate::compiler::packed_assignment_pattern_plan::PatternTypeResolver;
 #[allow(unused_imports)]
@@ -261,7 +262,21 @@ impl OrderKeys {
 impl Simulator {
     /// §7.10.5: an insertion into a full bounded queue discards the old
     /// tail unless it appends, in which case the new element is discarded.
-    fn insert_queue_elem(&mut self, name: &str, index: u64, size: u64, arg: &Expression) {
+    fn insert_queue_elem(&mut self, name: &str, mut index: u64, mut size: u64, arg: &Expression) {
+        // §7.10.2, §13.5.1: a row popped by the argument leaves its queue
+        // first, which can be this one (`qq.push_back(qq.pop_front())`).
+        let popped = if self.has_coll_rows && matches!(arg.kind, ExprKind::Call(_)) {
+            self.pop_pushed_row(name, arg)
+        } else {
+            None
+        };
+        if popped.is_some() {
+            let now = self.get_queue_size(name);
+            if index == size {
+                index = now;
+            }
+            size = now;
+        }
         let full = self
             .queue_max_size_for(name)
             .is_some_and(|max| size >= u64::from(max));
@@ -269,7 +284,9 @@ impl Simulator {
             return;
         }
         if full && index == size {
-            if matches!(
+            if popped.is_some() {
+                // The pop has run; a full queue takes no element.
+            } else if matches!(
                 self.unpacked_pattern(arg).kind,
                 ExprKind::AssignmentPattern(_) | ExprKind::Concatenation(_)
             ) {
@@ -283,7 +300,8 @@ impl Simulator {
             // evaluated before the queue changes (for all scalar types incl.
             // `string`, `real`, handles, integrals), so `sq.push_front(sq[1])`
             // captures the pre-shift value.
-            let saved = if index < end
+            let saved = if popped.is_none()
+                && index < end
                 && !matches!(arg.kind, ExprKind::Number(_) | ExprKind::StringLiteral(_))
                 && !crate::compiler::packed_assignment_pattern_plan::has_pattern(arg)
                 && self.queue_elem_struct(name).is_none()
@@ -297,6 +315,34 @@ impl Simulator {
             } else {
                 None
             };
+            let slot = Self::name_with_index(name, index as i64);
+            // §13.5.1: so is a row. One of this queue's own rows moves up
+            // with the others; the row a full queue drops is held aside.
+            let mut row = if popped.is_some() {
+                popped
+            } else if saved.is_none() && self.has_coll_rows {
+                let named = self.pushed_row_source(&slot, arg);
+                if named.is_none() && index < end {
+                    self.pushed_row_literal(&slot, arg)
+                } else {
+                    named
+                }
+            } else {
+                None
+            };
+            if index < end
+                && let Some(PushedRow::Collection(src)) = &mut row
+                && let Some(rest) = src.strip_prefix(name).and_then(|r| r.strip_prefix('['))
+                && let Some((k, below)) = rest.split_once(']')
+                && let Ok(k) = k.parse::<u64>()
+                && k >= index
+            {
+                *src = if k < end {
+                    format!("{name}[{}]{below}", k + 1)
+                } else {
+                    self.hold_dropped_row(src)
+                };
+            }
             let grow_extra = !full
                 && self.parse_class_extra_seq(name).is_some_and(|(h, rel, ew, ..)| {
                     if self.extra_seq_rows_external(h, rel) {
@@ -316,9 +362,14 @@ impl Simulator {
                     self.queue_move_elem(name, i, i + 1);
                 }
             }
-            let slot = Self::name_with_index(name, index as i64);
+            // The last row moved to an index no row had.
+            if index < end && !full && self.has_coll_rows {
+                self.register_new_row(&Self::name_with_index(name, end as i64));
+            }
             if let Some(value) = saved {
                 self.set_signal_value_by_name(&slot, value);
+            } else if let Some(row) = row {
+                self.store_pushed_row(&slot, row);
             } else {
                 self.queue_store_elem(name, &slot, arg);
             }
@@ -331,6 +382,46 @@ impl Simulator {
             }
         }
         self.set_queue_size(name, size + 1);
+    }
+
+    /// Run `arg`, a pop of a queue of arrays pushed into the queue of arrays
+    /// `name`, and give the row it removed. `None`, with nothing evaluated,
+    /// for any other argument.
+    fn pop_pushed_row(&mut self, name: &str, arg: &Expression) -> Option<PushedRow> {
+        let row_kind = |sim: &Self, coll: &str| {
+            sim.coll_shape_at(coll)
+                .and_then(|(shape, depth)| shape.dims.get(depth + 1))
+                .map(|d| matches!(d, Dim::Queue | Dim::Dyn))
+        };
+        let to_coll_row = row_kind(self, name)?;
+        let (obj, method) = self.row_queue_pop_call(arg)?;
+        if !to_coll_row || !row_kind(self, &obj)? {
+            let src = self.pop_row_operand(arg)?;
+            let vals = (0..self.get_queue_size(&src))
+                .filter_map(|j| self.get_signal_value_by_name(&format!("{src}[{j}]")))
+                .collect();
+            return Some(PushedRow::Elements(vals));
+        }
+        let n = self.get_queue_size(&obj);
+        let row = if n == 0 {
+            PushedRow::Elements(Vec::new())
+        } else {
+            let k = if method == "pop_front" { 0 } else { n - 1 };
+            PushedRow::Collection(self.hold_dropped_row(&format!("{obj}[{k}]")))
+        };
+        self.eval_builtin_method(&obj, &method, &[]);
+        Some(row)
+    }
+
+    /// Copy the row `src`, which the queue is about to drop, to a reserved
+    /// store and name that store.
+    fn hold_dropped_row(&mut self, src: &str) -> String {
+        const HELD: &str = "__xz_held_row__";
+        let bounds = self.array_bounds_opt(src).unwrap_or((0, -1, 32));
+        class_metadata!(self.module.arrays, insert(HELD.to_string(), bounds));
+        class_metadata!(self.module.dynamic_arrays, insert(HELD.to_string()));
+        self.copy_whole_queue(HELD, src);
+        HELD.to_string()
     }
 
     /// If `e` names a plain object-typed lvalue holding a live class handle,
@@ -3042,6 +3133,16 @@ impl Simulator {
         }
         let (arr, mname) = match &target.kind {
             ExprKind::MemberAccess(bx_member_access7) => {let (expr, member) = (&bx_member_access7.expr, &bx_member_access7.member);
+                // §8.10, §8.23: a specialization's static handle can
+                // declare its own min/max. A storage key containing '#'
+                // alone does not identify a collection in this case.
+                if Self::is_locator_method(&member.name)
+                    && let ExprKind::MemberAccess(recv) = &expr.kind
+                    && let Some((class, _)) = Self::extract_call_spec(&recv.expr)
+                    && self.class_declares_static_scalar(&class, &recv.member.name)
+                {
+                    return None;
+                }
                 let arr = match flatten_dotted(self, expr) {
                     Some(a) => a,
                     // Chained locator receiver: `a.find(x) with (...).unique()`
@@ -5393,6 +5494,16 @@ impl Simulator {
         alloc_row: bool,
     ) -> Option<String> {
         let arg = Self::unparen(arg);
+        // §25.9: a collection held behind a bound virtual interface names the
+        // bound instance's own storage. Resolve that rebasing before the
+        // member-chain probe below treats the interface token as a heap handle.
+        if matches!(arg.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_))
+            && let Some(rebased) = self.vif_aggregate_canon(arg)
+        {
+            if let Some(name) = self.queue_actual_storage_in(&rebased, alloc_row) {
+                return Some(name);
+            }
+        }
         if matches!(arg.kind, ExprKind::Call(_)) {
             return self.collection_call_actual(arg).filter(|name| {
                 self.has_array_entry(name) || self.has_dynamic_array(name)
@@ -5533,17 +5644,31 @@ impl Simulator {
                 // §13.5: a class receiver owns its member even when a module
                 // array has the same leaf name. Hierarchical lookup can fall
                 // back to that leaf, which is not a binding for the full path.
+                // A head that is no variable names a scope: `top.a` is the
+                // top module's own `a` (§23.6).
+                let object = self.eval_ident_handle(head);
                 if !self.bare_name_is_class_channel(head) {
                     let path = self.resolve_hier_name(h);
-                    if path.as_ref() != leaf && self.has_dynamic_array(&path) {
+                    if (path.as_ref() != leaf || object.is_none()) && self.has_dynamic_array(&path)
+                    {
                         return Some(path.into_owned());
                     }
                 }
-                let mut handle = self.eval_ident_handle(head)?;
-                for seg in h.path.iter().take(h.path.len() - 1).skip(1) {
-                    handle = self.member_handle(handle, &seg.name.name)?;
+                let object = h.path[1..h.path.len() - 1]
+                    .iter()
+                    .fold(object, |obj, seg| self.member_handle(obj?, &seg.name.name));
+                if let Some(name) = object.and_then(|obj| self.handle_collection_name(obj, &leaf)) {
+                    name
+                } else {
+                    // §25.9: `o.v.a` of a virtual interface is in the
+                    // instance that is bound to it.
+                    let path = self.resolve_hier_name(h).into_owned();
+                    let (owner, _) = path.rsplit_once('.')?;
+                    if !self.is_interface_instance(owner) || !self.has_dynamic_array(&path) {
+                        return None;
+                    }
+                    path
                 }
-                self.handle_collection_name(handle, &leaf)?
             }
             ExprKind::MemberAccess(bx_member_access16) => {let (expr, member) = (&bx_member_access16.expr, &bx_member_access16.member);
                 if bx_member_access16.scoped

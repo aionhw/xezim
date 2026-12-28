@@ -6,7 +6,7 @@
 //! and the member is not looked up by name at every pass. 64 checkers of three
 //! asserts each (192 sites) on four struct-member clocks, next to a signal no
 //! assertion reads that makes every picosecond a time slot. The failure counts
-//! are Verilator 5.054's; the `[PROF]` counters
+//! are the reference simulator's; the `[PROF]` counters
 //! (`XEZIM_PROFILE_TIMING=1`) count the sites the pass visited and those whose
 //! clock events it evaluated. The second test declares the struct in a
 //! generate block, so the members are `dom[0].clks.c0` and so on.
@@ -132,11 +132,15 @@ fn check_member_clock_sites(design: &str, tag: &str) {
     };
     let visits = count("sva_site_visits=");
     let events = count("sva_event_evals=");
-    // Every site is visited at every pass of the 2,000 time slots.
-    assert!(visits >= 192 * 2000, "{line}");
-    // A member clock moves at one slot in 25 to 55 for each site.
+    // A member clock moves at one slot in 25 to 55 for each site: of the 192
+    // sites' 2,000 time slots, fewer than one in ten has a clock event, and
+    // the edge pass visits only the sites whose member bit moved.
     assert!(
-        events * 10 <= visits,
-        "{events} clock-event evaluations in {visits} visits: a site whose struct-member clock has not moved is evaluated again"
+        events * 10 <= 192 * 2000,
+        "{events} clock-event evaluations for 192 sites in 2,000 slots: a site whose struct-member clock has not moved is evaluated again"
+    );
+    assert!(
+        visits * 10 <= 192 * 2000,
+        "{visits} site visits for {events} clock events: sites whose member clocks have not moved are visited"
     );
 }

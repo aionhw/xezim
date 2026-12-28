@@ -231,6 +231,7 @@ macro_rules! class_metadata_fields {
             ModuleAssocKeyTypeNames => module.assoc_key_type_names; keys,
             ModuleAssocDefaults => module.assoc_defaults; keys,
             ModuleWildcardAssocArrays => module.wildcard_assoc_arrays; iter,
+            ModuleAssocTwoStateKeys => module.assoc_two_state_keys; iter,
             ModuleQueueMaxSizes => module.queue_max_sizes; keys,
             ModuleVarDeclTypes => module.var_decl_types; keys,
             ModulePackedFullDims => module.packed_full_dims; keys,
@@ -589,6 +590,7 @@ impl Simulator {
             cg_heap,
             cg_named_event_waiters,
             cg_instance_event_waiters,
+            cg_member_waiters,
             cg_type_options
         );
         // Process IDs, delay slots, signal IDs and cache coordinates
@@ -826,7 +828,10 @@ impl Simulator {
                     match coll {
                         ObjectCollection::Empty => {}
                         ObjectCollection::Assoc(table) => {
-                            if !table.entries.is_empty() || table.evaluated_default.is_some() {
+                            if !table.entries.is_empty()
+                                || table.evaluated_default.is_some()
+                                || table.compound_default.is_some()
+                            {
                                 let name = format!("{handle}#{}", layout.coll_slots[slot].name);
                                 self.trace_assoc_table(&mut trace, &name, table)?;
                             }
@@ -855,7 +860,10 @@ impl Simulator {
                     match &ec.data {
                         ObjectCollection::Empty => {}
                         ObjectCollection::Assoc(table) => {
-                            if !table.entries.is_empty() || table.evaluated_default.is_some() {
+                            if !table.entries.is_empty()
+                                || table.evaluated_default.is_some()
+                                || table.compound_default.is_some()
+                            {
                                 let name = format!("{handle}#{rel}");
                                 self.trace_assoc_table_with_meta(&mut trace, &name, table, Some(ec))?;
                             }
@@ -1092,6 +1100,11 @@ impl Simulator {
         };
         if trace_vals && let Some(def) = &table.evaluated_default {
             trace.trace_value(def)?;
+        }
+        if trace_vals && let Some(fields) = &table.compound_default {
+            for value in fields.values() {
+                trace.trace_value(value)?;
+            }
         }
         let dim = self
             .coll_shape_at(name)

@@ -158,6 +158,7 @@ pub enum FmtSeg {
     /// (string variable/literal) rather than the §21.2.1.3 packed-operand
     /// byte dump.
     Spec {
+        scoped_clock: Option<(i32, u32)>,
         spec: char,
         width: Option<u32>,
         left: bool,
@@ -182,7 +183,7 @@ pub enum FmtSeg {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FormatWriteData {
     /// The file descriptor or multichannel descriptor operand.
-    pub fd: RegId,
+    pub fd: Option<RegId>,
     /// The literal template, filled from the argument registers.
     pub fmt: FormatData,
     /// `$fdisplay` (a newline after the text) rather than `$fwrite`.
@@ -365,6 +366,13 @@ pub struct AssertImmData {
     /// not see those registers — so its block stays on the four-state VM,
     /// exactly as a locals-carrying `StmtFallback` gates today.
     pub reads_local_regs: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum ParameterRead {
+    Scalar(Box<str>),
+    // §8.25: a constant class-scope path with no executable subexpressions.
+    Field(Box<crate::ast::expr::MemberAccessData>),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -719,6 +727,8 @@ pub enum Insn {
     /// detect insert, touch_queue, waiter notify, settle — so storage and
     /// side effects match the AST path. No-op on a null receiver.
     StoreCollElem(Box<StoreCollElemData>),
+    /// §10.4.2: compiled RHS, immutable class-member path with literal indices.
+    NbaMember(RegId, Box<Expression>),
 
     /// class-perf Step 9c: `$cast(dest, src)` inside a compiled method body.
     /// (dest_route, src_reg, out_reg, dest_expr, stmt_form).
@@ -965,6 +975,57 @@ pub enum Insn {
     /// the channels the descriptor selects (`write_channels`). Kept last
     /// for the same reason. Only the four-state VM executes it.
     FormatWrite(Box<FormatWriteData>),
+    /// §25.9: select the signal through the owner's current interface binding.
+    LoadVifSignal(Box<VifSignalRead>),
+    AppendStruct(RegId, RegId, Box<Name>),
+    NewSequence(RegId, RegId, Box<Name>),
+    ClassParameter(RegId, Box<ParameterRead>),
+    FlushChannels(Option<RegId>),
+    Urandom(RegId),
+    DynamicBits(RegId, Arc<Expression>),
+    InsideEq(RegId, RegId, RegId),
+    BitQuery(RegId, RegId, bool), // dest, source, isunknown (otherwise countones)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum VifSource {
+    Register(RegId),
+    Instance,
+    Static(String),
+    Element(RegId),
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum VifAccess {
+    CopyTo {
+        receiver: RegId,
+        property: String,
+        modport: Option<String>,
+    },
+    Token,
+    Store(RegId, Option<(u32, u32)>),
+    Signal,
+    Packed(u32, u32),
+    Memory(RegId),
+    Function,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VifSignalRead {
+    pub source: VifSource,
+    pub access: VifAccess,
+    pub dest: RegId,
+    pub owner: RegId,
+    pub property: String,
+    pub leaf: String,
+    // Remember the first binding at a site. A different instance always
+    // resolves by its own path. Signal IDs must not cross design loads.
+    #[serde(skip)]
+    pub cached: std::sync::OnceLock<(String, usize)>,
+    // Preserve the normal diagnostics for a null or unresolved binding.
+    pub expr: Arc<Expression>,
+    pub locals: FbLocals,
+    pub width: u32,
 }
 
 /// The function an `Insn::RealMath` computes (§20.8.2, Table 20-4), each
@@ -1004,6 +1065,21 @@ pub enum RealMathOp {
     /// §20.5 `$realtobits`: the operand read as a real (`Value::to_f64`),
     /// its IEEE 754 pattern as a 64-bit integer, not a real.
     RealToBits,
+    /// §20.5 `$rtoi`: the operand read as a real, truncated toward zero,
+    /// as a signed 32-bit `integer` (`Value::rtoi`: the low 32 bits of the
+    /// 64-bit integer, 0 for NaN, the infinities and anything outside the
+    /// 64-bit range). Not a real.
+    Rtoi,
+    /// §20.5 `$itor`: the operand converted to real (`Value::itor`): an
+    /// integral operand exactly as `Value::to_f64` reads it, a real one
+    /// rounded to an integer, a zero result positive.
+    Itor,
+    /// §20.5 `$shortrealtobits`: the operand read as a real, narrowed to
+    /// `shortreal`, its IEEE 754 single pattern as a 32-bit integer.
+    ShortRealToBits,
+    /// §20.5 `$bitstoshortreal`: the operand's low 32 bits read as an IEEE
+    /// 754 single (`Value::to_u64`), widened to a real.
+    BitsToShortReal,
 }
 
 impl RealMathOp {
@@ -1035,19 +1111,44 @@ impl RealMathOp {
             "$hypot" => (Hypot, 2),
             "$bitstoreal" => (BitsToReal, 1),
             "$realtobits" => (RealToBits, 1),
+            "$rtoi" => (Rtoi, 1),
+            "$itor" => (Itor, 1),
+            "$shortrealtobits" => (ShortRealToBits, 1),
+            "$bitstoshortreal" => (BitsToShortReal, 1),
             _ => return None,
         })
     }
 
-    /// Whether the result is a real: every operation but `$realtobits`.
+    /// Whether the result is a real: every operation but the conversions
+    /// to an integral result.
     #[inline]
     pub fn result_is_real(self) -> bool {
-        self != RealMathOp::RealToBits
+        self.integral_result().is_none()
+    }
+
+    /// The width and signedness of an integral result (§20.5: `$rtoi` is an
+    /// `integer`, the bit conversions unsigned vectors); None for a real.
+    #[inline]
+    pub fn integral_result(self) -> Option<(u32, bool)> {
+        match self {
+            RealMathOp::RealToBits => Some((64, false)),
+            RealMathOp::Rtoi => Some((32, true)),
+            RealMathOp::ShortRealToBits => Some((32, false)),
+            _ => None,
+        }
+    }
+
+    /// Whether the operand is read as a bit pattern (`Value::to_u64`)
+    /// rather than as a real.
+    #[inline]
+    pub fn reads_bits(self) -> bool {
+        matches!(self, RealMathOp::BitsToReal | RealMathOp::BitsToShortReal)
     }
 
     /// The result, as the interpreter's system-function arm computes it.
-    /// The bit conversions are not functions of `f64` operands; the VM
-    /// computes them (`bit_cast`), and here they pass the operand through.
+    /// The other §20.5 conversions are not functions of `f64` results; the
+    /// VM computes them (`bit_cast`), and here they pass the operand
+    /// through.
     #[inline]
     pub fn apply(self, a: f64, b: f64) -> f64 {
         use RealMathOp::*;
@@ -1074,12 +1175,36 @@ impl RealMathOp {
             Pow => a.powf(b),
             Atan2 => a.atan2(b),
             Hypot => a.hypot(b),
-            BitsToReal | RealToBits => a,
+            // `Value::itor` of an operand already read as a real: an
+            // integral operand's `to_f64` is an integer, which rounding
+            // keeps.
+            Itor => {
+                let i = a.round();
+                if i == 0.0 { 0.0 } else { i }
+            }
+            BitsToReal | RealToBits | Rtoi | ShortRealToBits | BitsToShortReal => a,
         }
     }
 
-    /// `$bitstoreal` / `$realtobits` of a register value, as the
-    /// interpreter's arms compute them; None for every other operation.
+    /// The result's register bits from the operands' register bits, as the
+    /// two-state executors hold them: a real as its IEEE 754 pattern, an
+    /// integral value zero-extended from its width. Computes what `apply`
+    /// and `bit_cast` compute for the four-state VM.
+    #[inline]
+    pub fn apply_bits(self, a: u64, b: u64) -> u64 {
+        use RealMathOp::*;
+        match self {
+            // The pattern passes through unchanged.
+            BitsToReal | RealToBits => a,
+            BitsToShortReal => (f32::from_bits(a as u32) as f64).to_bits(),
+            ShortRealToBits => (f64::from_bits(a) as f32).to_bits() as u64,
+            Rtoi => rtoi_bits(f64::from_bits(a)),
+            _ => self.apply(f64::from_bits(a), f64::from_bits(b)).to_bits(),
+        }
+    }
+
+    /// The §20.5 conversions of a register value, as the interpreter's
+    /// arms compute them; None for every other operation.
     #[inline]
     pub fn bit_cast(self, v: &Value) -> Option<Value> {
         match self {
@@ -1087,9 +1212,31 @@ impl RealMathOp {
                 Some(Value::from_f64(f64::from_bits(v.to_u64().unwrap_or(0))))
             }
             RealMathOp::RealToBits => Some(Value::from_u64(v.to_f64().to_bits(), 64)),
+            RealMathOp::Rtoi => Some(Value::rtoi(v.to_f64())),
+            RealMathOp::Itor => Some(v.itor()),
+            RealMathOp::ShortRealToBits => {
+                Some(Value::from_u64((v.to_f64() as f32).to_bits() as u64, 32))
+            }
+            RealMathOp::BitsToShortReal => Some(Value::from_f64(f32::from_bits(
+                v.to_u64().unwrap_or(0) as u32,
+            ) as f64)),
             _ => None,
         }
     }
+}
+
+/// §20.5 `$rtoi` as register bits: `Value::rtoi`'s truncation toward zero,
+/// 0 outside the 64-bit range (NaN and the infinities included), and the
+/// low 32 bits of that integer.
+#[inline]
+fn rtoi_bits(f: f64) -> u64 {
+    let t = f.trunc();
+    let i = if (-9.223_372_036_854_775_808e18..9.223_372_036_854_775_808e18).contains(&t) {
+        t as i64
+    } else {
+        0
+    };
+    i as u64 & 0xFFFF_FFFF
 }
 
 /// Payload of `Insn::NbaAssignDelayedReg`.
@@ -1380,6 +1527,8 @@ impl CallScopedMethodData {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CallFreeFunctionData {
+    // §13.5.2: alias a caller's automatic collection rather than copying a value.
+    pub ref_locals: Vec<(usize, String)>,
     pub dest: RegId,
     pub func: Box<Name>,
     pub arg_start: RegId,
@@ -1395,6 +1544,7 @@ impl CallFreeFunctionData {
     #[inline]
     pub fn boxed(dest: RegId, func: Box<Name>, arg_start: RegId, n_args: u32) -> Box<Self> {
         Box::new(Self {
+            ref_locals: Vec::new(),
             dest,
             func,
             arg_start,
@@ -1444,6 +1594,7 @@ impl CallStaticScopedData {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CallCollMethodData {
+    pub row_push: Option<bool>,
     pub dest: RegId,
     pub handle_reg: RegId,
     pub target: Box<NamePair>,
@@ -1467,6 +1618,7 @@ impl CallCollMethodData {
             target,
             arg_start,
             n_args,
+            row_push: None,
             bare,
         })
     }
@@ -1474,6 +1626,9 @@ impl CallCollMethodData {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LoadCollElemData {
+    pub fixed_prefix: Option<Box<[RegId]>>,
+    pub row: Option<RegId>,
+    pub projection: Option<(Box<str>, bool)>,
     pub dest: RegId,
     pub handle_reg: RegId,
     pub member: Box<str>,
@@ -1488,6 +1643,9 @@ impl LoadCollElemData {
         index_reg: RegId,
     ) -> Box<Self> {
         Box::new(Self {
+            fixed_prefix: None,
+            row: None,
+            projection: None,
             dest,
             handle_reg,
             member,
@@ -1497,7 +1655,20 @@ impl LoadCollElemData {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PackedElemUpdate {
+    pub original: RegId,
+    pub select: RegId,
+    pub left: i64,
+    pub right: i64,
+    pub stride: u32,
+    pub count: u32,
+    pub down: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StoreCollElemData {
+    pub fixed_prefix: Option<Box<[RegId]>>,
+    pub packed: Option<PackedElemUpdate>,
     pub handle_reg: RegId,
     pub member: Box<str>,
     pub index_reg: RegId,
@@ -1512,16 +1683,19 @@ impl StoreCollElemData {
         value_reg: RegId,
     ) -> Box<Self> {
         Box::new(Self {
+            fixed_prefix: None,
             handle_reg,
             member,
             index_reg,
             value_reg,
+            packed: None,
         })
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ForeachKeysData {
+    pub row: Option<RegId>,
     pub slot: u32,
     pub handle_reg: RegId,
     pub member: Box<str>,
@@ -1530,6 +1704,7 @@ impl ForeachKeysData {
     #[inline]
     pub fn boxed(slot: u32, handle_reg: RegId, member: Box<str>) -> Box<Self> {
         Box::new(Self {
+            row: None,
             slot,
             handle_reg,
             member,
@@ -1654,11 +1829,15 @@ pub struct RangeSelectData {
     pub base: RegId,
     pub left: RegId,
     pub right: RegId,
+    /// Declared width of the selected element; 0 when the bounds are the
+    /// only width information available at compile time.
+    #[serde(default)]
+    pub width: u32,
 }
 impl RangeSelectData {
     #[inline]
-    pub fn boxed(dest: RegId, base: RegId, left: RegId, right: RegId) -> Box<Self> {
-        Box::new(Self { dest, base, left, right })
+    pub fn boxed(dest: RegId, base: RegId, left: RegId, right: RegId, width: u32) -> Box<Self> {
+        Box::new(Self { dest, base, left, right, width })
     }
 }
 
@@ -1826,9 +2005,37 @@ impl EvalExprFallbackData {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CellStorage {
+    Assoc,
+    StaticCollection,
+    FixedNd(usize),
+    IndexedField,
+    ScalarField(bool),
+    Object,
+    Fixed,
+    Sequence,
+    Static(String),
+    StaticFixed(String),
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StructShape {
+    pub storage: CellStorage,
+    pub fields: Vec<(String, u32, bool)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StructCell {
+    pub storage: CellStorage,
+    pub member: String,
+    pub index: Option<RegId>,
+}
+
 /// Class-member field/slot operand for `LoadClassMember`/`StoreClassMember`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClassMemberData {
+    pub cell: Option<Box<StructCell>>,
     /// Positional `reg0`: destination for `LoadClassMember`, handle for
     /// `StoreClassMember`. Positional `reg1`: handle for `LoadClassMember`,
     /// value for `StoreClassMember`. Names are shared between the two
@@ -1840,7 +2047,12 @@ pub struct ClassMemberData {
 impl ClassMemberData {
     #[inline]
     pub fn boxed(reg0: RegId, reg1: RegId, r#ref: ClassMemberRef) -> Box<Self> {
-        Box::new(Self { reg0, reg1, r#ref })
+        Box::new(Self {
+            reg0,
+            reg1,
+            r#ref,
+            cell: None,
+        })
     }
 }
 
@@ -1940,6 +2152,11 @@ pub struct BlockingAssignDelayedData {
     pub delay: u64,
 }
 impl BlockingAssignDelayedData {
+    /// `delay` of the store of a net that a run-time `$sdf_annotate` delayed
+    /// after the store was compiled (§32.9): the store looks the annotated
+    /// delay up each time it executes.
+    pub const ANNOTATED: u64 = u64::MAX;
+
     #[inline]
     pub fn boxed(signal_id: SigId, value_reg: RegId, delay: u64) -> Box<Self> {
         Box::new(Self { signal_id, value_reg, delay })
@@ -1977,6 +2194,10 @@ pub struct BlockingAssignDelayedSliceRegData {
     pub precision_diff: i32,
 }
 impl BlockingAssignDelayedSliceRegData {
+    /// `precision_diff` of a store whose delay is the net's annotated one, as
+    /// for `BlockingAssignDelayedData::ANNOTATED`; `delay_reg` is not used.
+    pub const ANNOTATED: i32 = i32::MIN;
+
     #[inline]
     pub fn boxed(
         signal_id: SigId,
@@ -2300,11 +2521,23 @@ impl Insn {
                 d.dest += rb;
                 d.index_reg += rb;
             }
+            NewSequence(..) | AppendStruct(..) | DynamicBits(..) | Urandom(..) | FlushChannels(..)
+            | ClassParameter(..) => return false,
+            BitQuery(d, s, _) => {
+                *d += rb;
+                *s += rb;
+            }
             LoadClassMember(d) => {
+                if let Some(idx) = d.cell.as_mut().and_then(|c| c.index.as_mut()) {
+                    *idx += rb;
+                }
                 d.reg0 += rb;
                 d.reg1 += rb;
             }
             StoreClassMember(d) => {
+                if let Some(idx) = d.cell.as_mut().and_then(|c| c.index.as_mut()) {
+                    *idx += rb;
+                }
                 d.reg0 += rb;
                 d.reg1 += rb;
             }
@@ -2338,6 +2571,7 @@ impl Insn {
             | Lt(a, b, c)
             | Leq(a, b, c)
             | Gt(a, b, c)
+            | InsideEq(a, b, c)
             | Geq(a, b, c)
             | Shl(a, b, c)
             | Shr(a, b, c)
@@ -2383,7 +2617,14 @@ impl Insn {
             }
             // Compiled foreach: the key slot is an ARENA index, not a
             // register — only the var register rebases. No branch targets.
-            ForeachKeys(d) => d.handle_reg += rb,
+            ForeachKeys(d) => {
+                if d.handle_reg != 0 {
+                    d.handle_reg += rb;
+                }
+                if let Some(r) = &mut d.row {
+                    *r += rb;
+                }
+            }
             ForeachNext(o, _, v) => {
                 *o += rb;
                 *v += rb;
@@ -2458,6 +2699,7 @@ impl Insn {
             | CallMethod(..)
             | CallCollMethod(..)
             | LoadCollElem(..)
+            | NbaMember(..)
             | StoreCollElem(..)
             | CallScopedMethod(..)
             | StoreClassStatic(..)
@@ -2475,6 +2717,7 @@ impl Insn {
             | TimeRead(..)
             | RealMath(..)
             | NbaAssignDelayedReg(..)
+            | LoadVifSignal(..)
             | FormatWrite(..) => return false,
         }
         true
@@ -2561,6 +2804,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::CallStaticScoped(..) => "CallStatScp,",
         Insn::CallCollMethod(..) => "CallColl,",
         Insn::LoadCollElem(..) => "CollElemR,",
+        Insn::NbaMember(..) => "NbaMember",
         Insn::StoreCollElem(..) => "CollElemW,",
         Insn::Cast(..) => "Cast",
         Insn::ForeachKeys(..) => "FeKeys",
@@ -2618,6 +2862,15 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::TimeRead(..) => "TimeRead",
         Insn::RealMath(..) => "RealMath",
         Insn::NbaAssignDelayedReg(..) => "NbaDlyReg",
+        Insn::AppendStruct(..) => "AppendStruct",
+        Insn::NewSequence(..) => "NewSequence",
+        Insn::ClassParameter(..) => "ClassParameter",
+        Insn::FlushChannels(..) => "FlushChannels",
+        Insn::Urandom(..) => "Urandom",
+        Insn::DynamicBits(..) => "DynamicBits",
+        Insn::InsideEq(..) => "InsideEq",
+        Insn::BitQuery(..) => "BitQuery",
+        Insn::LoadVifSignal(..) => "LoadVifSignal",
         Insn::FormatWrite(..) => "FormatWrite",
     }
 }

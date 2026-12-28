@@ -617,7 +617,7 @@ impl Simulator {
             me.csp_scan_expr(csp, e, bound, uses)
         };
         match it {
-            ConstraintItem::Expr(e) => scan(self, e, bound),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => scan(self, e, bound),
             ConstraintItem::Inside { expr, range, .. } => {
                 scan(self, expr, bound);
                 for r in range {
@@ -821,7 +821,7 @@ impl Simulator {
         }
         if let ExprKind::Binary { op, left, right } = &Self::unparen(e).kind
             && matches!(op, BinaryOp::Eq | BinaryOp::CaseEq | BinaryOp::Neq | BinaryOp::CaseNeq)
-            && let Some([(lv, lo, w), (rv, ro, _)]) =
+            && let Some([(lv, lo, w, _), (rv, ro, _, _)]) =
                 self.csp_disjoint_ranges(csp, left, right, &scan_env, &mut konst)
             && csp.vars.len() + 2 * w as usize <= MAX_VARS
         {

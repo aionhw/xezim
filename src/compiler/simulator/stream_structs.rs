@@ -24,6 +24,36 @@ struct StructStream {
     bits: usize,
 }
 
+
+/// One target of a member-wise stream unpack: a fixed-width member, or
+/// a dynamically sized one (`greedy_elem` is its element width).
+struct StreamSlot {
+    expr: Expression,
+    fixed: usize,
+    greedy_elem: Option<usize>,
+    write: SlotWrite,
+}
+
+enum SlotWrite {
+    Scalar { real: bool },
+    /// `{>>{expr}} = piece`: a collection or class member distributes
+    /// the piece itself.
+    Stream,
+    String,
+}
+
+impl StreamSlot {
+    fn greedy(expr: Expression, elem: usize) -> Self {
+        StreamSlot { expr, fixed: 0, greedy_elem: Some(elem), write: SlotWrite::Stream }
+    }
+    fn string(expr: Expression) -> Self {
+        StreamSlot { expr, fixed: 0, greedy_elem: Some(8), write: SlotWrite::String }
+    }
+    fn stream(expr: Expression, fixed: usize) -> Self {
+        StreamSlot { expr, fixed, greedy_elem: None, write: SlotWrite::Stream }
+    }
+}
+
 impl Simulator {
     /// Whether `dt` itself is an unpacked struct, not following typedefs.
     pub(super) fn dt_has_unpacked_struct(dt: &DataType) -> bool {
@@ -250,6 +280,17 @@ impl Simulator {
     /// unpacked structs in an array, a collection or a class object.
     pub(super) fn struct_stream_packed(&mut self, e: &Expression) -> Option<Value> {
         let s = self.struct_stream(e)?;
+        // §6.24.3: an element whose members are dynamically sized streams
+        // those members' current contents, not one leaf per member.
+        if let Some(su) = self.unpacked_struct_of(&s.dt)
+            && self.struct_streams_member_wise(&su, 0)
+        {
+            let mut vals = Vec::new();
+            for x in self.struct_stream_elems(&s) {
+                vals.push(self.struct_member_stream_packed(&x, &su));
+            }
+            return Some(Value::concat_refs(vals.iter()));
+        }
         let mut vals = Vec::new();
         for x in self.struct_stream_elems(&s) {
             for (leaf, w) in self.struct_expr_leaves(&x, &s.dt) {
@@ -293,6 +334,16 @@ impl Simulator {
         exprs: &[Expression],
         ordered: &Value,
     ) -> bool {
+        // §11.4.14.3: a whole unpacked struct with dynamically sized
+        // members takes the stream member by member, the first such
+        // member sized from what the fixed members leave (§6.24.3).
+        if exprs.len() == 1
+            && let Some((_, su)) = self.stream_struct_operand(&exprs[0])
+            && self.struct_streams_member_wise(&su, 0)
+            && self.unpack_member_stream(stmt, &exprs[0], &su, ordered)
+        {
+            return true;
+        }
         if !self.design_has_unpacked_structs()
             || !exprs.iter().any(|e| self.struct_stream(e).is_some())
         {
@@ -388,6 +439,17 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) -> bool {
+        // A whole struct with dynamically sized members: the stream's own
+        // width sizes the first such member, so it is read unpadded.
+        if let Some((_, su)) = self.stream_struct_operand(lvalue)
+            && self.struct_streams_member_wise(&su, 0)
+        {
+            let v = self.eval_expr_ctx(rvalue, 0);
+            if self.unpack_member_stream(stmt, lvalue, &su, &v) {
+                return true;
+            }
+            return false;
+        }
         let Some(s) = self.struct_stream(lvalue) else {
             return false;
         };
@@ -411,10 +473,20 @@ impl Simulator {
         while let ExprKind::Paren(i) = &e.kind {
             e = i;
         }
+        // §6.24.3: a class handle and an associative array are bit-stream
+        // types too; a cast packs the object's members / the entries in
+        // index order (§11.4.14.1), not the handle or the container.
+        if matches!(e.kind, ExprKind::This)
+            || self.assoc_operand_name(e).is_some()
+            || self.operand_is_class_handle(e)
+        {
+            return true;
+        }
         let member = match &e.kind {
             ExprKind::Ident(h) => h.path.len() > 1,
             ExprKind::MemberAccess(_) => true,
             ExprKind::Index { .. } => false,
+            ExprKind::This => true,
             _ => return false,
         };
         let structs = self.design_has_unpacked_structs();
@@ -425,5 +497,344 @@ impl Simulator {
             return false;
         };
         (structs && self.unpacked_struct_of(&dt).is_some()) || (member && !rank.is_element())
+    }
+
+    /// Whether unpacked struct `su` has a member whose bit-stream size is
+    /// not its leaf width: a queue, dynamic or associative member, a class
+    /// handle or a string, at any nesting (§6.24.3). Such a struct streams
+    /// member by member; the leaf layout counts a collection member as a
+    /// single element and a handle as its id.
+    pub(super) fn struct_streams_member_wise(
+        &mut self,
+        su: &crate::ast::types::StructUnionType,
+        depth: u32,
+    ) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        su.members.iter().any(|m| {
+            let dims_dynamic = m.declarators.iter().any(|md| {
+                self.member_dims(&m.data_type, &md.dimensions)
+                    .iter()
+                    .any(|d| Self::coll_kind_of(std::slice::from_ref(d)).is_some())
+            });
+            dims_dynamic
+                || Self::dt_is_class_handle(&m.data_type, &self.module)
+                || self.dt_is_string(&m.data_type)
+                || self
+                    .unpacked_struct_of(&m.data_type)
+                    .is_some_and(|inner| self.struct_streams_member_wise(&inner, depth + 1))
+        })
+    }
+
+
+    /// `base.member` as an expression, spelled as the dotted name a
+    /// statement would use when `base` is one: a collection member
+    /// reached through a member access does not resolve to its
+    /// collection store on the write side.
+    fn member_expr(base: &Expression, member: &str) -> Expression {
+        if let ExprKind::Ident(h) = &base.kind
+            && h.path.last().is_some_and(|s| s.selects.is_empty())
+        {
+            let mut path = h.path.clone();
+            path.push(crate::ast::expr::HierPathSegment {
+                name: crate::ast::Identifier {
+                    name: member.to_string(),
+                    span: base.span,
+                },
+                selects: Vec::new(),
+                scoped: false,
+            });
+            let hier = HierarchicalIdentifier {
+                root: h.root.clone(),
+                module_scoped: h.module_scoped,
+                path,
+                span: h.span,
+                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                bound: crate::ast::binding::Bound::UNSET,
+            };
+            return Expression::new(ExprKind::Ident(Box::new(hier)), base.span);
+        }
+        Expression::new(
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
+                expr: Box::new(base.clone()),
+                member: crate::ast::Identifier {
+                    name: member.to_string(),
+                    span: base.span,
+                },
+                scoped: false,
+            })),
+            base.span,
+        )
+    }
+
+    /// §6.24.3, §11.4.14.1: the bits unpacked struct `e` of type `su`
+    /// streams, first member leftmost, each member streamed as the
+    /// operand it is — a dynamic member contributes its current
+    /// elements, a class member its object's members, a string its
+    /// bytes.
+    pub(super) fn struct_member_stream_packed(
+        &mut self,
+        e: &Expression,
+        su: &crate::ast::types::StructUnionType,
+    ) -> Value {
+        let mut vals = Vec::new();
+        for m in &su.members {
+            for md in &m.declarators {
+                let member = Self::member_expr(e, &md.name.name);
+                let mut v = self.eval_expr(&Self::plain_stream(&member));
+                v.is_signed = false;
+                vals.push(v);
+            }
+        }
+        Value::concat_refs(vals.iter())
+    }
+
+    /// The fixed bit-stream width of one element of type `dt`, or `None`
+    /// when it is dynamically sized (a collection, class or string
+    /// member inside a nested struct included).
+    fn type_fixed_stream_bits(&mut self, dt: &DataType, depth: u32) -> Option<usize> {
+        if depth > 8 || Self::dt_is_class_handle(dt, &self.module) || self.dt_is_string(dt) {
+            return None;
+        }
+        if let Some(su) = self.unpacked_struct_of(dt) {
+            let mut total = 0usize;
+            for m in &su.members {
+                for md in &m.declarators {
+                    let dims = self.member_dims(&m.data_type, &md.dimensions);
+                    if dims
+                        .iter()
+                        .any(|d| Self::coll_kind_of(std::slice::from_ref(d)).is_some())
+                    {
+                        return None;
+                    }
+                    let count = match self.member_elem_indices(&dims) {
+                        Some(tups) => tups.len(),
+                        None if dims.is_empty() => 1,
+                        None => return None,
+                    };
+                    total += count * self.type_fixed_stream_bits(&m.data_type, depth + 1)?;
+                }
+            }
+            return Some(total);
+        }
+        if self.dt_is_real(dt) {
+            return Some(match self.resolve_dt_ref(dt) {
+                DataType::Real {
+                    kind: crate::ast::types::RealType::ShortReal,
+                    ..
+                } => 32,
+                _ => 64,
+            });
+        }
+        let w = resolve_type_width(
+            dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        );
+        (w > 0).then_some(w as usize)
+    }
+
+    /// The members of `su` at `base` as unpack slots, in stream order.
+    /// `None`, with nothing written, for a shape the slots do not cover.
+    fn struct_stream_slots(
+        &mut self,
+        base: &Expression,
+        su: &crate::ast::types::StructUnionType,
+        depth: u32,
+        out: &mut Vec<StreamSlot>,
+    ) -> Option<()> {
+        if depth > 8 {
+            return None;
+        }
+        for m in &su.members {
+            for md in &m.declarators {
+                let member = Self::member_expr(base, &md.name.name);
+                let dims = self.member_dims(&m.data_type, &md.dimensions).into_owned();
+                self.typed_stream_slots(&member, &m.data_type, &dims, depth, out)?;
+            }
+        }
+        Some(())
+    }
+
+    /// One typed target `e` (element type `dt`, unpacked dimensions
+    /// `dims`) as unpack slots.
+    fn typed_stream_slots(
+        &mut self,
+        e: &Expression,
+        dt: &DataType,
+        dims: &[crate::ast::types::UnpackedDimension],
+        depth: u32,
+        out: &mut Vec<StreamSlot>,
+    ) -> Option<()> {
+        if depth > 8 {
+            return None;
+        }
+        if dims.len() == 1
+            && let Some(kind) = Self::coll_kind_of(dims)
+        {
+            let elem = self.type_fixed_stream_bits(dt, depth + 1)?;
+            return match kind {
+                StructCollKind::Dynamic | StructCollKind::Queue => {
+                    out.push(StreamSlot::greedy(e.clone(), elem));
+                    Some(())
+                }
+                StructCollKind::Assoc => {
+                    // An associative target keeps its present entries, in
+                    // index order; a cast cannot invent keys for it.
+                    let (name, _) = self.dyn_stream_operand(e)?;
+                    let n = self.dyn_stream_elems(&name).len();
+                    out.push(StreamSlot::stream(e.clone(), n * elem));
+                    Some(())
+                }
+                StructCollKind::Fixed | StructCollKind::FixedScalar => None,
+            };
+        }
+        if !dims.is_empty() {
+            // A fixed array: element by element, in declared order. A
+            // collection dimension past the first is not covered.
+            if dims
+                .iter()
+                .any(|d| Self::coll_kind_of(std::slice::from_ref(d)).is_some())
+            {
+                return None;
+            }
+            for tup in self.member_elem_indices(dims)? {
+                let mut elem = e.clone();
+                for i in tup {
+                    elem = Self::index_expr(&elem, i);
+                }
+                self.typed_stream_slots(&elem, dt, &[], depth + 1, out)?;
+            }
+            return Some(());
+        }
+        if let Some(su) = self.unpacked_struct_of(dt) {
+            return self.struct_stream_slots(e, &su, depth + 1, out);
+        }
+        if Self::dt_is_class_handle(dt, &self.module) {
+            // The object's members take the bits; a null handle takes
+            // none. Their current size is the slot's fixed width, and
+            // the stream write below distributes into them.
+            let bits = self.special_bits_operand(e, false).unwrap_or(0) as usize;
+            out.push(StreamSlot::stream(e.clone(), bits));
+            return Some(());
+        }
+        if self.dt_is_string(dt) {
+            out.push(StreamSlot::string(e.clone()));
+            return Some(());
+        }
+        let bits = self.type_fixed_stream_bits(dt, depth + 1)?;
+        out.push(StreamSlot {
+            expr: e.clone(),
+            fixed: bits,
+            greedy_elem: None,
+            write: SlotWrite::Scalar {
+                real: self.dt_is_real(dt),
+            },
+        });
+        Some(())
+    }
+
+    /// §6.24.3, §11.4.14.3: unpack `ordered` into the whole unpacked
+    /// struct `e` of type `su`. Fixed members take their width; the
+    /// first dynamically sized member takes the bits the fixed members
+    /// leave (rounded down to whole elements) and every later one is
+    /// emptied. False, with nothing written, when the slots do not
+    /// cover the type or the stream cannot fill the fixed members —
+    /// the caller's general path then keeps its diagnostic.
+    pub(super) fn unpack_member_stream(
+        &mut self,
+        stmt: &Statement,
+        e: &Expression,
+        su: &crate::ast::types::StructUnionType,
+        ordered: &Value,
+    ) -> bool {
+        let mut slots = Vec::new();
+        if self.struct_stream_slots(e, su, 0, &mut slots).is_none() {
+            return false;
+        }
+        self.unpack_stream_slots(stmt, &slots, ordered)
+    }
+
+    /// Distribute `ordered` over `slots` as `unpack_member_stream`
+    /// describes.
+    fn unpack_stream_slots(
+        &mut self,
+        stmt: &Statement,
+        slots: &[StreamSlot],
+        ordered: &Value,
+    ) -> bool {
+        let total = ordered.width as usize;
+        let fixed: usize = slots.iter().map(|s| s.fixed).sum();
+        let greedy = slots.iter().position(|s| s.greedy_elem.is_some());
+        if total < fixed || (greedy.is_none() && total != fixed) {
+            return false;
+        }
+        let spare = total - fixed;
+        let mut msb = total;
+        for (i, slot) in slots.iter().enumerate() {
+            let share = match slot.greedy_elem {
+                Some(elem) if Some(i) == greedy => (spare / elem) * elem,
+                Some(_) => 0,
+                None => slot.fixed,
+            };
+            // Bits a greedy member cannot take as whole elements are
+            // skipped, so the fixed members after it still take the
+            // low-order bits.
+            if Some(i) == greedy {
+                msb -= spare - share;
+            }
+            if share == 0 {
+                if slot.greedy_elem.is_some() {
+                    // A later dynamically sized member is emptied.
+                    let empty = Expression::new(
+                        ExprKind::AssignmentPattern(Vec::new()),
+                        slot.expr.span,
+                    );
+                    self.exec_stmt_blocking_assign_body(stmt, &slot.expr, &empty);
+                }
+                continue;
+            }
+            let piece = ordered.range_select(msb - 1, msb - share);
+            msb -= share;
+            match slot.write {
+                SlotWrite::Scalar { real } => {
+                    let v = if real {
+                        if piece.width == 32 {
+                            Value::from_f64(f64::from(f32::from_bits(
+                                piece.to_u64().unwrap_or(0) as u32,
+                            )))
+                        } else {
+                            Value::from_f64(f64::from_bits(piece.to_u64().unwrap_or(0)))
+                        }
+                    } else {
+                        piece
+                    };
+                    self.assign_value(&slot.expr, &v);
+                }
+                SlotWrite::Stream => {
+                    let target = Self::plain_stream(&slot.expr);
+                    self.exec_stmt_blocking_assign_body(
+                        stmt,
+                        &target,
+                        &Self::literal_of(&piece, slot.expr.span),
+                    );
+                }
+                SlotWrite::String => {
+                    let bytes: Vec<u8> = (0..share / 8)
+                        .map(|k| {
+                            piece
+                                .range_select(share - 1 - k * 8, share - 8 - k * 8)
+                                .to_u64()
+                                .unwrap_or(0) as u8
+                        })
+                        .collect();
+                    self.assign_value(&slot.expr, &Value::from_bytes(&bytes));
+                }
+            }
+        }
+        self.settle_after_proc_write();
+        true
     }
 }

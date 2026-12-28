@@ -24,6 +24,8 @@ pub(super) struct NbaEntry {
 /// it so a hot whole-signal NBA does not carry ~280 B of `Option`s inline.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct NbaSlow {
+    /// §8.25, §10.4.2: static properties belong to the scheduling specialization.
+    pub(super) specialization: Option<(String, String)>,
     /// §10.10: captured elements of a whole unpacked-array assignment.
     pub(super) elements: Option<Vec<Value>>,
     pub(super) lhs: Option<Expression>,

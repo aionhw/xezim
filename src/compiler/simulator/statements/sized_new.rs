@@ -606,8 +606,17 @@ impl Simulator {
         n_expr: &Expression,
         src_expr: Option<&Expression>,
     ) {
-        const MAX_DYN_ARRAY_SIZE: u64 = 1 << 28;
         let nv = self.eval_expr(n_expr);
+        self.fill_sized_new_value(name, nv, src_expr);
+    }
+
+    pub(in crate::compiler::simulator) fn fill_sized_new_value(
+        &mut self,
+        name: &str,
+        nv: Value,
+        src_expr: Option<&Expression>,
+    ) {
+        const MAX_DYN_ARRAY_SIZE: u64 = 1 << 28;
         if nv.has_xz() {
             self.emit_severity_text(
                 "Error",

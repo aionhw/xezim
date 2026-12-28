@@ -184,10 +184,23 @@ impl Simulator {
         self.demote_delayed_copies();
     }
 
-    /// Turn the direct copies onto delayed nets into ones that look the
-    /// delay up.
+    /// Turn the direct copies and compiled assignments onto delayed nets into
+    /// ones that look the delay up.
     pub(super) fn demote_delayed_copies(&mut self) {
-        for e in self.comb_entries.iter_mut() {
+        let mut recompiled = Vec::new();
+        for (eidx, e) in self.comb_entries.iter_mut().enumerate() {
+            if let CombItem::CompiledContAssign { compiled } = &mut e.item {
+                let mut any = false;
+                let writes = &e.cold.write_signal_ids;
+                if writes.iter().any(|&w| self.sdf_delays.get(w as usize).is_some_and(|&d| d > 0)) {
+                    for insn in &mut compiled.instructions {
+                        any |= Self::delay_compiled_store(insn, &self.sdf_delays);
+                    }
+                }
+                if any {
+                    recompiled.push(eidx);
+                }
+            }
             if let CombItem::FastDirectCopy { dst_id, src_id } = e.item {
                 if self.sdf_delays.get(dst_id).copied().unwrap_or(0) > 0 {
                     let width = self.signal_widths[dst_id];
@@ -199,6 +212,69 @@ impl Simulator {
                 }
             }
         }
+        for eidx in recompiled {
+            self.drop_comb_plan(eidx);
+        }
+    }
+
+    /// Forget the faster forms of every entry that `delay_compiled_store`
+    /// changed: after a restore they come from the unchanged instructions.
+    pub(super) fn drop_annotated_plans(&mut self) {
+        use super::bytecode::{
+            BlockingAssignDelayedData, BlockingAssignDelayedSliceRegData, Insn,
+        };
+        let annotated = |insn: &Insn| match insn {
+            Insn::BlockingAssignDelayed(d) => d.delay == BlockingAssignDelayedData::ANNOTATED,
+            Insn::BlockingAssignDelayedSliceReg(d) => {
+                d.precision_diff == BlockingAssignDelayedSliceRegData::ANNOTATED
+            }
+            _ => false,
+        };
+        let changed: Vec<usize> = (self.comb_entries.iter().enumerate())
+            .filter(|(_, e)| {
+                matches!(&e.item, CombItem::CompiledContAssign { compiled }
+                    if compiled.instructions.iter().any(annotated))
+            })
+            .map(|(eidx, _)| eidx)
+            .collect();
+        for eidx in changed {
+            self.drop_comb_plan(eidx);
+        }
+    }
+
+    /// §32.9: make a compiled store to a delayed net one that schedules the
+    /// write. Whether it did.
+    fn delay_compiled_store(insn: &mut super::bytecode::Insn, delays: &[u64]) -> bool {
+        use super::bytecode::{
+            BlockingAssignDelayedData, BlockingAssignDelayedSliceRegData, Insn,
+        };
+        let delayed = |id: u32| delays.get(id as usize).is_some_and(|&d| d > 0);
+        let new = match insn {
+            Insn::BlockingAssign(id, value, _) if delayed(*id) => {
+                Insn::BlockingAssignDelayed(BlockingAssignDelayedData::boxed(
+                    *id,
+                    *value,
+                    BlockingAssignDelayedData::ANNOTATED,
+                ))
+            }
+            Insn::BlockingAssignRange(d) if delayed(d.signal_id) => {
+                let (lo, hi) = (d.lo.min(d.hi), d.lo.max(d.hi));
+                let (Ok(lo), Ok(width)) = (u16::try_from(lo), u16::try_from(hi - lo + 1)) else {
+                    return false;
+                };
+                Insn::BlockingAssignDelayedSliceReg(BlockingAssignDelayedSliceRegData::boxed(
+                    d.signal_id,
+                    d.value_reg,
+                    d.value_reg,
+                    lo,
+                    width,
+                    BlockingAssignDelayedSliceRegData::ANNOTATED,
+                ))
+            }
+            _ => return false,
+        };
+        *insn = new;
+        true
     }
 
     /// Every `$name` serviced somewhere by the two runtime dispatchers — the
@@ -342,6 +418,10 @@ impl Simulator {
                     self.intra_saved.remove(&idx);
                 }
             }
+            return;
+        }
+        if name == UPF_REEVAL_TASK {
+            self.upf_reevaluate_writers(args);
             return;
         }
         if name == SYNC_WAKE_MARKER {
@@ -642,14 +722,11 @@ impl Simulator {
             "$monitoroff" => {
                 self.monitor_paused = true;
             }
-            // §18.13.3 $srandom(seed): reseed the thread RNG. As a system task
-            // (not the object method form) it seeds the default stream — the
-            // same stream +seed=<n> selects — so a run can be made repeatable
-            // from inside the source.
+            // §18.13.3 $srandom(seed) reseeds only the calling process.
             "$srandom" => {
                 if let Some(a) = args.first() {
                     let seed = self.eval_expr(a).to_u64().unwrap_or(0);
-                    self.rng = SvRng::from_seed(seed);
+                    *self.process_rng(self.current_pid) = SvRng::from_seed(seed);
                 }
             }
             // §18.13.4 $set_randstate(str): restore a state string produced by
@@ -657,7 +734,7 @@ impl Simulator {
             "$set_randstate" => {
                 if let Some(a) = args.first() {
                     let v = self.eval_expr(a);
-                    self.rng = SvRng::from_state_string(&v.to_string());
+                    *self.process_rng(self.current_pid) = SvRng::from_state_string(&v.to_string());
                 }
             }
             // Non-standard `$deposit(target, value)`: set the target's value
@@ -824,8 +901,9 @@ impl Simulator {
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
                 // The task form assigns even an empty line and leaves EOF alone.
+                let cap = dest.and_then(|d| self.fgets_dest_capacity(d));
                 let line = if self.file_handles.contains_key(&fd) {
-                    self.sv_read_line(fd, false)
+                    self.sv_read_line_capped(fd, false, cap)
                 } else {
                     Vec::new()
                 };
@@ -951,7 +1029,7 @@ impl Simulator {
                         super::sdf_args::ScaleType::Mtm
                     })
                 };
-                match std::fs::read_to_string(&path) {
+                match std::fs::read_to_string(&path).map(|text| super::sdf::parse_sdf(&text)) {
                     Err(e) => {
                         eprintln!(
                             "Fatal: $sdf_annotate cannot read SDF file '{}': {}",
@@ -959,7 +1037,7 @@ impl Simulator {
                         );
                         self.abort_run();
                     }
-                    Ok(content) => match super::sdf::parse_sdf(&content) {
+                    Ok(parsed) => match parsed {
                         Err(e) => {
                             eprintln!(
                                 "Fatal: $sdf_annotate cannot parse SDF file '{}': {}",
@@ -998,7 +1076,10 @@ impl Simulator {
                                 }
                                 self.sdf_annotation =
                                     Some(self.resolve_sdf(sdf, select, Some(&scope)));
+                                crate::rss_trace("SDF file read");
                                 self.apply_sdf_annotation_late();
+                                self.sdf_annotation = None;
+                                crate::rss_trace("SDF annotated");
                             }
                         }
                     },
@@ -3158,7 +3239,7 @@ impl Simulator {
     /// `(holds string elements, unpacked dimensions)` of property `prop` of
     /// the object `recv` refers to, or of class `recv` (`C::prop`).
     pub(super) fn member_string_shape(
-        &self,
+        &mut self,
         recv: &Expression,
         prop: &str,
     ) -> Option<(bool, usize)> {
@@ -3177,6 +3258,12 @@ impl Simulator {
                     && self.module.classes.contains_key(&rh.path[0].name.name) =>
             {
                 self.class_prop_string_shape(&rh.path[0].name.name, prop)
+            }
+            ExprKind::Index { expr: base, .. } => {
+                let (ty, base_dims) = self.string_chain_ty(base)?;
+                let _ = base_dims.checked_sub(1)?;
+                let (ty, dims) = self.chain_member(ty, prop)?;
+                Some((matches!(ty, StringChainTy::String), dims))
             }
             _ => None,
         }
@@ -3912,8 +3999,12 @@ impl Simulator {
                                 if let ExprKind::Ident(h) = &arg.kind
                                     && h.path.len() == 1
                                     && h.path[0].selects.is_empty()
-                                    && let Some(k) =
-                                        self.static_method_coll_key(&h.path[0].name.name)
+                                    && let Some(k) = self
+                                        .static_method_coll_key(&h.path[0].name.name)
+                                        .or_else(|| {
+                                            self.bare_static_coll(&h.path[0].name.name)
+                                                .map(|(_, k)| k)
+                                        })
                                     && let Some(s) = self.render_p_var(&k)
                                 {
                                     result.push_str(&s);

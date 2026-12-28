@@ -85,7 +85,36 @@ impl Simulator {
         }
     }
 
+    /// Whether receiver `e` is a name, or a member or element of one, whose
+    /// selects are literals or such names: no shape that calls a
+    /// subroutine on the way (a call, a cast or replication of one, a
+    /// conditional). A method called without parentheses (`C::mk.v`,
+    /// §13.5.5) is spelled as a name and is not recognised here.
+    fn receiver_calls_nothing(e: &Expression) -> bool {
+        let plain = |x: &Expression| match &x.kind {
+            ExprKind::Number(_) => true,
+            ExprKind::Ident(_) => Self::receiver_calls_nothing(x),
+            _ => false,
+        };
+        match &e.kind {
+            ExprKind::Ident(h) => h.path.iter().all(|s| s.selects.iter().all(plain)),
+            ExprKind::Paren(inner) => Self::receiver_calls_nothing(inner),
+            ExprKind::MemberAccess(m) => Self::receiver_calls_nothing(&m.expr),
+            ExprKind::Index { expr, index } => Self::receiver_calls_nothing(expr) && plain(index),
+            _ => false,
+        }
+    }
+
     pub(super) fn class_prop_receiver(&mut self, base: &Expression) -> Option<(usize, String)> {
+        // §8.4: every answer below is a live object handle: `this`, an
+        // evaluated receiver that names a heap object, or a static
+        // struct's holder (which `no_class_objects` counts). With no
+        // object at all there is none, and a receiver of a plain shape
+        // makes none on the way (a width probe asked this of every member
+        // and element read).
+        if self.no_class_objects() && Self::receiver_calls_nothing(base) {
+            return None;
+        }
         // §8.14: the declaration a hidden member's reference sees.
         if let Some(seen) = self.shadowed_rewrite(base) {
             return self.class_prop_receiver(&seen);
@@ -264,6 +293,33 @@ impl Simulator {
         self.seed_class_struct_cells(h, prop, &su);
         class_metadata!(self.static_struct_holders, insert(key, h));
         Some(h)
+    }
+
+    /// §7.2, §8.9: run the initializer of the static unpacked struct `prop` of
+    /// `class` as an assignment to its members. `false` for another property.
+    pub(super) fn initialize_static_struct(
+        &mut self,
+        class: &str,
+        prop: &str,
+        init: &Expression,
+    ) -> bool {
+        if self.static_struct_holder(class, prop).is_none() {
+            return false;
+        }
+        let lhs = super::property_initialization::prop_ident_expr(prop);
+        let stmt = Statement::new(
+            StatementKind::BlockingAssign {
+                lvalue: lhs.clone(),
+                rvalue: init.clone(),
+            },
+            init.span,
+        );
+        self.class_context_stack.push(Some(class.to_string()));
+        self.this_stack.push(None);
+        self.exec_stmt_blocking_assign(&stmt, &lhs, init);
+        self.this_stack.pop();
+        self.class_context_stack.pop();
+        true
     }
 
     /// Create the store of every static unpacked-struct property up front,
@@ -1646,7 +1702,14 @@ impl Simulator {
             }
             _ => return None,
         };
-        let handle = obj?;
+        self.packed_collection_layout(obj?, member)
+    }
+
+    pub(super) fn packed_collection_layout(
+        &self,
+        handle: usize,
+        member: String,
+    ) -> Option<crate::ast::types::StructUnionType> {
         let inst = self.heap.get(handle)?.as_ref()?;
         // §8.25 (#1840): an object of a class with value parameters lays the
         // element struct out with its specialization's values; that layout
@@ -3858,6 +3921,25 @@ impl Simulator {
                 continue;
             };
             let rest = &steps[k + 1..];
+            // §7.4.5: a fixed array of structs indexes the PROPERTY before
+            // selecting a member of its element. Peel that element index so
+            // the unpacked-struct walker addresses `prop[i].member`, not a
+            // dimension of the first member.
+            if Self::spreads_member_wise(&su)
+                && let Some(MemberSel::Index(idx)) = rest.first()
+                && let Some(Some(inst)) = self.heap.get(handle)
+                && let Some(owners) = self.prop_owners(&inst.class_name).get(&prop)
+                && (owners.1.array_properties.contains_key(&prop)
+                    || owners.1.array_nd_properties.contains_key(&prop))
+            {
+                let elem_prop = format!("{prop}[{idx}]");
+                if let Some(r) =
+                    self.unpacked_member_select(handle, &elem_prop, &su, &rest[1..])
+                {
+                    return Some(r);
+                }
+                continue;
+            }
             // §7.2: an unpacked struct — one cell per leaf, walked below.
             if Self::spreads_member_wise(&su) {
                 if let Some(r) = self.unpacked_member_select(handle, &prop, &su, rest) {
@@ -4456,6 +4538,83 @@ impl Simulator {
         }
     }
 
+    /// The kind of an unpacked member whose dimensions are two or more
+    /// queues or dynamic arrays (`int d[][$]`), else `None` (§7.4.5).
+    pub(super) fn nested_seq_kind(
+        dims: &[crate::ast::types::UnpackedDimension],
+    ) -> Option<StructCollKind> {
+        use crate::ast::types::UnpackedDimension as UD;
+        (dims.len() > 1
+            && dims
+                .iter()
+                .all(|d| matches!(d, UD::Unsized(_) | UD::Queue { .. })))
+        .then(|| Self::coll_kind_of(dims))
+        .flatten()
+    }
+
+    /// §7.4.5: record the declared shape of the struct member `name` when it
+    /// is a queue or dynamic array of others. Elaboration records it for a
+    /// variable's member; one in an object is known only by its run-time name.
+    pub(super) fn note_struct_member_shape(&mut self, name: &str) {
+        if name.ends_with(']') {
+            return;
+        }
+        if self.module.coll_shapes.contains_key(name) {
+            return;
+        }
+        let Some((_, dims, 0)) = self.struct_member_path_decl(name) else {
+            return;
+        };
+        self.record_member_shape(name, &dims);
+    }
+
+    /// The same for the member `sfx` of a fresh local `base` of type `su`. The
+    /// name may be another subroutine's local of a different type, so a shape
+    /// already there is that one's.
+    pub(super) fn note_local_member_shape(
+        &mut self,
+        base: &str,
+        sfx: &str,
+        su: &crate::ast::types::StructUnionType,
+    ) {
+        if self.has_coll_rows {
+            class_metadata!(self.module.coll_shapes, remove(&format!("{base}.{sfx}")));
+        }
+        let mut cur = su.clone();
+        let mut segs = sfx.split('.').peekable();
+        while let Some(seg) = segs.next() {
+            let Some((mdt, dims)) = Self::struct_member_decl(&cur, seg) else {
+                return;
+            };
+            if segs.peek().is_none() {
+                let dims = self.member_dims(&mdt, &dims).into_owned();
+                self.record_member_shape(&format!("{base}.{sfx}"), &dims);
+                return;
+            }
+            let Some(inner) = self.unpacked_struct_of(&mdt) else {
+                return;
+            };
+            cur = inner;
+        }
+    }
+
+    fn record_member_shape(
+        &mut self,
+        name: &str,
+        dims: &[crate::ast::types::UnpackedDimension],
+    ) {
+        if Self::nested_seq_kind(dims).is_none() {
+            return;
+        }
+        let shape = CollShape::of(dims, Some(&self.module.parameters), |_| {
+            super::elaborate::KeyKind::Unknown
+        });
+        if let Some(shape) = shape {
+            self.has_coll_rows = true;
+            class_metadata!(self.module.coll_shapes, insert(name.to_string(), shape));
+        }
+    }
+
     /// Whether a member declarator's unpacked dimensions include a dynamic,
     /// queue or associative one (§7.5/§7.8/§7.10): such a member is a
     /// collection (or a fixed array of them) with element storage of its
@@ -4670,6 +4829,14 @@ impl Simulator {
             }
             let kind = Self::coll_kind_of(&dims[nidx..=nidx])?;
             return Some((kind, mdt, self.string_keyed_dim(&dims[nidx])));
+        }
+        // §7.4.5: a queue or dynamic array of queues or dynamic arrays
+        // (`int d[][]`); its rows are kept by its recorded shape.
+        if nidx == 0
+            && self.unpacked_struct_of(&mdt).is_none()
+            && let Some(kind) = Self::nested_seq_kind(&dims)
+        {
+            return Some((kind, mdt, false));
         }
         let n = dims.len();
         if n == 0 {
@@ -4903,6 +5070,7 @@ impl Simulator {
             StructCollKind::Fixed | StructCollKind::FixedScalar => false,
         };
         self.register_coll_name(name, kind, elem_w, string_key);
+        self.note_struct_member_shape(name);
         if extra_routed {
             // §8.7/§7.8: a `[ClassKey]` member keys entries by class handles;
             // GC must trace those keys so a key referenced only inside a live
@@ -5685,8 +5853,19 @@ impl Simulator {
             return None;
         }
         let (handle, prop) = self.class_prop_receiver(base)?;
-        let (elem_w, total, left, right) = self.class_prop_packed_shape(handle, &prop)?;
+        let shape = self.class_prop_packed_shape(handle, &prop)?;
         let idx = self.eval_expr(index).to_index()?;
+        self.packed_element_at(handle, prop, shape, idx)
+    }
+
+    fn packed_element_at(
+        &self,
+        handle: usize,
+        prop: String,
+        shape: (u32, u32, i64, i64),
+        idx: i64,
+    ) -> Option<ClassAggRef> {
+        let (elem_w, total, left, right) = shape;
         if idx < left.min(right) || idx > left.max(right) {
             return None;
         }
@@ -7596,6 +7775,16 @@ impl Simulator {
         iv
     }
 
+    /// §7.10.1: evaluate `index`, which selects from the collection `store`.
+    /// `$` in it is that collection's last index.
+    pub(super) fn eval_coll_index(&mut self, store: &str, index: &Expression) -> Value {
+        if Self::expr_contains_dollar(index) && self.has_dynamic_array(store) {
+            self.eval_index_of_queue(store, index)
+        } else {
+            self.eval_expr(index)
+        }
+    }
+
     /// §7.10.1: use the already evaluated index, so a side effect in the
     /// select runs only once even when a retired cell is still present.
     pub(super) fn missing_leaf_default(&mut self, member: &str, base_flat: &str) -> Option<Value> {
@@ -8301,5 +8490,119 @@ impl Simulator {
             return None;
         }
         Some(v)
+    }
+}
+
+impl Simulator {
+    fn vm_struct_cell_inner(&self, idx: super::bytecode::RegId) -> Option<i64> {
+        self.vm_regs[idx as usize].to_index()
+    }
+    pub(super) fn vm_struct_cell(
+        &mut self,
+        handle: usize,
+        member: &super::bytecode::ClassMemberRef,
+        cell: &super::bytecode::StructCell,
+        write: bool,
+    ) -> Option<ClassAggRef> {
+        use super::bytecode::CellStorage;
+        let prop = &*member.field;
+        let w = match member.agg_width? {
+            0 => super::string_members::STRING_CELL_WIDTH,
+            width => width,
+        };
+        let field = &cell.member;
+        let (handle, key) = match &cell.storage {
+            CellStorage::Object | CellStorage::ScalarField(true) => {
+                (handle, format!("{prop}.{field}"))
+            }
+            CellStorage::ScalarField(false) => {
+                let su = self.class_prop_struct(handle, prop)?;
+                return self.packed_member_select(
+                    handle,
+                    prop,
+                    &su,
+                    &[MemberSel::Member(field.clone())],
+                );
+            }
+            CellStorage::Static(c) => (
+                self.static_struct_holder(c, prop)?,
+                format!("{prop}.{field}"),
+            ),
+            CellStorage::IndexedField => {
+                let idx = self.vm_struct_cell_inner(cell.index?)?;
+                if field.is_empty() {
+                    let shape = self.class_prop_packed_shape(handle, prop)?;
+                    return self.packed_element_at(handle, prop.to_string(), shape, idx);
+                }
+                let su = self.class_prop_struct(handle, prop)?;
+                let mut sels: Vec<_> = field
+                    .split('.')
+                    .map(|s| MemberSel::Member(s.to_owned()))
+                    .collect();
+                sels.push(MemberSel::Index(idx));
+                return if Self::spreads_member_wise(&su) {
+                    self.unpacked_member_select(handle, prop, &su, &sels)
+                } else {
+                    self.packed_member_select(handle, prop, &su, &sels)
+                };
+            }
+            CellStorage::FixedNd(_) => {
+                let i = self.vm_struct_cell_inner(cell.index?)?;
+                return Some(ClassAggRef::Flat {
+                    handle,
+                    key: format!("{handle}#{prop}[{i}].{field}"),
+                    w,
+                });
+            }
+            CellStorage::Fixed => {
+                let i = self.vm_struct_cell_inner(cell.index?)?;
+                (handle, format!("{prop}[{i}].{field}"))
+            }
+            CellStorage::Assoc | CellStorage::StaticCollection => {
+                let base = if matches!(cell.storage, CellStorage::StaticCollection) {
+                    self.instance_assoc_member(prop)?
+                } else {
+                    self.handle_collection_name(handle, prop)?
+                };
+                let index = &self.vm_regs[cell.index? as usize];
+                let k = if self.is_associative_array(&base) {
+                    let ak = self.assoc_key_from_val(&base, index)?;
+                    let text = ak.to_canon_string();
+                    if write {
+                        self.assoc_mark_compound(&base, ak, format!("{base}[{text}]"));
+                    }
+                    text
+                } else {
+                    let i = index.to_index()?;
+                    if i < 0 || i as u64 >= self.get_queue_size(&base) {
+                        return None;
+                    }
+                    i.to_string()
+                };
+                return Some(ClassAggRef::Flat {
+                    handle,
+                    key: format!("{base}[{k}].{field}"),
+                    w,
+                });
+            }
+            CellStorage::Sequence | CellStorage::StaticFixed(_) => {
+                let i = self.vm_struct_cell_inner(cell.index?)?;
+                let base = if let CellStorage::StaticFixed(c) = &cell.storage {
+                    self.static_fixed_key_in(c, prop)?
+                } else {
+                    let base = self.handle_collection_name(handle, prop)?;
+                    if i < 0 || i as u64 >= self.get_queue_size(&base) {
+                        return None;
+                    }
+                    base
+                };
+                return Some(ClassAggRef::Flat {
+                    handle,
+                    key: format!("{base}[{i}].{field}"),
+                    w,
+                });
+            }
+        };
+        Some(ClassAggRef::Unpacked { handle, key, w })
     }
 }

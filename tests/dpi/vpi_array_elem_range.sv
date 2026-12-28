@@ -8,6 +8,7 @@ module top (
   input  logic [15:8] grid [0:1][2:0],
   output logic [31:0] sum
 );
+  reg [7:0] descending [3:0], ascending [0:3];
   always_comb begin
     sum = '0;
     for (int i = 0; i < 4; i++) sum += ids[i];

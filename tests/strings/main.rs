@@ -67,6 +67,7 @@ mod struct_elem_string_member_format;
 mod system_task_gaps;
 mod uvm_dpi_driver_linkage;
 mod uvm_dpi_user_library_wins;
+mod vpi_array_compare;
 mod vpi_array_elem_range;
 mod vpi_array_ports;
 mod vpi_interface_array;

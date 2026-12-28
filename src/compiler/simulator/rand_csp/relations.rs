@@ -807,8 +807,9 @@ impl Simulator {
     /// `left op right` (§11.6.1: both sides extended to the context width
     /// and signedness).
     #[allow(clippy::too_many_arguments)]
-    /// Two equal-width packed ranges in `(a & b) == 0`. Any sign extension
-    /// merely repeats the high-bit pair, so the low bits decide the result.
+    /// Two equal-width packed ranges in `(a & b) == 0` or `(x & ~y) == 0`.
+    /// Any sign extension merely repeats the high-bit pair, so the low bits
+    /// decide the result.
     pub(super) fn csp_disjoint_ranges(
         &mut self,
         csp: &Csp,
@@ -816,7 +817,17 @@ impl Simulator {
         right: &Expression,
         env: &Env,
         konst: &mut dyn FnMut(&mut Self, &Expression) -> Option<i64>,
-    ) -> Option<[(usize, u32, u32); 2]> {
+    ) -> Option<[(usize, u32, u32, bool); 2]> {
+        let split_complement = |e: &Expression| {
+            let e = Self::unparen(e);
+            match &e.kind {
+                ExprKind::Unary {
+                    op: crate::ast::expr::UnaryOp::BitNot,
+                    operand,
+                } => ((**operand).clone(), true),
+                _ => (e.clone(), false),
+            }
+        };
         for (bits, zero) in [(left, right), (right, left)] {
             let ExprKind::Binary {
                 op: BinaryOp::BitAnd,
@@ -833,10 +844,15 @@ impl Simulator {
             if zero.is_real || zero.is_nonzero() != Some(false) {
                 continue;
             }
-            let (a, al, aw, _) = self.csp_slice_base_k(csp, a, konst)?;
-            let (b, bl, bw, _) = self.csp_slice_base_k(csp, b, konst)?;
+            let (a, ac) = split_complement(a);
+            let (b, bc) = split_complement(b);
+            if ac && bc {
+                continue;
+            }
+            let (a, al, aw, _) = self.csp_slice_base_k(csp, &a, konst)?;
+            let (b, bl, bw, _) = self.csp_slice_base_k(csp, &b, konst)?;
             if aw > 0 && aw == bw && aw as usize <= MAX_VARS {
-                return Some([(a, al, aw), (b, bl, bw)]);
+                return Some([(a, al, aw, ac), (b, bl, bw, bc)]);
             }
         }
         None
@@ -859,7 +875,7 @@ impl Simulator {
             }
             me.csp_const(e, env)?.to_i64()
         };
-        let [(a, al, w), (b, bl, _)] =
+        let [(a, al, w, ac), (b, bl, _, bc)] =
             self.csp_disjoint_ranges(csp, left, right, env, &mut konst)?;
         let bit_vars = |v: usize, lo: u32| -> Option<Vec<usize>> {
             if csp.vars[v].width == 1 {
@@ -874,9 +890,17 @@ impl Simulator {
         let a = bit_vars(a, al)?;
         let b = bit_vars(b, bl)?;
         let nodes = a.into_iter().zip(b).map(|(a, b)| {
-            let minus_b = Lin { t: vec![(b, -1)], k: 0 };
-            let (limit, rel) = if neg { (2, Rel::Eq) } else { (1, Rel::Le) };
-            self.csp_wide_lin(csp, &Lin::var(a), &minus_b, -limit, rel)
+            if ac || bc {
+                // `(x & ~y) == 0` means every `x` bit implies the matching
+                // `y` bit: x_i - y_i <= 0. Its negation is x_i - y_i == 1.
+                let (ordinary, complement) = if ac { (b, a) } else { (a, b) };
+                let (offset, rel) = if neg { (-1, Rel::Eq) } else { (0, Rel::Le) };
+                self.csp_wide_lin(csp, &Lin::var(ordinary), &Lin::var(complement), offset, rel)
+            } else {
+                let minus_b = Lin { t: vec![(b, -1)], k: 0 };
+                let (limit, rel) = if neg { (2, Rel::Eq) } else { (1, Rel::Le) };
+                self.csp_wide_lin(csp, &Lin::var(a), &minus_b, -limit, rel)
+            }
         }).collect();
         Some(if neg { Self::csp_wide_or(nodes) } else { Self::csp_wide_and(nodes) })
     }
@@ -1023,6 +1047,33 @@ impl Simulator {
             operand
         };
         let (a, b) = (widen_const(left, a, wl), widen_const(right, b, wr));
+        // §11.8.2: multiplication is modulo 2^w. A nonzero factor
+        // can be discarded in a comparison to zero only if no nonzero
+        // product can wrap to zero. Use the full operand domains, so the
+        // reduction remains valid under implication and backtracking.
+        let reduce = |product: Ae, target: &Ae| {
+            let bounds = |factor: &Ae| {
+                let mut cx = LinCx::new(csp);
+                let mut fits = Vec::new();
+                let lin = Self::csp_lin(factor, w, s, &mut fits, &mut cx)?;
+                if !fits.is_empty() { return None; }
+                cx.range(&lin)
+            };
+            if matches!(op, BinaryOp::Eq | BinaryOp::Neq)
+                && matches!(target, Ae::Const(v) if v.to_u64() == Some(0))
+                && let Ae::Mul(x, y) = &product
+                && let (Some((xl, xh)), Some((yl, yh))) = (bounds(x), bounds(y))
+                && xl.unsigned_abs().max(xh.unsigned_abs())
+                    .checked_mul(yl.unsigned_abs().max(yh.unsigned_abs()))
+                    .is_some_and(|limit| limit < (1u128 << w))
+            {
+                if yl > 0 || yh < 0 { return (**x).clone(); }
+                if xl > 0 || xh < 0 { return (**y).clone(); }
+            }
+            product
+        };
+        let a = reduce(a, &b);
+        let b = reduce(b, &a);
         let mut fits = Vec::new();
         let mut cx = LinCx::new(csp);
         cx.dividend_neg.clone_from(&env.dividend_neg);

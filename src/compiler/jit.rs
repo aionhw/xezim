@@ -535,6 +535,7 @@ real_math_bridges! {
     Pow => xezim_jit_rm_pow,
     Atan2 => xezim_jit_rm_atan2,
     Hypot => xezim_jit_rm_hypot,
+    Itor => xezim_jit_rm_itor,
 }
 
 /// Stubs when the feature is disabled — everything is None / no-op so
@@ -4284,8 +4285,9 @@ mod enabled {
             // this table to derive that width by the same rules, and only these
             // two and `Select` were missing.
             Insn::RangeSelectConst(b_range_select_const1) => { let (d, _, hi, lo) = (&b_range_select_const1.dest, &b_range_select_const1.base, &b_range_select_const1.left, &b_range_select_const1.right); set(reg_w, d, hi.abs_diff(*lo) + 1)},
-            // Its bounds, and so its width, are known only at run time.
-            RangeSelect(b) => set(reg_w, &b.dest, 0),
+            // Its bounds may be known only at run time; `width` carries the
+            // declared element width when the compiler retained it.
+            RangeSelect(b) => set(reg_w, &b.dest, b.width),
             // Both `?:` outcomes and the X-condition `merge_unknown` are
             // `max(then, else)` wide; unknown unless the two branches agree.
             Insn::Select(b_select2) => {let (d, _, t, e) = (&b_select2.dest, &b_select2.cond, &b_select2.r#then, &b_select2.r#else);
@@ -5205,9 +5207,10 @@ mod enabled {
                 st2(builder, pointer_type, regs, xz, *d, v, zero);
             }
             RealMath(d, a, b, op) => {
-                // The §20.5 bit conversions read and write raw bits, which
-                // this real-typed lowering does not model.
-                if matches!(op, M::BitsToReal | M::RealToBits) {
+                // The §20.5 bit conversions and `$rtoi` read raw bits or
+                // give an integral result, which this real-typed lowering
+                // does not model.
+                if !op.result_is_real() || op.reads_bits() {
                     return Err(());
                 }
                 let x = f(builder, *a)?;

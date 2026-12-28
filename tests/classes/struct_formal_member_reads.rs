@@ -7,8 +7,7 @@
 //! The binder stores such a formal member by member in the activation frame
 //! (`x.kind`, `x.v`, nested `o.in1.a`). The compiled body reads each member
 //! it names from a register seeded from that frame entry, so the member
-//! reads, writes, and statement fallbacks over them (a `real` class property
-//! keeps its statement on the interpreter) all see one copy.
+//! reads, writes and real-property arithmetic all see one copy.
 //!
 //! Expected values (`struct_formal_member_reads.sv`), with i = 0..299,
 //! kind "I" when i % 5 == 0, else "G" for odd i and "SS" for even i,
@@ -89,8 +88,14 @@ fn struct_formal_member_readers_compile() {
         );
     }
     assert!(!out.contains("leaf-seed-mismatch"), "{out}");
-    // A real-property statement over a leaf runs as a carried fallback.
-    assert!(out.contains("scope=sb.fallback_write carries="), "{out}");
+    // Accumulators and leaf updates must retain fractional values on the VM.
+    for m in ["sb.write", "tsb.write", "sb.fallback_write"] {
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("[FALLBACK] stmt") && l.contains(&format!("scope={m} "))),
+            "{out}"
+        );
+    }
     for m in ["sb.arr", "sb.fwd_after_write"] {
         assert!(
             out.contains(&format!(

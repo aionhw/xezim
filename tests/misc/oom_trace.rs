@@ -149,7 +149,18 @@ module unrelated;
   leaf u();
   defparam u.N = 2;
 endmodule
-module top; leaf u(); endmodule
+module top;
+  leaf u();
+  if (0) begin : disabled
+    leaf unused();
+    defparam unused.N = 3;
+  end
+  if (1) begin : active
+    leaf other();
+  end else begin : unreachable
+    defparam u.N = 4;
+  end
+endmodule
 bind leaf monitor m();
 "#,
         )],
@@ -383,7 +394,12 @@ package zq_owner;
         endfunction
     endclass
 endpackage
+module zq_unused; int zq_inbox; endmodule
+module zq_leaf; endmodule
+module zq_monitor; endmodule
 module top;
+    zq_leaf u();
+    bind zq_leaf zq_monitor m();
     initial begin
         zq_owner::zq_consumer c = new;
         c.init();
@@ -393,6 +409,9 @@ endmodule
         )],
         false,
     );
+    // Package storage is independent of the instance hierarchy (#721).
+    assert!(!records.iter().any(|r| matches!(r["phase"].as_str(),
+        Some("bind.target_resolution" | "bind_rebuild.memory_released" | "inline.root_rewrites.ready"))));
     let detail = records
         .iter()
         .find(|r| r["phase"] == "undeclared identifier detail")

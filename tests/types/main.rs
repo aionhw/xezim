@@ -1,6 +1,10 @@
 //! Integration-test group: types.
 
+#[path = "../fixtures/check_output.rs"]
+mod check_output;
+
 mod constant_expression_contexts;
+mod instance_type_resolution;
 mod constant_real_math_1089;
 mod deferred_type_contexts_721;
 mod signed_packed_elem_select_contexts;
@@ -93,6 +97,7 @@ mod ivtest_cast_cluster;
 mod local_localparam_width;
 mod local_packed_struct_alias;
 mod logical_shift_self_width;
+mod bitstream_cast_dynamic_members;
 mod lrm_audit_bitstream_casts;
 mod lrm_audit_procedural_locals;
 mod lrm_audit_struct_member_defaults;
@@ -293,6 +298,7 @@ mod ref_formal_local_select;
 mod select_label_mapping;
 mod self_named_typedef_alias;
 mod signed_unsigned_compare_extension;
+mod mixed_struct_member_signedness;
 mod struct_named_pattern_continuous_assign;
 mod struct_real_member_roundtrip;
 mod system_function_result_width;
@@ -530,6 +536,7 @@ mod chapter6_nets_1638;
 mod typename_nested_pkg;
 
 mod elaboration_scope_and_value_width;
+mod constant_methods_and_arrays;
 
 mod ch07_struct_semantics;
 
@@ -598,3 +605,6 @@ mod enum_ch6_semantics;
 mod member_select_width;
 mod cast_operand_width;
 mod inlined_name_widths;
+mod packed_field_select_range;
+mod member_chain_width;
+mod frame_names_hide_signals;

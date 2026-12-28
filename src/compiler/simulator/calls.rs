@@ -262,6 +262,20 @@ impl Simulator {
             }
             _ => None,
         };
+        // §8.23, §8.25: resolve a scoped class alias before considering
+        // built-in collection methods with the same spelling.
+        if let Some((cls, method)) = &scoped_static_call {
+            let bound = self.resolve_type_param_binding(cls);
+            let name = bound.as_deref().unwrap_or(cls);
+            if let Some((base, sig)) = self.typedef_class_spec(name)
+                .or_else(|| self.extract_spec_from_string(name))
+                .or_else(|| bound.map(|n| (n, String::new())))
+                && self.is_static_method(&base, method)
+                && let Some(value) = self.exec_static_in_spec(&base, sig, method, args)
+            {
+                return value;
+            }
+        }
         if let Some((cls, mname)) = scoped_static_call
             && self.module.classes.contains_key(&cls)
             && self.is_static_method(&cls, &mname)
@@ -2187,6 +2201,8 @@ impl Simulator {
             // name and took the call for a method of a collection.
             if len >= 2
                 && path[len - 1].selects.is_empty()
+                // §8.23: `C::m` has no receiver: `C` is the class itself.
+                && !path[len - 1].scoped
                 && Self::builtin_method_name(&path[len - 1].name.name)
                 && self
                     .class_member_names()
@@ -2276,6 +2292,25 @@ impl Simulator {
             {
                 let h = PROCESS_HANDLE_BASE.wrapping_add(self.current_pid as u64);
                 return Value::from_u64(h, 64);
+            }
+
+            // §13.5.5: the empty parentheses of a no-argument class method
+            // are optional, so `process::self.srandom(seed)` (and
+            // `std::process::self.srandom(seed)`) is `process::self()` with
+            // the method chained on it — a 3-/4-segment scoped-Ident call.
+            // Without this arm it fell through to generic dispatch and
+            // silently did nothing, so the §18.13.3 reseed never happened
+            // and the following `$urandom` sequence was not reproducible.
+            if ((len == 3 && path[0].name.name == "process" && path[1].name.name == "self")
+                || (len == 4
+                    && path[0].name.name == "std"
+                    && path[1].name.name == "process"
+                    && path[2].name.name == "self"))
+                && path.iter().all(|seg| seg.selects.is_empty())
+            {
+                let handle = PROCESS_HANDLE_BASE.wrapping_add(self.current_pid as u64) as usize;
+                let method = path[len - 1].name.name.clone();
+                return self.exec_method_call(handle, &method, args);
             }
 
             // IEEE 1800-2023 §8.30.5: `weak_reference#(T)::get_id(obj)`,

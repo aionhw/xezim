@@ -348,12 +348,27 @@ impl<'a> BytecodeCompiler<'a> {
     /// elaborator materializes such a body with every name its module
     /// declares spelled with the instance path (`top.u.cnt`), the spelling
     /// the interpreter resolves too, so the exact signal-table key names the
-    /// very storage the interpreted body would use. Anything else -- a
-    /// package function's names, a package callee inlined into the helper, a
-    /// helper of a top-level module (left unqualified), a name the table
-    /// does not hold exactly -- keeps the free-function refusal: those names
-    /// can resolve to package variables kept outside the signal table.
+    /// very storage the interpreted body would use.
+    /// Top-level helpers also admit unqualified signals when the declaration
+    /// confirms a supported type. Package functions keep their own storage.
     pub(super) fn module_helper_owns(&self, name: &str) -> bool {
+        use crate::ast::types::DataType;
+        // §7.4.1: a plain signal load lacks the element stride of a
+        // multidimensional packed array or a typedef with packed dimensions.
+        let plain_signal = match self.root_helper_decls.and_then(|decls| decls.get(name)) {
+            Some(DataType::IntegerAtom { .. }) => true,
+            Some(DataType::IntegerVector { dimensions, .. }) => dimensions.len() <= 1,
+            _ => false,
+        };
+        if plain_signal
+            && self.inlining_stack.is_empty()
+            && !name.contains(['.', ':'])
+            && self.signal_name_to_id.contains_key(name)
+            && !self.is_dynamic_collection(name)
+            && !self.assoc_arrays.is_some_and(|m| m.contains_key(name))
+        {
+            return true;
+        }
         let Some(own) = self
             .module_helper_scope
             .as_deref()
@@ -411,9 +426,11 @@ impl<'a> BytecodeCompiler<'a> {
                 _ => false,
             }
         }
-        let own = self.module_helper_scope.as_deref()?;
-        if !self.free_function_mode
-            || self.method_class.as_deref() != Some("__free_fn__")
+        // §23.8: class methods may name a fully qualified module function.
+        // Only module helpers have a relative instance scope.
+        let own = self.module_helper_scope.as_deref().unwrap_or("");
+        if !self.method_mode
+            || (self.free_function_mode && self.method_class.as_deref() != Some("__free_fn__"))
             || !self.inlining_stack.is_empty()
         {
             return None;
@@ -423,7 +440,8 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         let first = path[0];
-        if self.local_var_regs.contains_key(first)
+        if self.class_shadow_names.contains(first)
+            || self.local_var_regs.contains_key(first)
             || self.local_array_regs.contains_key(first)
             || self.local_var_array.contains_key(first)
             || self.method_bound_names.contains(first)
@@ -436,6 +454,12 @@ impl<'a> BytecodeCompiler<'a> {
         let joined = path.join(".");
         if functions.contains_key(joined.as_str()) {
             return Some(joined);
+        }
+        if path.len() > 2 && self.top_module_name.as_deref() == Some(first) {
+            let suffix = path[1..].join(".");
+            if functions.contains_key(suffix.as_str()) {
+                return Some(suffix);
+            }
         }
         let mut scope = own;
         while !scope.is_empty() {
@@ -610,6 +634,9 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn expr_to_signal_id(&self, expr: &Expression) -> Option<usize> {
+        if let Some(k) = self.own_package_var(expr, false) {
+            return self.lookup_signal_id_by_name(&k);
+        }
         match &expr.kind {
             ExprKind::Ident(hier) => {
                 // class-perf method mode, §8.10 scope order: a bare Ident in
@@ -634,5 +661,43 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Paren(inner) => self.expr_to_signal_id(inner),
             _ => None,
         }
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    // §26.3: elaboration retains a qualified key on collisions. Only
+    // consult a bare key for the declaring package of the active method.
+    pub(super) fn own_package_var(&self, e: &Expression, array: bool) -> Option<String> {
+        if !self.method_mode || !self.inlining_stack.is_empty() {
+            return None;
+        }
+        let ExprKind::MemberAccess(m) = &e.kind else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &m.expr.kind else {
+            return None;
+        };
+        let (pkg, params) = self.method_pkg.as_ref()?;
+        if !m.scoped
+            || h.path.len() != 1
+            || !h.path[0].selects.is_empty()
+            || &h.path[0].name.name != pkg
+        {
+            return None;
+        }
+        let name = &m.member.name;
+        let qualified = format!("{pkg}::{name}");
+        if params.contains_key(&qualified) {
+            return None;
+        }
+        [qualified, name.clone()].into_iter().find(|k| {
+            if array {
+                self.assoc_arrays.is_some_and(|a| a.contains_key(k))
+                    && self.assoc_elem_widths.is_some_and(|a| a.contains_key(k))
+            } else {
+                self.lookup_signal_id_by_name(k).is_some()
+                    && !self.assoc_arrays.is_some_and(|a| a.contains_key(k))
+            }
+        })
     }
 }

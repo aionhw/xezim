@@ -45,6 +45,11 @@ impl Simulator {
     }
 
     pub(super) fn check_condition_waiters_for_write(&mut self, lhs: &Expression) {
+        if !self.cg_member_waiters.is_empty() {
+            let mut names: Vec<String> = Vec::new();
+            Self::collect_lvalue_target_names(lhs, &mut names);
+            self.poll_cg_member_waiters(Some(&names));
+        }
         if self.condition_waiters.is_empty() {
             return;
         }
@@ -98,12 +103,15 @@ impl Simulator {
     /// sequence in `finish_item` resumed after the other drivers'
     /// `uvm_wait_for_nba_region` settle (aionhw/xezim#2444).
     pub(super) fn check_condition_waiters_for_member_write(&mut self, name: &str) {
-        if self.condition_waiters.is_empty() {
-            return;
-        }
         // A shadowed member's resolved key is `Class::name`; a waiter reads
         // the bare name.
         let name = name.rsplit("::").next().unwrap_or(name);
+        if !self.cg_member_waiters.is_empty() {
+            self.poll_cg_member_waiters(Some(&[name.to_string()]));
+        }
+        if self.condition_waiters.is_empty() {
+            return;
+        }
         if self.cond_read_union_dirty {
             self.cond_read_union.clear();
             for reads in self.cond_waiter_reads.values() {
@@ -156,6 +164,9 @@ impl Simulator {
     /// waiters (`ready_condition_waiters`) and would otherwise starve a parked
     /// (§9.4.2) condition-maintained handshake.
     pub(super) fn promote_condition_waiters_for_names(&mut self, target_names: &[String]) {
+        if !self.cg_member_waiters.is_empty() {
+            self.poll_cg_member_waiters(Some(target_names));
+        }
         if self.condition_waiters.is_empty() {
             return;
         }
@@ -2010,7 +2021,7 @@ impl Simulator {
             && self.pending_unique_violations.is_empty()
             && self.event_waiters.is_empty()
             && self.event_waiters.early_woken.is_empty()
-            && self.cg_event_waiters.is_empty()
+            && self.cg_event_waiters.is_empty() && self.cg_member_waiters.is_empty()
             && self.inactive_queue.is_empty()
             && self.comb_time0_held.is_empty()
             && !self.dirty_any
@@ -2081,7 +2092,7 @@ impl Simulator {
             && self.sva_clock_watch.is_empty()
             && self.condition_waiters.is_empty()
             && self.ready_condition_waiters.is_empty()
-            && self.cg_event_waiters.is_empty()
+            && self.cg_event_waiters.is_empty() && self.cg_member_waiters.is_empty()
             && self.comb_time0_held.is_empty()
             && self.toggled_clock_positions.is_empty()
             && self.dirty_edge
@@ -2799,6 +2810,18 @@ impl Simulator {
             self.check_edges();
             self.edge_dispatch_phase = "active";
             let _ = self.drain_edge_cascade(cascade_limit);
+        }
+        // §16.5, §14.13: the assertions clocked by a clocking input tick now
+        // that the blocks have sampled, still in the Observed region.
+        self.sva_observed_samples();
+        if self.finished {
+            return;
+        }
+        if std::mem::take(&mut self.seq_monitor_wake) {
+            self.check_edges();
+            if self.finished {
+                return;
+            }
         }
         // §14.13: now that this edge's NBA updates have committed and the
         // clocking input snapshots are refreshed, resume the clocking-event
@@ -3905,6 +3928,19 @@ impl Simulator {
             self.sva_edge_counts[0],
             self.sva_edge_counts[1],
             self.sva_edge_counts[2]
+        );
+        chatter!(
+            "[PROF] sva_preponed cells={} full={} taken={}",
+            self.sva_preponed.len(),
+            self.sva_preponed_counts[0],
+            self.sva_preponed_counts[1]
+        );
+        chatter!(
+            "[PROF] sva_scan sites={} clock_cells={} every_pass={} loud_guards={}",
+            self.sva_scan.writes.len(),
+            self.sva_scan.cells.len(),
+            self.sva_scan.every.len(),
+            self.sva_scan.loud.len()
         );
         chatter!(
             "[PROF] timing_conds compiled={} interpreted={}",

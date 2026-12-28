@@ -224,7 +224,7 @@ impl Simulator {
             Self::csp_wide_expr_reads_with(e, read, opaque, skip_member)
         };
         match it {
-            ConstraintItem::Expr(e) => ex(e, read, opaque),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => ex(e, read, opaque),
             ConstraintItem::Inside {
                 expr,
                 range,

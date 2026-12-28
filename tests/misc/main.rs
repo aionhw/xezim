@@ -33,6 +33,7 @@ mod c910_create_en_cont_assign;
 mod c910_create_en_full_path;
 mod case_default_arm;
 mod case_constant_labels;
+mod casez_signed_narrow_selector;
 mod chained_member_access;
 mod child_decl_init_and_wide_rand;
 mod cli_files;
@@ -42,6 +43,7 @@ mod max_time_end_time;
 mod command_file_runtime_argv;
 mod clocked_loop_case_nest_compiled;
 mod code_coverage;
+mod macro_argument_escapes;
 mod extended_vcd;
 mod condition_coverage;
 mod expression_coverage;
@@ -51,6 +53,7 @@ mod comb_regvar_loop_fallback;
 mod compiled_delayed_nba;
 #[cfg(feature = "jit")]
 mod jit_real_blocks;
+mod compiled_real_conversions;
 mod compiled_realtime_expr;
 mod compiled_timed_loop;
 mod compiled_write_path_gates;
@@ -93,6 +96,7 @@ mod ifu_ibuf_casez_dispatch_c910;
 mod ifu_ibuf_create_ptr_rotate;
 mod ifu_ibuf_entry_pop_c910;
 mod ifu_precode_c910_pc710;
+mod implicit_scalar_formals;
 mod implicit_static_diagnostic;
 mod include_path_from_function_macro;
 mod init_reg_seed;
@@ -217,6 +221,7 @@ mod region_fusion;
 mod repeat_blocking_call;
 mod replicate_and_pattern;
 mod resource_pool_fixes;
+mod narrow_signed_index;
 mod sanity_tests;
 mod sim_tests;
 mod single_eval;
@@ -358,6 +363,7 @@ mod checkpoint_forked_process_bodies;
 mod checkpoint_jit_display;
 
 mod block_local_array_for_loop;
+mod case_matches_first_match;
 mod array_formal_element_types;
 
 mod struct_resolver_scalarized;
@@ -388,6 +394,8 @@ mod scope_randomize_without_std;
 mod interconnect_array_drivers_1098;
 mod scanf_end_of_input;
 mod signed_array_cells;
+mod multidim_variable_index_element_sign;
+mod signed_named_packed_array_elements;
 mod replication_signedness_1095;
 mod localparam_self_determined_1143;
 mod comb_timescale;
@@ -397,12 +405,15 @@ mod declaration_order_snapshots;
 
 mod shared_procedural_bodies;
 mod deferred_assertion_counts;
+mod procedural_assertion_flush_disable;
+mod deferred_assertion_disable_flush;
 
 mod stringify_macro_chain;
 
 mod default_nettype_1635;
 
 mod ferror_status;
+mod fgets_destination_capacity;
 
 mod power_negative_exp;
 mod string_line_cont;
@@ -451,6 +462,8 @@ mod scoped_timescale_wakes;
 mod two_state_integer_delay_loop;
 mod two_state_negative_const;
 mod jit_shared_bodies;
+#[cfg(feature = "jit")]
+mod jit_signed_select;
 mod ts_native_bodies;
 mod ts_journaled_arrays;
 mod two_state_real;
@@ -463,3 +476,8 @@ mod session_files;
 mod printtimescale_hierarchical_scope;
 
 mod block_static_loop_locals;
+mod dependency_and_scope;
+mod semantic_edges;
+mod return_variable_default;
+mod return_variable_scope;
+mod scoped_timing_regressions;

@@ -131,6 +131,27 @@ impl Simulator {
             }
             return true;
         }
+        // §26.3: a packed member in a package routine belongs to the
+        // declaring package even when the caller has its own struct.
+        if let Some(Some(pkg)) = self.pkg_scope_stack.last()
+            && !self.contested_pkg_vars.is_empty()
+            && matches!(lhs.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
+        {
+            let pkg = pkg.clone();
+            if let Some(flat) = self.flat_member_name(lhs)
+                && let Some((head, field)) = flat.split_once('.')
+                && !self.locals_may_hide(head)
+                && let Some(key) = self.pkg_var_storage(&pkg, head)
+                && let Some((base, off, width)) =
+                    self.packed_struct_member_named(&format!("{key}.{field}"))
+                && let Some(&id) = self.signal_name_to_id.get(base.as_str())
+            {
+                let piece = self.packed_member_piece(&base, field, val.resize_for_assign(width));
+                if let Some(changed) = self.splice_signal_bits(id, off as usize, &piece) {
+                    return changed;
+                }
+            }
+        }
         if !self.module.packages.is_empty() {
             if let Some(stripped) = self.strip_package_lvalue(lhs) {
                 return self.assign_value_inner(&stripped, val);
@@ -245,6 +266,22 @@ impl Simulator {
     }
 
     fn assign_value_after_ref(&mut self, lhs: &Expression, val: &Value) -> bool {
+        if let ExprKind::MemberAccess(ma) = &lhs.kind
+            && let ExprKind::Index { expr: base, index } = &ma.expr.kind
+            && self.has_any_assoc_arrays()
+            && let Some((name, width, signed, two_state)) = self.assoc_union_field(base, &ma.member.name)
+        {
+            let Some(key) = self.eval_assoc_key(&name, index) else {
+                self.warn_invalid_assoc_index(&name);
+                return false;
+            };
+            let mut value = val.resize_for_assign(width);
+            if two_state {
+                value = value.to_two_state();
+            }
+            value.is_signed = signed;
+            return self.assoc_set_scalar(&name, key, value);
+        }
         if let ExprKind::Ident(h) = &lhs.kind {
             if h.path.len() == 3 && h.path[1].name.name == "type_option" {
                 if let Some((cg, field)) = self.cg_type_option_path(h) {
@@ -331,10 +368,12 @@ impl Simulator {
                 // still names an element.
                 if iv.has_xz() && !iv.is_real && self.xz_key_is_invalid(index) {
                     let store = self.expr_assoc_name(base).or_else(|| self.flat_member_name(base));
-                    if let Some(name) = store.filter(|n| self.is_queue_store(n)) {
-                        self.warn_invalid_queue_write(&name, None, self.get_queue_size(&name));
+                    if !store.as_deref().is_some_and(|name| self.convert_unknown_index(name, &iv).is_some()) {
+                        if let Some(name) = store.filter(|n| self.is_queue_store(n)) {
+                            self.warn_invalid_queue_write(&name, None, self.get_queue_size(&name));
+                        }
+                        return false;
                     }
-                    return false;
                 }
                 if let ExprKind::Ident(h) = &base.kind {
                     let qn = self.resolve_hier_name(h);
@@ -2269,6 +2308,22 @@ impl Simulator {
                     }
                     return changed;
                 }
+                // §11.5.1: fit the RHS to the full select before clipping.
+                // A negative starting bit drops the corresponding low bits.
+                let fitted;
+                let val = if !matches!(kind, RangeKind::Constant)
+                    && (matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() > 1)
+                        || matches!(&expr.kind, ExprKind::MemberAccess(_)))
+                {
+                    if msb_i < 0 { return false; }
+                    let width = u32::try_from(ri).unwrap_or(0);
+                    if width == 0 || width > crate::compiler::elaborate::max_packed_width() { return false; }
+                    let full = val.resize_for_assign(width);
+                    fitted = if src_base < 0 {
+                        full.range_select(width as usize - 1, src_base.unsigned_abs() as usize)
+                    } else { full };
+                    &fitted
+                } else { val };
                 // Fall-through for LHS range-select on storage NOT backed by
                 // signal_table — local-stack vars (`logic [3:0] r; r[3:0] = ...`
                 // inside an initial/task), this.<prop> instance fields, and

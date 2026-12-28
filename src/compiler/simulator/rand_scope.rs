@@ -1086,7 +1086,7 @@ impl Simulator {
         bound: &mut Vec<String>,
     ) -> bool {
         match it {
-            ConstraintItem::Expr(e) => self.expr_has_caller_ref(e, cx, bound),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => self.expr_has_caller_ref(e, cx, bound),
             ConstraintItem::Inside {
                 expr,
                 range,
@@ -1152,7 +1152,7 @@ impl Simulator {
 
     fn freeze_item(&mut self, it: &mut ConstraintItem, cx: &CallerScope, bound: &mut Vec<String>) {
         match it {
-            ConstraintItem::Expr(e) => self.freeze_expr(e, cx, bound),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => self.freeze_expr(e, cx, bound),
             ConstraintItem::Inside {
                 expr,
                 range,
@@ -2286,7 +2286,7 @@ impl Simulator {
     pub(super) fn subst_ident_item(it: &mut ConstraintItem, name: &str, lit: &Expression) {
         let se = |e: &mut Expression| Self::subst_ident_expr(e, name, lit);
         match it {
-            ConstraintItem::Expr(e) => Self::subst_ident_expr(e, name, lit),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => Self::subst_ident_expr(e, name, lit),
             ConstraintItem::Inside {
                 expr,
                 range,
@@ -2673,7 +2673,7 @@ impl Simulator {
     fn visit_constraint_root_names(it: &ConstraintItem, f: &mut dyn FnMut(&str)) {
         let mut fx = |e: &Expression| Self::visit_expr_root_names(e, f);
         match it {
-            ConstraintItem::Expr(e) => fx(e),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => fx(e),
             ConstraintItem::Inside {
                 expr,
                 range,
@@ -2767,7 +2767,7 @@ impl Simulator {
     ) {
         let mut fx = |e: &mut Expression| Self::for_each_expr_root_name(e, f);
         match it {
-            ConstraintItem::Expr(e) => fx(e),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => fx(e),
             ConstraintItem::Inside {
                 expr,
                 range,
@@ -3144,6 +3144,10 @@ impl Simulator {
             self.rewrite_back_ref_expr(sub, target, sub_access, e, b)
         };
         match item {
+            ConstraintItem::DisableSoft { expr, span } => ConstraintItem::DisableSoft {
+                expr: rw_e(expr, bound),
+                span: *span,
+            },
             ConstraintItem::Expr(e) => ConstraintItem::Expr(rw_e(e, bound)),
             ConstraintItem::Inside {
                 expr,

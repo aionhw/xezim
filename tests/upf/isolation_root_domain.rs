@@ -129,3 +129,42 @@ set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
     let text = run("connected_supply_ports", src, upf, None);
     assert!(text.contains("TEST PASS"), "{text}");
 }
+
+#[test]
+fn switch_ack_tracks_both_transitions_after_the_delay() {
+    let sv = r#"
+`timescale 1ns/1ps
+module sub; logic a; endmodule
+module tb;
+  import UPF::*; sub dut(); int s;
+  logic clk = 0;
+  wire ack_net;
+  initial begin
+    s = supply_on("/tb/VDD",1.0); s = supply_on("/tb/VSS",0.0);
+    #4 $display("T off %b",ack_net);
+    clk=1; #1 $display("T rise %b",ack_net);
+    #2 $display("T on %b",ack_net);
+    clk=0; #1 $display("T fall %b",ack_net);
+    #2 $display("T off %b",ack_net);
+  end
+endmodule
+"#;
+    let upf = r#"
+set_design_top tb
+upf_version 4.0
+create_power_domain PD -elements {dut}
+create_supply_port VDD -direction in
+create_supply_port VSS -direction in
+create_supply_net VDD
+create_supply_net VSS
+connect_supply_net VDD -ports {VDD}
+connect_supply_net VSS -ports {VSS}
+create_supply_net VDD_SW
+create_logic_net ack_net
+set_domain_supply_net PD -primary_power_net VDD_SW -primary_ground_net VSS
+create_power_switch SW -domain PD -input_supply_port {in VDD} -output_supply_port {out VDD_SW} -control_port {ctrl clk} -on_state {ON in {ctrl}} -ack_port {ack ack_net 1'b1} -ack_delay {ack 2}
+"#;
+    let text = run("ack", sv, upf, None);
+    let lines: Vec<_> = text.lines().filter(|s| s.starts_with("T ")).collect();
+    assert_eq!(lines, ["T off 0", "T rise 0", "T on 1", "T fall 1", "T off 0"], "{text}");
+}

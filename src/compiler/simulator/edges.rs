@@ -371,7 +371,10 @@ impl Simulator {
     #[inline]
     pub(super) fn sample_edge_covergroups(&mut self) {
         // Idle: the body below would return at once.
-        if self.cg_event_waiters.is_empty() && !self.profile_timing {
+        if self.cg_event_waiters.is_empty()
+            && self.cg_member_waiters.is_empty()
+            && !self.profile_timing
+        {
             return;
         }
         self.sample_edge_covergroups_slow()
@@ -379,6 +382,8 @@ impl Simulator {
 
     #[inline(never)]
     fn sample_edge_covergroups_slow(&mut self) {
+        // §19.3/§19.4 value-armed clocking terms (class properties).
+        self.poll_cg_member_waiters(None);
         let _t_cg = self.profile_timing.then(std::time::Instant::now);
         for i in 0..self.cg_event_waiters.len() {
             let handle = self.cg_event_waiters[i].0;
@@ -877,11 +882,24 @@ impl Simulator {
         // Explicit `@(...)` argument anywhere in the arg list.
         let mut edge_code: Option<u8> = None;
         let mut clk_id: Option<usize> = None;
-        for a in args.iter().skip(1) {
-            if let Some((ec, clk)) = Self::clocking_arg_marker(a) {
-                edge_code = Some(ec);
-                clk_id = self.get_lhs_signal_id(clk);
-                break;
+        let mut explicit = args.iter().skip(1).find_map(Self::sampled_events);
+        if let Some(events) = &explicit {
+            edge_code = Some(0);
+            clk_id = Some(usize::MAX);
+            if let [event] = events.as_slice()
+                && event.iff.is_none()
+                && let ExprKind::Ident(h) = &event.expr.kind
+                && h.path.iter().all(|p| p.selects.is_empty())
+                && let Some(id) = self.get_lhs_signal_id(&event.expr)
+            {
+                edge_code = Some(match event.edge {
+                    Some(Edge::Posedge) => 1,
+                    Some(Edge::Negedge) => 2,
+                    Some(Edge::Edge) => 3,
+                    None => 0,
+                });
+                clk_id = Some(id);
+                explicit = None;
             }
         }
         let implicit_site = edge_code
@@ -938,6 +956,7 @@ impl Simulator {
             clk_id,
             n,
             implicit_site,
+            explicit,
         )?;
         if let ExprKind::SystemCall(bx_system_call) = &expr.kind {let name = &bx_system_call.name;
             if name == "$past" {
@@ -982,6 +1001,33 @@ impl Simulator {
         n: usize,
     ) -> (Value, Option<Value>) {
         let sampled_this_slot = self.sampled_watches[widx].last_sample_time == Some(self.time);
+        // §16.13.6: `triggered` samples as its current value, which the
+        // end-point site sets in this slot's Observed region, after the
+        // sampler ran: read the operand live (its other signals at their
+        // Preponed values) rather than from the history front.
+        if Self::sampled_reads_triggered(operand) {
+            let mut saved = self.sampled_watches[widx].slot_values.clone();
+            for (sid, v) in &mut saved {
+                std::mem::swap(&mut self.signal_table[*sid], v);
+            }
+            let op = operand.clone();
+            let cur = self.eval_expr(&op);
+            for (sid, v) in saved.into_iter().rev() {
+                self.signal_table[sid] = v;
+            }
+            let idx = if sampled_this_slot {
+                n
+            } else {
+                n.saturating_sub(1)
+            };
+            let past = if n == 0 {
+                Some(cur.clone())
+            } else {
+                let w = &self.sampled_watches[widx];
+                w.hist.get(idx).or(w.default.as_ref()).cloned()
+            };
+            return (cur, past);
+        }
         // Off the clock's tick the current sample is still the operand's
         // PREPONED value in this slot (§16.5.1), not its live one: an
         // operand written earlier in the slot must not count yet.
@@ -1979,19 +2025,45 @@ impl Simulator {
         }
     }
 
-    /// `$__xz_clocking_arg(edge_code, clk)` marker from the parser (the
-    /// explicit clocking argument of a §16.9.3 sampled-value function).
-    pub(super) fn clocking_arg_marker(e: &Expression) -> Option<(u8, &Expression)> {
-        if let ExprKind::SystemCall(bx_system_call6) = &e.kind {let (name, args) = (&bx_system_call6.name, &bx_system_call6.args);
-            if name == "$__xz_clocking_arg" && args.len() == 2 {
-                if let ExprKind::Number(__n) = &args[0].kind
-                    && let NumberLiteral::Integer { value, .. } = &**__n
-                {
-                    return Some((value.parse().unwrap_or(0), &args[1]));
-                }
-            }
+    /// §16.9.3: one unguarded pair or a list of (edge, expression, iff).
+    pub(super) fn sampled_events(e: &Expression) -> Option<Vec<EventExpr>> {
+        let ExprKind::SystemCall(call) = &e.kind else {
+            return None;
+        };
+        if call.name != "$__xz_clocking_arg" || call.args.is_empty() {
+            return None;
         }
-        None
+        let stride = if call.args.len() == 2 { 2 } else { 3 };
+        if call.args.len() % stride != 0 {
+            return None;
+        }
+        call.args
+            .chunks_exact(stride)
+            .map(|term| {
+                let ExprKind::Number(n) = &term[0].kind else {
+                    return None;
+                };
+                let NumberLiteral::Integer { value, .. } = n.as_ref() else {
+                    return None;
+                };
+                let edge = match value.as_str() {
+                    "1" => Some(Edge::Posedge),
+                    "2" => Some(Edge::Negedge),
+                    "3" => Some(Edge::Edge),
+                    "0" => None,
+                    _ => return None,
+                };
+                Some(EventExpr {
+                    edge,
+                    expr: term[1].clone(),
+                    iff: term
+                        .get(2)
+                        .filter(|g| !matches!(g.kind, ExprKind::Null))
+                        .cloned(),
+                    span: e.span,
+                })
+            })
+            .collect()
     }
 
     /// Reconstruct a signal's PREPONED (slot-entry) value from the edge
@@ -2186,6 +2258,7 @@ impl Simulator {
         clk_id: usize,
         depth: usize,
         clock_site: Option<usize>,
+        explicit: Option<Vec<EventExpr>>,
     ) -> Option<usize> {
         if let Some(i) = Self::sampled_site_lookup(
             &self.sampled_watch_site,
@@ -2279,7 +2352,9 @@ impl Simulator {
                 }
             }
         };
-        let clock_events = clock_site
+        let clock_events = if let Some(events) = explicit {
+            self.sva_clock_events(events, false, false)
+        } else { clock_site
             .map(|si| &self.sva_sites[si].events)
             .filter(|events| {
                 // §16.9.3: a site can retain a resolvable clock expression
@@ -2292,7 +2367,7 @@ impl Simulator {
                     || events[0].event.iff.is_some()
             })
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_default() };
         let i = self.sampled_watches.len();
         self.sampled_watches.push(SampledWatch {
             clk_id,
@@ -2323,6 +2398,59 @@ impl Simulator {
             .or_default()
             .push((scope.into(), i));
         Some(i)
+    }
+
+    /// §16.13.6: the sampled value of `triggered` is its current value,
+    /// set in the Observed region when the match is found — after the
+    /// Preponed sampler has run. An operand reading it is therefore
+    /// re-evaluated once the assertion sites have ticked.
+    pub(super) fn sampled_reads_triggered(e: &Expression) -> bool {
+        let mut hit = false;
+        Self::walk_operands(e, &mut |x| match &x.kind {
+            ExprKind::SystemCall(bx_system_call)
+                if bx_system_call.name == SEQ_ENDPOINT_MARKER =>
+            {
+                hit = true;
+            }
+            ExprKind::MemberAccess(bx_member_access)
+                if bx_member_access.member.name == "triggered" =>
+            {
+                hit = true;
+            }
+            ExprKind::Ident(h)
+                if h.path.len() >= 2
+                    && h.path.last().is_some_and(|s| s.name.name == "triggered") =>
+            {
+                hit = true;
+            }
+            _ => {}
+        });
+        hit
+    }
+
+    /// §16.13.6: correct this slot's sample of every watch whose operand
+    /// reads `triggered`, now that the end-point sites have ticked. The
+    /// operand's other signals keep their Preponed values.
+    pub(super) fn refresh_triggered_samples(&mut self) {
+        for i in 0..self.sampled_watches.len() {
+            let w = &self.sampled_watches[i];
+            if w.last_sample_time != Some(self.time)
+                || w.hist.is_empty()
+                || !Self::sampled_reads_triggered(&w.expr)
+            {
+                continue;
+            }
+            let mut saved = self.sampled_watches[i].slot_values.clone();
+            for (sid, v) in &mut saved {
+                std::mem::swap(&mut self.signal_table[*sid], v);
+            }
+            let e = self.sampled_watches[i].expr.clone();
+            let sample = self.eval_expr(&e);
+            for (sid, v) in saved.into_iter().rev() {
+                self.signal_table[sid] = v;
+            }
+            self.sampled_watches[i].hist[0] = sample;
+        }
     }
 
     /// Advance each sampled watch whose clock edged this delta: push the

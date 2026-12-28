@@ -448,6 +448,9 @@ enum ParamDefault {
 #[derive(Default)]
 struct Scope {
     vars: HashMap<String, Ty>,
+    // §12.7.3 needs the declared dimensions even when Ty flattens packed values.
+    array_rank: HashMap<String, usize>,
+    foreach_indices: HashSet<String>,
     types: HashMap<String, Ty>,
     subs: HashMap<String, Option<Rc<Sig>>>,
     /// Variables, nets and ports — unlike parameters, genvars and enum
@@ -510,6 +513,7 @@ struct Ck<'a> {
     ret: Option<Ty>,
     /// Inside an automatic task or function (§6.21).
     auto_ctx: bool,
+    in_foreach: bool,
     /// The definition is declared `automatic`.
     default_auto: bool,
     /// Declarations whose legality was already reported (a type is resolved
@@ -567,6 +571,7 @@ impl<'a> Ck<'a> {
             scoped_body: false,
             ret: None,
             auto_ctx: false,
+            in_foreach: false,
             default_auto: false,
             seen: HashSet::default(),
             params_fixed: false,
@@ -606,10 +611,14 @@ impl<'a> Ck<'a> {
     }
 
     fn lookup_var(&self, n: &str) -> Option<Ty> {
+        Some(self.var_binding(n)?.1.clone())
+    }
+
+    fn var_binding(&self, n: &str) -> Option<(&Scope, &Ty)> {
         for l in self.stack.iter().rev() {
             let s = l.get();
-            if let Some(t) = s.vars.get(n) {
-                return Some(t.clone());
+            if let Some(ty) = s.vars.get(n) {
+                return Some((s, ty));
             }
             if s.opaque {
                 return None;
@@ -1455,6 +1464,7 @@ impl<'a> Ck<'a> {
                     for dc in &d.declarators {
                         let vt = self.with_resolved_dims(t.clone(), &dc.dimensions);
                         self.declare_value(&dc.name.name, vt);
+                        self.record_array_rank(&dc.name.name, &d.data_type, dc.dimensions.len());
                         if is_nettype {
                             self.top().nettype_nets.insert(dc.name.name.clone());
                         }
@@ -3416,6 +3426,9 @@ impl<'a> Ck<'a> {
     }
 
     fn check_assign(&mut self, lv: &Expression, rv: &Expression) {
+        self.check_index_write(lv);
+        // Select expressions on the left can have side effects, e.g. a[i++].
+        self.check_index_side_effects(lv);
         self.check_const_selects(lv);
         self.check_struct_members(lv);
         self.check_tagged_union_member_write(lv);
@@ -3516,121 +3529,82 @@ impl<'a> Ck<'a> {
         out
     }
 
-    /// The root identifier name of `array` (e.g. `arr` in `arr[i]`), used to
-    /// enforce §12.7.3's ban on a foreach loop variable sharing the array's
-    /// identifier.
-    fn array_root_name(&self, e: &Expression) -> Option<String> {
+    /// §12.7.3: the loop scope can hide the unqualified head of the
+    /// array expression. In `obj.items[items]` the member is qualified,
+    /// whether parsed as a dotted Ident or a separate MemberAccess.
+    fn foreach_array_root(e: &Expression) -> Option<&str> {
         let mut cur = peel_parens(e);
         loop {
             match &cur.kind {
                 ExprKind::Index { expr, .. } => cur = peel_parens(expr),
-                ExprKind::RangeSelect(bx_range_select) => {
-                    cur = peel_parens(&bx_range_select.expr);
+                ExprKind::RangeSelect(sel) => cur = peel_parens(&sel.expr),
+                ExprKind::MemberAccess(member) if !member.scoped => {
+                    cur = peel_parens(&member.expr);
                 }
-                ExprKind::MemberAccess(bx_member_access) => cur = peel_parens(&bx_member_access.expr),
-                ExprKind::Ident(h) => return h.path.last().map(|s| s.name.name.clone()),
+                ExprKind::Ident(h) if h.root.is_none() && !h.path.iter().any(|s| s.scoped) => {
+                    return h.path.first().map(|s| s.name.name.as_str());
+                }
                 _ => return None,
             }
         }
     }
 
-    /// Scan a foreach body for a write (blocking/nonblocking assignment,
-    /// increment/decrement, operator-assign expression) to one of the
-    /// loop-index variables, which §12.7.3 makes read-only.
-    fn check_foreach_index_writes(&mut self, st: &Statement, idx: &[String]) {
-        match &st.kind {
-            StatementKind::BlockingAssign { lvalue, .. }
-            | StatementKind::NonblockingAssign { lvalue, .. } => {
-                if self.expr_writes_index(lvalue, idx) {
-                    self.report(
-                        lvalue.span,
-                        "the foreach loop index is read-only and cannot be assigned in the \
-                         body (IEEE 1800-2023 §12.7.3)"
-                            .into(),
-                    );
-                }
-            }
-            StatementKind::Expr(e) => self.expr_scan_writes_index(e, idx),
-            StatementKind::If { then_stmt, else_stmt, .. } => {
-                self.check_foreach_index_writes(then_stmt, idx);
-                if let Some(e) = else_stmt {
-                    self.check_foreach_index_writes(e, idx);
-                }
-            }
-            StatementKind::Case { items, .. } => {
-                for it in items {
-                    self.check_foreach_index_writes(&it.stmt, idx);
-                }
-            }
-            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                for s in stmts {
-                    self.check_foreach_index_writes(s, idx);
-                }
-            }
-            StatementKind::While { body, .. }
-            | StatementKind::DoWhile { body, .. }
-            | StatementKind::Repeat { body, .. }
-            | StatementKind::Forever { body }
-            | StatementKind::TimingControl { stmt: body, .. }
-            | StatementKind::Wait { stmt: body, .. } => {
-                self.check_foreach_index_writes(body, idx);
-            }
-            StatementKind::For { body, .. } => self.check_foreach_index_writes(body, idx),
-            StatementKind::Foreach { body, .. } => self.check_foreach_index_writes(body, idx),
-            _ => {}
-        }
+    fn record_array_rank(&mut self, name: &str, dt: &DataType, unpacked: usize) {
+        let packed = match dt {
+            DataType::IntegerVector { dimensions, .. } => dimensions.len(),
+            DataType::IntegerAtom { .. } => 1,
+            _ => return,
+        };
+        self.top().array_rank.insert(name.to_owned(), unpacked + packed);
     }
 
-    /// Expression-level scan for an assignment/increment of a loop index.
-    fn expr_scan_writes_index(&mut self, e: &Expression, idx: &[String]) {
-        let idx: Vec<String> = idx.iter().map(|s| s.to_string()).collect();
-        let sm = self;
-        visit_expr(e, &mut |x| match &x.kind {
-            ExprKind::AssignExpr { lvalue, .. } => {
-                if sm.expr_writes_index(lvalue, &idx) {
-                    sm.report(
-                        lvalue.span,
-                        "the foreach loop index is read-only and cannot be assigned in the \
-                         body (IEEE 1800-2023 §12.7.3)"
-                            .into(),
-                    );
-                }
-            }
+    // For expression forms the type pass otherwise skips, inspect nested
+    // assignments and increments without treating every identifier as a write.
+    fn check_index_side_effects(&mut self, expr: &Expression) {
+        if !self.in_foreach {
+            return;
+        }
+        visit_expr(expr, &mut |e| match &e.kind {
+            ExprKind::AssignExpr { lvalue, .. } => self.check_index_write(lvalue),
             ExprKind::Unary {
-                op:
-                    UnaryOp::PreIncr
-                    | UnaryOp::PreDecr
-                    | UnaryOp::PostIncr
-                    | UnaryOp::PostDecr,
+                op: UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr,
                 operand,
-            } => {
-                if sm.expr_writes_index(operand, &idx) {
-                    sm.report(
-                        operand.span,
-                        "the foreach loop index is read-only and cannot be assigned in the \
-                         body (IEEE 1800-2023 §12.7.3)"
-                            .into(),
-                    );
-                }
-            }
+            } => self.check_index_write(operand),
             _ => {}
         });
     }
 
-    /// Whether an lvalue chain is rooted at one of the loop-index variables.
-    /// Whether the lvalue is exactly one of the loop-index variables. Only a
-    /// bare write of the index itself is illegal (§12.7.3); a member write
-    /// through a handle-keyed loop var (`succ.m_state = …`) or an element
-    /// write (`arr[i] = …`) touches the object/element, not the index, so it
-    /// stays legal.
-    fn expr_writes_index(&self, e: &Expression, idx: &[String]) -> bool {
-        matches!(
-            peel_parens(e).kind,
-            ExprKind::Ident(ref h)
-                if !h.path.is_empty()
-                    && h.path[0].selects.is_empty()
-                    && idx.iter().any(|n| n == &h.path[0].name.name)
-        )
+    /// §12.7.3 makes the index binding read-only. A nearer declaration
+    /// shadows it, and a member reached through a handle is separate storage.
+    fn check_index_write(&mut self, lv: &Expression) {
+        if !self.in_foreach {
+            return;
+        }
+        match &peel_parens(lv).kind {
+            ExprKind::Index { expr, .. } => self.check_index_write(expr),
+            ExprKind::RangeSelect(sel) => self.check_index_write(&sel.expr),
+            ExprKind::StreamOp(stream) => {
+                for part in &stream.exprs {
+                    self.check_index_write(part);
+                }
+            }
+            ExprKind::Concatenation(parts) => {
+                for part in parts {
+                    self.check_index_write(part);
+                }
+            }
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                let name = &h.path[0].name.name;
+                if self.var_binding(name).is_some_and(|(s, _)| s.foreach_indices.contains(name)) {
+                    self.report(
+                        lv.span,
+                        "the foreach loop index is read-only and cannot be assigned in the \
+                         body (IEEE 1800-2023 §12.7.3)".into(),
+                    );
+                }
+            }
+            _ => {}
+        }
     }
 
     fn check_pattern_arm(&mut self, st: &Ty, pat: &Pattern, span: Span, cond_shadowed: bool) {
@@ -3754,6 +3728,7 @@ impl<'a> Ck<'a> {
                     self.check_value(&t, e, || format!("argument '{}' of '{name}'", p.name));
                 }
                 PortDirection::Output | PortDirection::Inout => {
+                    self.check_index_write(e);
                     let actual_ty = self.ty_of(peel_parens(e));
                     let p_ty = p.ty.clone();
                     let need_check = matches!(
@@ -3952,12 +3927,16 @@ impl<'a> Ck<'a> {
                 self.check_assign(lvalue, rvalue);
             }
             ExprKind::Unary { op, operand } => {
-                // §6.19.4: an enum variable shall not have `++`/`--` applied
-                // without first casting or operating in an integral type.
-                if matches!(
+                let increment = matches!(
                     op,
                     UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
-                ) && let Ty::Enum { name, .. } = self.ty_of(operand)
+                );
+                if increment {
+                    self.check_index_write(operand);
+                }
+                // §6.19.4: an enum variable shall not have `++`/`--` applied
+                // without first casting or operating in an integral type.
+                if increment && let Ty::Enum { name, .. } = self.ty_of(operand)
                 {
                     self.report(
                         operand.span,
@@ -4014,7 +3993,10 @@ impl<'a> Ck<'a> {
                     None => self.walk_value(expr, true),
                 }
             }
-            ExprKind::Ident(_) => {
+            ExprKind::Ident(h) => {
+                if h.path.iter().any(|segment| !segment.selects.is_empty()) {
+                    self.check_index_side_effects(e);
+                }
                 if self.with_head != Some(self_ptr) && self.call_func != Some(self_ptr) {
                     self.check_array_manip_call(e, value, None, e.span);
                 }
@@ -4033,7 +4015,7 @@ impl<'a> Ck<'a> {
                 self.check_pattern_against(expr, pattern, e.span);
             }
             ExprKind::SystemCall(bx_system_call1) => { let args = &bx_system_call1.args; args.iter().for_each(|x| self.walk_value(x, true)) },
-            _ => {}
+            _ => self.check_index_side_effects(e),
         }
     }
 
@@ -4480,6 +4462,7 @@ impl<'a> Ck<'a> {
     fn declare_var(&mut self, dt: &DataType, name: &str, dims: &[UnpackedDimension]) -> Ty {
         let t = with_dims(self.resolve(dt), dims);
         self.declare_value(name, t.clone());
+        self.record_array_rank(name, dt, dims.len());
         t
     }
 
@@ -4509,16 +4492,7 @@ impl<'a> Ck<'a> {
     }
 
     fn is_auto(&self, n: &str) -> bool {
-        for l in self.stack.iter().rev() {
-            let s = l.get();
-            if s.vars.contains_key(n) {
-                return s.autos.contains(n);
-            }
-            if s.opaque {
-                return false;
-            }
-        }
-        false
+        self.var_binding(n).is_some_and(|(s, _)| s.autos.contains(n))
     }
 
     /// §6.21: an automatic variable is not written by a nonblocking
@@ -5877,6 +5851,9 @@ impl<'a> Ck<'a> {
                         );
                     }
                     seen_default = seen_default || it.is_default;
+                    for pattern in it.patterns.iter().chain(it.guard.iter().map(Box::as_ref)) {
+                        self.check_index_side_effects(pattern);
+                    }
                     if let Some(p) = &it.pattern {
                         self.check_pattern_against(expr, p, it.span);
                     }
@@ -5913,9 +5890,13 @@ impl<'a> Ck<'a> {
                         } => {
                             let t = self.declare_var(data_type, &name.name, &[]);
                             self.mark_auto(&name.name);
+                            self.walk_rhs(&t, init);
                             self.check_value(&t, init, || format!("'{}'", name.name));
                         }
-                        ForInit::Assign { lvalue, rvalue } => self.check_assign(lvalue, rvalue),
+                        ForInit::Assign { lvalue, rvalue } => {
+                            self.walk_rhs(&self.ty_of(lvalue), rvalue);
+                            self.check_assign(lvalue, rvalue);
+                        }
                     }
                 }
                 if let Some(c) = condition {
@@ -5950,37 +5931,47 @@ impl<'a> Ck<'a> {
                     }
                 }
                 self.push();
-                let var_names: Vec<(&str, Span)> = vars
-                    .iter()
-                    .flatten()
-                    .map(|v| (v.name.as_str(), v.span))
-                    .collect();
+                // §12.7.3: all indices are declared in one implicit scope.
+                // A qualified member is distinct from the local index.
+                let array_name = Self::foreach_array_root(array);
+                if let ExprKind::Ident(h) = &peel_parens(array).kind
+                    && h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty()
+                    && let Some(name) = array_name
+                    && let Some(&have) = self.var_binding(name).and_then(|(s, _)| s.array_rank.get(name))
+                    && vars.len() > have
+                {
+                    self.report(array.span, format!(
+                        "foreach over '{name}' names {} loop variables, but it has {have} \
+                         dimension(s) (IEEE 1800-2023 §12.7.3)", vars.len()
+                    ));
+                }
                 for v in vars.iter().flatten() {
+                    if array_name == Some(v.name.as_str()) {
+                        self.report(
+                            v.span,
+                            format!(
+                                "foreach loop variable '{}' is the same identifier as the array \
+                                 it iterates over (IEEE 1800-2023 §12.7.3)",
+                                v.name
+                            ),
+                        );
+                    }
+                    if !self.top().foreach_indices.insert(v.name.clone()) {
+                        self.report(
+                            v.span,
+                            format!(
+                                "duplicate foreach loop variable '{}' (IEEE 1800-2023 §12.7.3)",
+                                v.name
+                            ),
+                        );
+                        continue;
+                    }
                     self.declare_value(&v.name, Ty::Unknown);
                     self.mark_auto(&v.name);
                 }
-                // §12.7.3: a loop variable must not share the identifier of
-                // the array it iterates over.
-                if let Some(arr_name) = self.array_root_name(array) {
-                    for (vn, vspan) in &var_names {
-                        if *vn == arr_name {
-                            self.report(
-                                *vspan,
-                                format!(
-                                    "foreach loop variable '{arr_name}' is the same identifier \
-                                     as the array it iterates over (IEEE 1800-2023 §12.7.3)"
-                                ),
-                            );
-                        }
-                    }
-                }
-                // §12.7.3: the implicitly-declared loop index is read-only;
-                // writing it in the body is illegal.
-                if !var_names.is_empty() {
-                    let idx: Vec<String> = var_names.iter().map(|(n, _)| (*n).to_string()).collect();
-                    self.check_foreach_index_writes(body, &idx);
-                }
+                let saved = std::mem::replace(&mut self.in_foreach, true);
                 self.walk_stmt(body);
+                self.in_foreach = saved;
                 self.pop();
             }
             StatementKind::While { condition, body }
@@ -5988,10 +5979,25 @@ impl<'a> Ck<'a> {
                 self.walk_expr(condition);
                 self.walk_stmt(body);
             }
-            StatementKind::Repeat { body, .. }
-            | StatementKind::Forever { body }
-            | StatementKind::TimingControl { stmt: body, .. }
-            | StatementKind::Wait { stmt: body, .. } => self.walk_stmt(body),
+            StatementKind::Repeat { count, body }
+            | StatementKind::Wait { condition: count, stmt: body } => {
+                self.walk_expr(count);
+                self.walk_stmt(body);
+            }
+            StatementKind::Forever { body }
+            | StatementKind::RsAction { body }
+            | StatementKind::TimingControl { stmt: body, .. } => self.walk_stmt(body),
+            StatementKind::Assertion(a) => {
+                self.walk_expr(&a.expr);
+                for action in a.action.iter().chain(&a.else_action) {
+                    self.walk_stmt(action);
+                }
+            }
+            StatementKind::WaitOrder { pass, fail, .. } => {
+                for action in pass.iter().chain(fail) {
+                    self.walk_stmt(action);
+                }
+            }
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
                 self.push();
                 for st in stmts {
@@ -6022,6 +6028,7 @@ impl<'a> Ck<'a> {
                     } else {
                         self.declare_value(&d.name.name, vt);
                     }
+                    self.record_array_rank(&d.name.name, data_type, d.dimensions.len());
                     if auto {
                         self.mark_auto(&d.name.name);
                     }

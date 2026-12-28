@@ -333,6 +333,18 @@ impl Simulator {
         ctx_width: u32,
         unsigned_context: bool,
     ) -> Value {
+        // §14.3: an element of an unpacked-array clockvar (`cb.sig[i]`), or a
+        // member of one, reads the element's sample (`tick_clocking_blocks`).
+        if !self.clocking_array_leaves.is_empty() {
+            let sampled = match &expr.kind {
+                ExprKind::Index { expr: base, index } => self.clocking_array_elem_read(base, index),
+                ExprKind::MemberAccess(_) => self.clocking_array_member_read(expr),
+                _ => None,
+            };
+            if let Some(v) = sampled {
+                return v;
+            }
+        }
         // §8.25.1: an element (or element field) of a package-qualified
         // class's static collection (`p::lib::seqs[i]`,
         // `p::lib::grid[i][j]`, `p::lib::seqs[i].field`). Rebuild the
@@ -483,6 +495,13 @@ impl Simulator {
             ExprKind::SystemCall(bx_system_call) if bx_system_call.name == SVA_SIG_MARKER => {let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
                 return self.sva_sig_read(args);
             }
+            // §16.9.11 / §16.13.5: a `triggered` / `matched` application
+            // in a boolean context reads its end-point site.
+            ExprKind::SystemCall(bx_system_call)
+                if bx_system_call.name == SEQ_ENDPOINT_MARKER =>
+            {
+                return self.seq_endpoint_marker_value(&bx_system_call.args);
+            }
             ExprKind::SystemCall(bx_system_call1) if bx_system_call1.name == VM_INDEX_MARKER => {let _name = &bx_system_call1.name;
                 return self.vm_store_index.clone();
             }
@@ -513,6 +532,11 @@ impl Simulator {
                 }
                 if let Some(frozen) = self.freeze_member_read_selects(expr) {
                     return self.eval_expr_ctx_inner(&frozen, ctx_width, unsigned_context);
+                }
+                if self.has_any_assoc_arrays()
+                    && let Some(value) = self.read_assoc_field(base, member)
+                {
+                    return value;
                 }
                 if !self.local_stack.is_empty()
                     && let Some(v) = self.frame_handle_path_read(expr)
@@ -1036,6 +1060,11 @@ impl Simulator {
                         return v;
                     }
                 }
+                if !self.clocking_array_leaves.is_empty()
+                    && let Some(v) = self.clocking_array_member_read(expr)
+                {
+                    return v;
+                }
                 // §13.5.2: a selected read through a `ref` formal reads the
                 // caller's actual (see `ref_formal_redirect_hier`).
                 if self.ref_redirect_possible() {
@@ -1310,6 +1339,7 @@ impl Simulator {
                 if hier.path.len() == 2
                     && hier.path[1].selects.is_empty()
                     && !self.module.classes.is_empty()
+                    && !self.starts_with_class(hier)
                     && self
                         .class_member_names()
                         .statics
@@ -1441,8 +1471,15 @@ impl Simulator {
                     && self.bare_name_is_class_channel(hier.path[0].name.name.as_str())
                 {
                     let head = hier.path[0].name.name.as_str();
+                    // §8.23: `C::p.x` starts at the static property of the
+                    // class, not at the variable `C`.
+                    let first = if self.starts_with_class(hier) { 2 } else { 1 };
                     let head_handle = if head == "this" {
                         self.this_stack.last().copied().flatten()
+                    } else if first == 2 {
+                        self.static_prop_key(head, &hier.path[1].name.name)
+                            .and_then(|key| self.class_statics.get(&key)?.to_u64())
+                            .and_then(|h| usize::try_from(h).ok())
                     } else {
                         self.eval_ident_handle(head)
                     };
@@ -1451,11 +1488,11 @@ impl Simulator {
                         let last = hier.path.len() - 1;
                         // (owner, property) when the final hop holds null.
                         let mut null_in: Option<(usize, &str)> = None;
-                        for (k, seg) in hier.path[1..last].iter().enumerate() {
+                        for (k, seg) in hier.path[..last].iter().enumerate().skip(first) {
                             if !ok {
                                 break;
                             }
-                            if k == last - 2 {
+                            if k == last - 1 {
                                 null_in = Some((h, seg.name.name.as_str()));
                             }
                             // §8.9: a static property is a hop too.
@@ -1722,7 +1759,9 @@ impl Simulator {
                     // the declared default instead (e.g.
                     // `object_registry#(T,"base_class")::get_type_name()`
                     // must return the string param `Tname`, not `<unknown>`).
-                    if let Some(v) = self.resolve_value_param_from_spec(name) {
+                    if self.plain_constant_scope(name).is_none()
+                        && let Some(v) = self.resolve_value_param_from_spec(name)
+                    {
                         return v;
                     }
                     // §6.19: an enum member declared in THIS class (or an
@@ -1898,6 +1937,13 @@ impl Simulator {
                     }
                     if hier.path.len() == 2 {
                         let prop = &hier.path[1].name.name;
+                        if !hier.path[1].scoped && hier.path[0].selects.is_empty()
+                            && !self.module.classes.is_empty()
+                            && let Some(class) = self.class_of_var(&hier.path[0].name.name)
+                            && let Some(value) = self.class_enum_member(&class, prop)
+                        {
+                            return value;
+                        }
                         // §8.25: the leading segment may be a class TYPE
                         // PARAMETER (e.g. `T::m_type_name` inside a
                         // parameterized-class method). Resolve it
@@ -2552,6 +2598,14 @@ impl Simulator {
                 }
             }
             ExprKind::Binary { op, left, right } => {
+                // §6.23 Type operator comparisons use matching types.
+                if matches!(op, BinaryOp::Eq | BinaryOp::Neq | BinaryOp::CaseEq | BinaryOp::CaseNeq)
+                    && let Some(lhs) = self.type_operator_operand(left)
+                    && let Some(rhs) = self.type_operator_operand(right)
+                {
+                    let negated = matches!(op, BinaryOp::Neq | BinaryOp::CaseNeq);
+                    return Value::from_u64((self.pattern_type_matches(&lhs, &rhs) ^ negated) as u64, 1);
+                }
                 if matches!(op, BinaryOp::Add | BinaryOp::Sub)
                     && let Some(value) =
                         self.plain_literal_add_sub(*op, left, right, ctx_width, unsigned_context)
@@ -3562,7 +3616,13 @@ impl Simulator {
                         // §11.4.14.1: an unpacked struct streams its members
                         // in declaration order.
                         if let Some((name, su)) = self.stream_struct_operand(p) {
-                            pieces.push(self.stream_struct_bits(&name, &su));
+                            // §6.24.3: a dynamically sized member streams
+                            // its current contents, not one leaf.
+                            pieces.push(if self.struct_streams_member_wise(&su, 0) {
+                                self.struct_member_stream_packed(p, &su)
+                            } else {
+                                self.stream_struct_bits(&name, &su)
+                            });
                             continue;
                         }
                         // An array, a collection or a class object may hold
@@ -3811,11 +3871,6 @@ impl Simulator {
                             return v;
                         }
                     }
-                }
-                // §14.3: `cb.sig[i]` on an unpacked-array clockvar reads the
-                // element's sample (see `tick_clocking_blocks`).
-                if let Some(v) = self.clocking_array_elem_read(expr, index) {
-                    return v;
                 }
                 // §14.13 (#1850): packed element/bit select of a clocking-block
                 // input (`cb.pc[1]`, `cb.pc[1][12]`, `cb.asc[1]`) inside a
@@ -4329,7 +4384,7 @@ impl Simulator {
                 if let Some(row) = first_coll_row.as_deref() {
                     if self.has_dynamic_array(row) {
                         // §7.4.6: an x/z index reads the element default.
-                        let j = self.eval_expr(index).to_i64().unwrap_or(-1);
+                        let j = self.eval_coll_index(row, index).to_i64().unwrap_or(-1);
                         // §7.10.1: past the row's size the element does not
                         // exist; a shrink leaves the old cells in the store.
                         if self
@@ -4379,7 +4434,7 @@ impl Simulator {
                         return self.assoc_read_expr(&cn, &cn, index, ctx_width);
                     }
                     // §11.5.1: an x/z index reads x.
-                    let Some(i) = self.eval_expr(index).to_index() else {
+                    let Some(i) = self.eval_coll_index(&cn, index).to_index() else {
                         return Value::new(ctx_width.max(1));
                     };
                     return self

@@ -821,15 +821,19 @@ impl Simulator {
     /// Whether `rename_nested_shadowed` may rename anything in `stmt`: some
     /// collection local named like a claimed name or like an earlier local
     /// of the body (a read-only scan, so a body without one is not cloned).
-    pub(super) fn shadow_rename_possible(stmt: &Statement, claims: &dyn Fn(&str) -> bool) -> bool {
+    pub(super) fn shadow_rename_possible(stmts: &[Statement], claims: &dyn Fn(&str) -> bool) -> bool {
         let mut seen: Vec<&str> = Vec::new();
         let mut hit = false;
-        Self::for_each_decl_name(stmt, &mut |n, dims| {
-            if dims && !hit && (seen.contains(&n) || claims(n)) {
-                hit = true;
-            }
-            seen.push(n);
-        });
+        // The subroutine's outer declarations and inner blocks are
+        // siblings in its item list. Keep their names across statements.
+        for stmt in stmts {
+            Self::for_each_decl_name(stmt, &mut |n, dims| {
+                if dims && !hit && (seen.contains(&n) || claims(n)) {
+                    hit = true;
+                }
+                seen.push(n);
+            });
+        }
         hit
     }
 
@@ -1184,7 +1188,7 @@ impl Simulator {
         fn constraint_exprs(item: &ConstraintItem, f: &mut dyn FnMut(&Expression)) {
             use crate::ast::decl::{ConstraintRange, DistWeight};
             match item {
-                ConstraintItem::Expr(e) => f(e),
+                ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => f(e),
                 ConstraintItem::Inside {
                     expr,
                     range,
@@ -2247,7 +2251,34 @@ impl Simulator {
                 }
             }
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                stmts.iter().for_each(walk)
+                // §6.19: a packed bound can depend on an enumerator
+                // introduced by an earlier typedef in this lexical block.
+                // Hoisting before the typedef would pick up an outer value.
+                // A typedef in a sibling block must not suppress hoisting.
+                let mut enum_names = Vec::new();
+                for child in stmts {
+                    if let StatementKind::Typedef(td) = &child.kind
+                        && let DataType::Enum(e) = &td.data_type
+                    {
+                        enum_names.extend(e.members.iter().map(|m| m.name.name.as_str()));
+                    }
+                    if !enum_names.is_empty()
+                        && let StatementKind::VarDecl { data_type, .. } = &child.kind
+                        && let DataType::IntegerVector { dimensions, .. }
+                            | DataType::Implicit { dimensions, .. }
+                            | DataType::TypeReference { dimensions, .. } = data_type
+                        && dimensions.iter().any(|dim| match dim {
+                            crate::ast::types::PackedDimension::Range { left, right, .. } => {
+                                enum_names.iter().any(|n| Self::expr_may_name(left, n)
+                                    || Self::expr_may_name(right, n))
+                            }
+                            _ => false,
+                        })
+                    {
+                        continue;
+                    }
+                    walk(child);
+                }
             }
             StatementKind::If {
                 then_stmt,
@@ -5086,6 +5117,7 @@ impl Simulator {
                 value,
                 resolved_id: None,
                 slow: Some(Box::new(NbaSlow {
+                    specialization: self.current_spec.clone(),
                     elements: None,
                     root_frame: None,
                     lhs: key.is_none().then(|| root.into_owned()),
@@ -5228,10 +5260,12 @@ impl Simulator {
                 if let Some(h) = slow.this_handle {
                     self.this_stack.push(Some(h));
                 }
+                let previous_spec = std::mem::replace(&mut self.current_spec, slow.specialization.clone());
                 if let Some(ref cls) = slow.class_context {
                     self.class_context_stack.push(Some(cls.clone()));
                 }
                 self.partial_nba_signal_ids(lhs, &mut ids);
+                self.current_spec = previous_spec;
                 if slow.class_context.is_some() {
                     self.class_context_stack.pop();
                 }
@@ -5762,6 +5796,7 @@ impl Simulator {
             if let Some(h) = slow.this_handle {
                 self.this_stack.push(Some(h));
             }
+            let previous_spec = std::mem::replace(&mut self.current_spec, slow.specialization);
             if let Some(ref cls) = slow.class_context {
                 self.class_context_stack.push(Some(cls.clone()));
             }
@@ -5828,6 +5863,7 @@ impl Simulator {
             if pushed_root {
                 self.pop_local_frame();
             }
+            self.current_spec = previous_spec;
             if slow.class_context.is_some() {
                 self.class_context_stack.pop();
             }
@@ -7689,7 +7725,10 @@ impl Simulator {
         if merged == self.signal_table[id] {
             self.cancel_delayed(id);
         } else {
-            self.schedule_delayed_transition(id, merged, delay, None, None, hdl);
+            // §28.16: the slice driver has already chosen the edge delay.
+            // Re-evaluating the merged vector can turn a falling bit into
+            // a rise when a neighboring bit is still high.
+            self.schedule_delayed_transition(id, merged, delay, None, Some((None, None)), hdl);
             if !self.module_paths.as_ref().is_some_and(|mp| mp.table_of(id).is_some()) {
                 // Scheduling left `id` exactly one pending update.
                 if let Some(k) = self.delayed_updates.first_of(id) {
@@ -8225,7 +8264,7 @@ impl Simulator {
                 && self.toggled_clock_positions.is_empty()
                 && self.event_waiters.is_empty()
                 && self.event_waiters.early_woken.is_empty()
-                && self.cg_event_waiters.is_empty()
+                && self.cg_event_waiters.is_empty() && self.cg_member_waiters.is_empty()
                 && self.small_edge_pass_ok(&[])
             {
                 if self.edge_pass_depth < super::edges::EDGE_PASS_DEPTH_LIMIT && self.event_measure

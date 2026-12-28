@@ -173,12 +173,14 @@ impl Simulator {
         // consumes this to maintain `clocking_snapshots`.
         let mut bound_mirrors: Vec<(String, Expression)> = Vec::new();
         let mut two_state_mirrors: Vec<String> = Vec::new();
+        let mut element_mirrors: Vec<(String, u32)> = Vec::new();
         for (cb_name, cd) in self.module.clocking_blocks.iter() {
             let clk = cd.clock_signal.as_ref().map(|i| i.name.clone());
             let edge = match cd.clock_edge {
                 Some(crate::ast::stmt::Edge::Negedge) => EdgeKind::Negedge,
                 Some(crate::ast::stmt::Edge::Edge) => EdgeKind::LsbEdge,
-                _ => EdgeKind::Posedge,
+                Some(crate::ast::stmt::Edge::Posedge) => EdgeKind::Posedge,
+                None => EdgeKind::AnyEdge,
             };
             if let Some(clk) = clk {
                 // §14.3 renaming: the meta/snapshot key on the RESOLVED NET;
@@ -259,12 +261,29 @@ impl Simulator {
                     bound_exprs.insert(s.name.name.clone(), (e.clone(), ops));
                 }
                 for (s, (net, is_input)) in cd.signals.iter().zip(&sigs) {
-                    if *is_input
-                        && let Some(&id) = self.signal_name_to_id.get(net.as_str())
-                        && self.signal_two_state.get(id).copied().unwrap_or(false)
+                    if !*is_input {
+                        continue;
+                    }
+                    let elems = self.clocking_array_elems(net);
+                    if elems.is_some() {
+                        let vis = s.name.name.as_str();
+                        self.clocking_array_leaves
+                            .insert(vis.rsplit('.').next().unwrap_or(vis).to_string());
+                    }
+                    for (select, net) in
+                        elems.unwrap_or_else(|| vec![(String::new(), net.clone())])
                     {
-                        two_state_mirrors
-                            .push(format!("{}{}.{}", CB_SAMPLE_PREFIX, cb_name, s.name.name));
+                        let Some(&id) = self.signal_name_to_id.get(net.as_str()) else {
+                            continue;
+                        };
+                        let mirror =
+                            format!("{}{}.{}{}", CB_SAMPLE_PREFIX, cb_name, s.name.name, select);
+                        if !select.is_empty() {
+                            element_mirrors.push((mirror.clone(), self.signal_widths[id]));
+                        }
+                        if self.signal_two_state.get(id).copied().unwrap_or(false) {
+                            two_state_mirrors.push(mirror);
+                        }
                     }
                 }
                 for (name, (e, _)) in &bound_exprs {
@@ -374,6 +393,49 @@ impl Simulator {
                 self.clocking_prev_clock.insert(cb_name.clone(), 2);
                 self.clocking_snapshots
                     .insert(cb_name.clone(), HashMap::default());
+            }
+        }
+        // §14.3, §14.13: a clocking event on another block's input
+        // (`clocking c2 @(posedge c1.a);`), and an input bound to one, follow
+        // that input's sample. Each key is looked up from the scope that
+        // declares the block.
+        let mut sampled_nets: Vec<(String, String, String)> = Vec::new();
+        for (cb, (clk, sigs)) in &self.clocking_meta {
+            let named = match &self.default_clocking_cb {
+                Some(n) if cb.starts_with("__xz_default_clocking") => n.as_str(),
+                _ => cb.as_str(),
+            };
+            let scope = named.rsplit_once('.').map(|(s, _)| s);
+            for net in sigs.iter().filter(|s| s.1).map(|s| &s.0).chain([clk]) {
+                if let Some(mirror) = self.clocking_net_sample(net, scope) {
+                    sampled_nets.push((cb.clone(), net.clone(), mirror));
+                }
+            }
+        }
+        for (cb, net, mirror) in sampled_nets {
+            let Some((clk, sigs)) = self.clocking_meta.get_mut(&cb) else {
+                continue;
+            };
+            if *clk == net {
+                clk.clone_from(&mirror);
+            }
+            for (n, _) in sigs.iter_mut().filter(|(n, _)| *n == net) {
+                n.clone_from(&mirror);
+            }
+            if let Some(aliases) = self.clocking_sig_alias.get_mut(&cb) {
+                for n in aliases.values_mut().filter(|n| **n == net) {
+                    n.clone_from(&mirror);
+                }
+            }
+        }
+        // §14.3: an array's elements get their cells after the mirrors, whose
+        // widths follow here.
+        for (hidden, w) in element_mirrors {
+            if let Some(&id) = self.signal_name_to_id.get(hidden.as_str())
+                && self.signal_widths[id] != w
+            {
+                self.signal_widths[id] = w;
+                self.signal_table[id] = Value::new(w);
             }
         }
         // §14.5: the `@(cb.sum)` mirror of an expression-bound input takes
@@ -627,6 +689,7 @@ impl Simulator {
         // access (a single declarer further up the chain) is not a collision
         // and keeps the bare, shared store the runtime relies on.
         // `module.classes` is fully populated here.
+        let outer_names = self.names_declared_outside_classes();
         let mut colliding_names: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let name_counts: std::collections::HashMap<String, Vec<String>> = self
@@ -652,10 +715,30 @@ impl Simulator {
             let mut uniq: Vec<&String> = classes.iter().collect();
             uniq.sort();
             uniq.dedup();
-            if uniq.len() >= 2 {
+            // A variable declared outside every class owns the bare name.
+            if uniq.len() >= 2 || outer_names.contains(nm) {
                 colliding_names.insert(nm.to_string());
             }
         }
+        let mut clashing: HashSet<String> = colliding_names.iter().cloned().collect();
+        for cd in self.module.classes.values() {
+            for nm in cd
+                .assoc_properties
+                .keys()
+                .chain(cd.queue_properties.keys())
+                .chain(cd.array_properties.keys())
+                .chain(cd.array_nd_properties.keys())
+                .chain(cd.properties.keys())
+            {
+                if !clashing.contains(nm) && outer_names.contains(nm) {
+                    clashing.insert(nm.clone());
+                }
+            }
+        }
+        for nm in &clashing {
+            self.pkg_ambiguous_filter |= super::write_tracking::shape_bits(nm);
+        }
+        self.clashing_class_colls = clashing;
         self.colliding_static_colls = colliding_names.iter().cloned().collect();
         self.colliding_static_colls_ready = true;
         let mut static_cols = Vec::new();
@@ -685,9 +768,13 @@ impl Simulator {
                     cd.queue_property_names.contains(name),
                     cd.prop_coll_shapes.get(name).cloned(),
                     cd.array_prop_decl_dims.get(name).cloned(),
-                    is_assoc
-                        .then(|| self.class_prop_elem_type(cd, name).cloned())
-                        .flatten(),
+                    (*is_assoc
+                        || cd
+                            .prop_coll_shapes
+                            .get(name)
+                            .is_some_and(|s| s.dims.len() >= 2))
+                    .then(|| self.class_prop_elem_type(cd, name).cloned())
+                    .flatten(),
                     cd.queue_property_bounds.get(name).and_then(|bound| {
                         super::elaborate::const_eval_i64_with_params(
                             bound,
@@ -756,6 +843,11 @@ impl Simulator {
         for (name, is_assoc, width, is_str, is_queue, shape, declared_dims, elem_type, capacity) in
             static_cols
         {
+            // A variable outside the class keeps its own shape.
+            let outer_variable = self.module.var_decl_types.get(&name).is_some()
+                || self.module.queue_vars.contains(&name)
+                || self.module.dynamic_arrays.contains(&name)
+                || self.has_array_entry(&name);
             if is_queue {
                 class_metadata!(self.module.queue_vars, insert(name.clone()));
                 if let Some(capacity) = capacity {
@@ -778,6 +870,18 @@ impl Simulator {
             } else {
                 class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
                 class_metadata!(self.module.arrays, entry(name.clone())).or_insert((0, 63, width));
+                // §7.4.5, §8.9: so do rows that are collections themselves
+                // (`static int q[$][$]`).
+                if let Some(shape) = &shape
+                    && shape.dims.len() >= 2
+                    && !outer_variable
+                {
+                    class_metadata!(self.module.coll_shapes, entry(name.clone()))
+                        .or_insert_with(|| shape.clone());
+                    if let Some(dt) = elem_type {
+                        self.module.var_decl_types.entry(name.clone()).or_insert(dt);
+                    }
+                }
                 if let Some(shape) = shape
                     && let Some((_, tail)) = shape.dims.split_first()
                     && let Some(mut dims) = tail
@@ -990,7 +1094,7 @@ impl Simulator {
                 _ => (false, None),
             };
             if let Some(items) = assoc_items {
-                self.assign_class_assoc_pattern(&store, width, &items);
+                self.assign_assoc_pattern_of_type(&store, width, &items, elem_type);
             } else if pattern && !is_assoc {
                 self.populate_queue_from_init(&store, &init, elem_type);
             } else {
@@ -1099,6 +1203,9 @@ impl Simulator {
             // each specialization is first instantiated (see
             // `instantiate_class_with_type_args`).
             if self.class_is_parameterized(&cn) {
+                continue;
+            }
+            if self.initialize_static_struct(&cn, &prop, &init) {
                 continue;
             }
             // A STATIC mailbox/semaphore with `= new()` (e.g. class
@@ -1801,6 +1908,7 @@ impl Simulator {
         // continuously assigned variable. The procedural watches read theirs
         // when they register.
         self.capture_sampled_defaults();
+        self.capture_clocking_levels();
         // §16.14.6: the clocks whose time-step start a procedural concurrent
         // assertion's registration reads.
         self.collect_sva_clock_watch();
@@ -2583,6 +2691,9 @@ impl Simulator {
             // each specialization is first instantiated (see
             // `instantiate_class_with_type_args`).
             if self.class_is_parameterized(&cn) {
+                continue;
+            }
+            if self.initialize_static_struct(&cn, &prop, &init) {
                 continue;
             }
             // A STATIC mailbox/semaphore with `= new()` (e.g. class

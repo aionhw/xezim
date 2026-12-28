@@ -71,11 +71,15 @@ impl Simulator {
     /// `parse_format_template` admits — each arm calls the SAME value-level
     /// cores the AST spec arms call.
     pub(super) fn exec_format(f: &super::bytecode::FormatData, regs: &[Value]) -> Value {
-        Value::from_string(&Self::exec_format_text(f, regs))
+        Value::from_string(&Self::exec_format_text(f, regs, None))
     }
 
     /// The text `exec_format` fills in.
-    pub(super) fn exec_format_text(f: &super::bytecode::FormatData, regs: &[Value]) -> String {
+    pub(super) fn exec_format_text(
+        f: &super::bytecode::FormatData,
+        regs: &[Value],
+        sim: Option<&Self>,
+    ) -> String {
         use super::bytecode::FmtSeg;
         let mut out = String::new();
         let mut ai = 0usize;
@@ -148,9 +152,20 @@ impl Simulator {
                     left,
                     zero,
                     str_valued,
+                    scoped_clock,
                 } => {
-                    let v = &regs[f.args[ai] as usize];
-                    ai += 1;
+                    // §3.14.2.3: package clocks use the declaration's time unit.
+                    let clock;
+                    let v = if let Some((exp, w)) = scoped_clock {
+                        clock = Value::from_u64(
+                            sim.expect("console clock").rounded_time_in_unit(*exp),
+                            *w,
+                        );
+                        &clock
+                    } else {
+                        ai += 1;
+                        &regs[f.args[ai - 1] as usize]
+                    };
                     // §6.12.2: an integral letter prints a real as an integer.
                     let conv;
                     let v = if v.is_real && matches!(spec, 'd' | 'b' | 'h' | 'x' | 'o' | 'c') {
@@ -205,6 +220,21 @@ impl Simulator {
                         }
                     };
                     match spec {
+                        't' => {
+                            let sim = sim.expect("console time format");
+                            let (body, default_width) = match scoped_clock {
+                                Some((exp, _)) => sim.format_time_parts_in(v, *exp),
+                                None => sim.format_time_parts(v),
+                            };
+                            pad(
+                                &mut out,
+                                body,
+                                width.map_or(default_width, |n| n as usize),
+                                *left,
+                                *zero,
+                                false,
+                            );
+                        }
                         'd' => {
                             let core = v.to_dec_string();
                             let w = match width {
@@ -769,6 +799,14 @@ impl Simulator {
                 }
             };
             if on == Some(false) {
+                continue;
+            }
+            if let ExprKind::SystemCall(call) = &value.kind
+                && call.name == "$__tranif_charge"
+                && call.args.len() == 8
+            {
+                let (resolved, level) = self.switch_charge(&call.args);
+                out.push((level, level, on, resolved));
                 continue;
             }
             let v = self.eval_expr_ctx(value, w);
@@ -1342,6 +1380,80 @@ impl Simulator {
             }
         }
         None
+    }
+
+    /// §7.2.1, §7.4.1: how the declared range of the integral property
+    /// `prop` of `class_name` places a select through a handle, where `w` is
+    /// its fixed width when known (`class_prop_width_fixed`):
+    /// `Some(Some((left, right)))` for a vector of one packed dimension
+    /// (`logic [8:1]`) and `[w-1:0]` for an integral type with no packed
+    /// dimension; `Some(None)` for a vector declared `[L:0]` whose width is
+    /// fixed per specialization, whose labels count from 0 in each. None for
+    /// any other type: more than one packed dimension, a packed array of
+    /// structs, a real or a string.
+    pub(super) fn class_prop_range(
+        &self,
+        class_name: &str,
+        prop: &str,
+        w: Option<u32>,
+    ) -> Option<Option<(i64, i64)>> {
+        use crate::ast::types::PackedDimension;
+        use crate::elaborate::const_eval_i64_with_params as eval;
+        let owners = self.prop_owners(class_name);
+        let (_, cd) = owners.get(prop)?;
+        let sig = cd.properties.get(prop)?;
+        if sig.is_real || cd.string_properties.contains(prop) {
+            return None;
+        }
+        // Through typedefs to the type the property is, as long as none on
+        // the way adds dimensions of its own.
+        let mut dt = self.class_prop_decl_type(cd, prop)?;
+        for _ in 0..16 {
+            let DataType::TypeReference {
+                name,
+                dimensions,
+                type_args,
+                ..
+            } = dt
+            else {
+                break;
+            };
+            if !dimensions.is_empty() || !type_args.is_empty() {
+                return None;
+            }
+            dt = if name.has_scope() {
+                crate::compiler::elaborate::lookup_scoped_type(name, &self.module.typedef_types)?
+            } else {
+                self.module.typedef_types.get(&name.name.name)?
+            };
+        }
+        let zero_based = |w: u32| (w > 0).then_some(Some((i64::from(w) - 1, 0)));
+        match dt {
+            DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. } => {
+                match dimensions.as_slice() {
+                    [] => Some(Some((0, 0))),
+                    [PackedDimension::Range { left, right, .. }] => {
+                        match (eval(left, None), eval(right, None), w) {
+                            (Some(l), Some(r), w) => (w
+                                .is_none_or(|w| l.abs_diff(r) + 1 == u64::from(w)))
+                            .then_some(Some((l, r))),
+                            (None, Some(0), Some(w)) => zero_based(w),
+                            (None, Some(0), None) => Some(None),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            DataType::IntegerAtom { .. } => zero_based(crate::elaborate::resolve_type_width(
+                dt,
+                None,
+                Some(&self.module.typedefs),
+            )),
+            DataType::Enum(_) => zero_based(w?),
+            DataType::Struct(su) if su.packed => zero_based(w?),
+            _ => None,
+        }
     }
 
     /// `class_prop_width_impl`'s answer when it cannot depend on the instance
@@ -2179,5 +2291,46 @@ mod real_format_tests {
         ] {
             check(x);
         }
+    }
+}
+
+impl Simulator {
+    /// §6.6.4.1: charge size breaks ties only while both drivers float.
+    /// Return the strength of bit zero for %v as well as the resolved bits.
+    pub(super) fn switch_charge(&mut self, args: &[Expression]) -> (Value, i8) {
+        let own = self.eval_expr(&args[0]);
+        let peer = self.eval_expr(&args[1]);
+        let ctl = self.eval_expr(&args[2]).get_bit(0);
+        let active = self.eval_expr(&args[3]).get_bit(0);
+        let levels = [
+            self.eval_expr(&args[4]).to_u64().unwrap_or(0) as i8,
+            self.eval_expr(&args[5]).to_u64().unwrap_or(0) as i8,
+        ];
+        let raw = [self.eval_expr(&args[6]), self.eval_expr(&args[7])];
+        let mut value = Value::zero(own.width.max(peer.width).max(1));
+        let mut strength = 0;
+        for i in 0..value.width as usize {
+            let a = own.get_bit(i);
+            let b = peer.get_bit(i);
+            let driven = |k: usize| raw[k].get_bit(i) != LogicBit::Z;
+            let rank = |k: usize| if driven(k) { 6 } else { levels[k] };
+            let (connected, level) = match rank(0).cmp(&rank(1)) {
+                std::cmp::Ordering::Greater => (a, rank(0)),
+                std::cmp::Ordering::Less => (b, rank(1)),
+                std::cmp::Ordering::Equal => (if a == b { a } else { LogicBit::X }, rank(0)),
+            };
+            let (bit, level) = if ctl == active {
+                (connected, level)
+            } else if matches!(ctl, LogicBit::X | LogicBit::Z) && connected != a {
+                (LogicBit::X, level)
+            } else {
+                (a, rank(0))
+            };
+            value.set_bit(i, bit);
+            if i == 0 {
+                strength = level;
+            }
+        }
+        (value, strength)
     }
 }

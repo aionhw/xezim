@@ -239,7 +239,7 @@ fn design_cache_key_for(
     // packed shape keeps its own net; re-elaborate designs cached before
     // the shape guard (core #461).
     hash.text("port-actual-packed-shape-guard-v1");
-    hash.text("constant-enum-cast-width-and-lazy-nettype-array-drivers-v1");
+    hash.text("constant-enum-cast-width-and-lazy-nettype-array-drivers-v2");
     // Re-elaborate designs validated before duplicate package/typedef/interface
     // diagnostics (§3.13, §6.18, §25.3, §26.2) were added.
     hash.text("qualified-package-array-storage-and-pr-validation-v3");
@@ -247,6 +247,7 @@ fn design_cache_key_for(
     hash.text("scoped-value-parameter-types-v2");
     // §11.2.1/§27.5: validate folded indices in package parameter generate conditions.
     hash.text("scoped-generate-constant-selects-v1");
+    hash.text("constant-methods-v1");
     // §6.8/§7.2.1: cached initial values include the state domain of packed members.
     hash.text("packed-struct-member-array-defaults-v1");
     // §6.10/§26.3: cached instance port connections retain their enum label binding.
@@ -254,6 +255,7 @@ fn design_cache_key_for(
     // §26.3: cached expressions retain the scope of imported enum members.
     hash.text("imported-enum-value-scope-v1");
     hash.text("unpacked-concat-packed-elements-v1");
+    hash.text("macro-string-quotes-v1");
     hash.text("static-initializers-for-collections-of-fixed-rows-v1");
     // §3.12.1, §20.6.2: re-elaborate library units and implicit port widths.
     hash.text("library-unit-and-implicit-port-widths-v1");
@@ -274,6 +276,7 @@ fn design_cache_key_for(
     // scopes foreach/for-init loop variables (and scans case patterns), so
     // it rejects some designs an older entry accepted — re-lint them.
     hash.text("static-method-loop-shadow-lint-v1");
+    hash.text("udp-terminals-v1");
     // §21.2.1.3: prepared bytecode's `$sformatf` segments carry a zero-pad flag.
     hash.text("format-template-zero-pad-v1");
     // Refresh nested definitions, named generate ports, array defaults and
@@ -281,6 +284,7 @@ fn design_cache_key_for(
     hash.text("nested-definitions-array-ports-resistive-drivers-v1");
     hash.text("nested-interface-clocks-constant-members-array-conditionals-v1");
     hash.text("constant-arithmetic-and-associative-keys-v1");
+    hash.text("event-actuals-v1");
     // §7.4.2, §8.9: a static class array records the direction of every dimension.
     hash.text("declared-queries-and-conditional-types-v1");
     // Annex E: modules carry the delay mode of their `delay_mode_*` directive.
@@ -289,6 +293,8 @@ fn design_cache_key_for(
     hash.text("class-receiver-validation-v1");
     // §33.4: a configuration named as the top binds the design it configures.
     hash.text("config-declarations-v1");
+    // §23.8: a hierarchical name's first scope is searched upward only.
+    hash.text("upward-path-heads-v1");
     hash.text(env!("CARGO_PKG_VERSION"));
     hash.text(&config.semantic_salt);
     hash.bytes(&xezim_core::elaborate::max_packed_width().to_le_bytes());
@@ -327,6 +333,7 @@ fn design_cache_key_for(
     // explicit `--keywords` choice. The text invalidates entries cached
     // before the per-file mode (v2: the `.v` default is 1364-2005).
     hash.text("per-file-language-mode-v2");
+    hash.text("property-precedence-v1");
     hash.bytes(&[sv_parser::lexer::scanner::language_mode_override_key()]);
     // The macros a `-v`/`-y` library file starts from select its `ifdef`
     // branches and expand its macro uses.
@@ -1757,13 +1764,16 @@ fn simulate_multi_inner(
             .map_err(|e| format!("Cannot read SDF file '{}': {}", sdf_path, e))?;
         let sdf = xezim_core::sdf::parse_sdf(&sdf_content)
             .map_err(|e| format!("SDF parse error in '{}': {}", sdf_path, e))?;
+        drop(sdf_content);
         let select = sdf_select.unwrap_or(xezim_core::sdf::DelaySelect::Typ);
         // SDF values scale to the simulation tick (the finest precision in
         // the design), like every other delay.
         let annotation = sim.resolve_sdf(sdf, select, None);
         sim.sdf_annotation = Some(annotation);
+        rss_trace("SDF file read");
     }
     sim.compile();
+    sim.sdf_annotation = None;
     rss_trace("compiled");
     // A compile-time failure (e.g. §6.18 illegal non-class to class-handle
     // assignment) aborts before any block is scheduled; surface it as `Err` so

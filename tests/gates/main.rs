@@ -31,6 +31,7 @@ mod opt_pass_equivalence;
 mod packed_member_nba_compiles;
 mod packed_member_nesting_compiles;
 mod review_instance_strengths_and_selects;
+mod udp_terminal_expressions;
 mod specify_flags;
 mod specify_path_delays;
 mod delay_mode_directives;
@@ -82,6 +83,7 @@ mod sdf_output_reg;
 mod path_condition_terms;
 mod specify_shared_cells;
 
+mod sdf_net_delay_drivers;
 mod sdf_port_device_netdelay;
 mod sdf_timing_check_instances;
 mod path_delay_output_reg;

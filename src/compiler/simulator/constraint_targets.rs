@@ -1398,7 +1398,7 @@ impl Simulator {
         }
         let mut key = format!("{}#{}", handle, member);
         for (d, ix) in idxs.into_iter().enumerate() {
-            let i = self.eval_expr(ix).to_i64().unwrap_or(0);
+            let i = self.eval_coll_index(&key, ix).to_i64().unwrap_or(0);
             if let Some(b) = &bounds
                 && !(b[d].0.min(b[d].1)..=b[d].0.max(b[d].1)).contains(&i)
             {
@@ -1545,7 +1545,7 @@ impl Simulator {
                         .fixed_reduction_dimension(&row)
                         .is_some_and(|(_, _, has_rows)| has_rows))
             {
-                let i = self.eval_expr(index).to_i64().unwrap_or(0);
+                let i = self.eval_coll_index(&row, index).to_i64().unwrap_or(0);
                 return Some(format!("{}[{}]", row, i));
             }
             // §7.8: a row of a multidimensional associative array
@@ -1569,7 +1569,7 @@ impl Simulator {
         {
             return key;
         }
-        let idx_val = self.eval_expr(index);
+        let idx_val = self.eval_coll_index(&bn, index);
         let key = if self.is_associative_array(&bn) {
             self.assoc_key_str(&bn, &idx_val)
         } else {
@@ -1630,11 +1630,9 @@ impl Simulator {
         (w <= 64).then_some((off, w))
     }
 
-    /// Write one collection element. The instance-scoped key (`<h>#m[i]`) is
-    /// the storage of record; an ALREADY-EXISTING compact-table alias
-    /// (`m[i]`, for an array that was also materialised there) is kept in step.
-    /// A missing alias is never created — that would shadow an unrelated
-    /// module-scope array of the same name.
+    /// Write one collection element under its instance-scoped key
+    /// (`<h>#m[i]`). A variable outside the class that is spelled `m` is
+    /// unrelated and keeps its value (§8.6).
     pub(super) fn write_coll_elem(&mut self, key: &str, mut val: Value) {
         // Solver draws and repairs inherit the element declaration, not the
         // temporary value's signedness. Size shadows are not element values.
@@ -1653,11 +1651,6 @@ impl Simulator {
             && self.is_associative_array(base)
         {
             self.assoc_set_by_canon(base, &rest[..rest.len() - 1], val.clone());
-        }
-        if let Some((_h, bare)) = key.split_once('#') {
-            if self.signal_name_to_id.contains_key(bare) {
-                self.set_signal_value_by_name(bare, val);
-            }
         }
     }
 
@@ -4599,6 +4592,7 @@ impl Simulator {
     pub(super) fn rand_order_sensitive(&self, constraints: &[ClassConstraint]) -> bool {
         fn has_any(it: &ConstraintItem) -> bool {
             match it {
+                ConstraintItem::DisableSoft { .. } => false,
                 ConstraintItem::Solve { .. } => true,
                 ConstraintItem::Inside { is_dist, .. } => *is_dist,
                 ConstraintItem::Implication { constraint, .. } => has_any(constraint),
@@ -4783,6 +4777,10 @@ impl Simulator {
                 _ => break,
             }
         }
+        if matches!(cur.kind, ExprKind::This) && !members.is_empty() {
+            members.reverse();
+            return Some(members.join("."));
+        }
         let ExprKind::Ident(h) = &cur.kind else {
             return None;
         };
@@ -4876,7 +4874,7 @@ impl Simulator {
             }
         }
         match item {
-            ConstraintItem::Expr(e) => expr(e, out),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => expr(e, out),
             ConstraintItem::Inside {
                 expr: x,
                 range,
@@ -4964,6 +4962,7 @@ impl Simulator {
         let mut has_cond = false;
         fn scan(item: &ConstraintItem, has_cond: &mut bool) -> bool {
             match item {
+                ConstraintItem::DisableSoft { .. } => false,
                 ConstraintItem::Solve { .. } | ConstraintItem::Soft(_) => false,
                 ConstraintItem::Inside { is_dist, .. } => !*is_dist,
                 ConstraintItem::Implication { constraint, .. } => {

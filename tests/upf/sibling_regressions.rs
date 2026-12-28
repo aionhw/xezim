@@ -4,6 +4,16 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn run(source: &str, intent: &str, includes: &[(&str, &str)]) -> String {
+    run_at(source, intent, includes, "tb", &[])
+}
+
+fn run_at(
+    source: &str,
+    intent: &str,
+    includes: &[(&str, &str)],
+    top: &str,
+    extra: &[&str],
+) -> String {
     static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "xezim_upf_siblings_{}_{}",
@@ -22,11 +32,12 @@ fn run(source: &str, intent: &str, includes: &[(&str, &str)]) -> String {
             "--simulate",
             "--no-cache",
             "-s",
-            "tb",
+            top,
             "--upf",
             "top.upf",
             "top.sv",
         ])
+        .args(extra)
         .output()
         .unwrap();
     fs::remove_dir_all(&dir).unwrap();
@@ -514,7 +525,7 @@ set_retention DEFAULT -domain PD
         &[],
     );
     assert!(text.contains("CHECK on=1 control=1"), "{text}");
-    assert!(text.contains("CHECK off=x control=1"), "{text}");
+    assert!(text.contains("CHECK off=x control=x"), "{text}");
 }
 
 /// IEEE 1801-2018 §11.2.3.2.8.
@@ -722,5 +733,229 @@ create_power_switch SW -input_supply_port {vin VDD} -output_supply_port {vout VO
     for text in [&default, &translated] {
         assert!(text.contains("state PARTIAL_ON"), "{text}");
         assert!(text.contains("CHECK full=1 voltage=0.9"), "{text}");
+    }
+}
+
+#[test]
+fn upf_query_pst() {
+    let output = run_at(
+        r#"module top; logic a;
+  initial begin
+    void'(UPF::supply_on("VDD", 1.0)); void'(UPF::supply_on("VP", 1.0)); #1;
+    $display("direct=%s", UPF::get_pst_state("T"));
+    // object ids are 1000, 2000, ... in the order domain, PST, nets
+    for (int h = 1000; h <= 2000; h += 1000) if (UPF::upf_query_object_type(h) == UPF::upfPowerStateTable)
+      $display("query=%s", UPF::upf_get_value_str(UPF::upf_query_object_properties(h, UPF::UPF_CURRENT_VALUE)));
+    $finish; end
+endmodule
+"#,
+        r#"upf_version 2.1
+create_power_domain PD -elements {.}
+create_supply_net VDD -domain PD
+create_supply_port VP
+connect_supply_net VDD -ports {VP}
+add_port_state VP -state {ON 1.0} -state {OFF off}
+create_pst T -supplies {VP}
+add_pst_state RUN -pst T -state {ON}
+add_pst_state DOWN -pst T -state {OFF}
+"#,
+        &[],
+        "top",
+        &[],
+    );
+    assert!(output.contains("direct=RUN"), "{output}");
+    assert!(output.contains("query=RUN"), "{output}");
+}
+
+#[test]
+fn upf_query_empty_pst() {
+    let output = run_at(
+        r#"module top; logic a;
+  initial begin void'(UPF::supply_on("VDD", 1.0)); #1 $display("alive"); $finish; end
+endmodule
+"#,
+        r#"upf_version 2.1
+create_power_domain PD -elements {.}
+create_supply_net VDD -domain PD
+create_pst T -supplies {VDD}
+"#,
+        &[],
+        "top",
+        &[],
+    );
+    assert!(output.contains("alive"), "{output}");
+}
+
+#[test]
+fn upf_query_scope() {
+    let output = run_at(
+        r#"module blk(input logic a, output logic y); assign y = a; endmodule
+module top; logic a, y; blk u_b(.a, .y);
+  initial begin
+    #1;
+    for (int h = 1000; h <= 2000; h += 1000)
+      $display("path=%s name=%s scope=%s", UPF::upf_query_object_pathname(h), UPF::upf_get_value_str(UPF::upf_query_object_properties(h, UPF::UPF_NAME)), UPF::upf_get_value_str(UPF::upf_query_object_properties(h, UPF::UPF_CREATION_SCOPE)));
+    $finish; end
+endmodule
+"#,
+        r#"upf_version 2.1
+set_scope u_b
+create_power_domain PDB -elements {.}
+create_supply_net VB -domain PDB
+"#,
+        &[],
+        "top",
+        &[],
+    );
+    assert!(output.contains("path=/top/u_b/PDB"), "{output}");
+    assert!(output.contains("path=/top/u_b/VB"), "{output}");
+    assert!(output.contains("scope=/top/u_b"), "{output}");
+}
+
+#[test]
+fn upf_query_top_scope() {
+    let output = run_at(
+        r#"module blk(input logic a, output logic y); assign y = a; endmodule
+module top; logic a, y; blk u_b(.a, .y);
+  initial begin
+    #1;
+    for (int h = 1000; h <= 2000; h += 1000)
+      $display("path=%s name=%s scope=%s", UPF::upf_query_object_pathname(h), UPF::upf_get_value_str(UPF::upf_query_object_properties(h, UPF::UPF_NAME)), UPF::upf_get_value_str(UPF::upf_query_object_properties(h, UPF::UPF_CREATION_SCOPE)));
+    $finish; end
+endmodule
+"#,
+        r#"upf_version 2.1
+create_power_domain PDB -elements {.}
+create_supply_net VB -domain PDB
+"#,
+        &[],
+        "top",
+        &["--upf-top", "top.u_b"],
+    );
+    assert!(output.contains("path=/top/u_b/PDB"), "{output}");
+    assert!(output.contains("path=/top/u_b/VB"), "{output}");
+    assert!(output.contains("scope=/top/u_b"), "{output}");
+}
+
+#[test]
+fn upf_query_port_state() {
+    // §4.7.4: give ON a distinct voltage so the test exercises the port
+    // alias independently of the implicit all-FULL_ON predicate.
+    let output = run_at(
+        r#"module top; logic a;
+  initial begin
+    void'(UPF::supply_on("VSS", 0.0)); void'(UPF::supply_on("VDD", 1.2)); #1 void'(UPF::supply_on("VDD", 0.8)); #1 $finish; end
+endmodule
+"#,
+        r#"upf_version 3.1
+create_power_domain PD -elements {.}
+create_supply_net VDD -domain PD
+create_supply_net VSS -domain PD
+create_supply_port P
+connect_supply_net VDD -ports {P}
+create_supply_set SS -function {power P} -function {ground VSS}
+associate_supply_set SS -handle {PD.primary}
+add_supply_state P -state {LOW 0.8}
+add_power_state SS -supply -state {ON -supply_expr {power == {FULL_ON 1.5}}}
+add_power_state SS -supply -state {SLOW -supply_expr {power == LOW}}
+"#,
+        &[],
+        "top",
+        &[],
+    );
+    assert!(
+        output.contains("Time: 0, Power state 'SS' is 'OFF'"),
+        "{output}"
+    );
+    assert!(
+        output.contains("Time: 1, Power state 'SS' is 'SLOW'"),
+        "{output}"
+    );
+}
+
+#[test]
+fn upf_query_implicit_supply() {
+    let output = run_at(
+        r#"module blk(input logic a, output logic y); assign y = a; endmodule
+module top;
+  logic a = 1, y;
+  blk u_b(.a, .y);
+  initial begin
+    void'(UPF::supply_on("VSS", 0.0)); void'(UPF::supply_on("VDD", 1.0));
+    #1 $display("on:  u_b.a=%b", u_b.a);
+    void'(UPF::supply_off("VDD"));
+    #1 $display("off: u_b.a=%b", u_b.a);
+    $finish;
+  end
+endmodule
+"#,
+        r#"upf_version 3.1
+create_power_domain PD -elements {u_b}
+create_supply_net VDD
+create_supply_net VSS
+set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
+set_repeater REP -domain PD -elements {u_b/a}
+"#,
+        &[],
+        "top",
+        &[],
+    );
+    assert!(output.contains("off: u_b.a=x"), "{output}");
+}
+
+#[test]
+fn upf_query_handle_order() {
+    let output = run_at(
+        r#"module top;
+  initial begin
+    #1;
+    for (int h = 2000; h <= 4000; h += 1000) $write("%0d=%s ", h, UPF::upf_query_object_pathname(h));
+    $display(""); $finish;
+  end
+endmodule
+"#,
+        r#"upf_version 3.1
+create_power_domain PD -elements {.}
+create_supply_net VDD
+create_supply_set S1 -function {power VDD}
+create_supply_set S2 -function {power VDD}
+create_supply_set S3 -function {power VDD}
+"#,
+        &[],
+        "top",
+        &[],
+    );
+    assert!(
+        output.contains("2000=/top/S1 3000=/top/S2 4000=/top/S3"),
+        "{output}"
+    );
+}
+
+/// IEEE 1801 §4.7.4: ON requires both primary rails and a refinement
+/// takes precedence over its active parent.
+#[test]
+fn predefined_supply_state_and_port_refinement() {
+    let out = run_at(
+        r#"module top; logic a;
+  initial begin
+    void'(UPF::supply_on("VDD", 1.2));
+    #1 void'(UPF::supply_on("VSS", 0.0));
+    #1 void'(UPF::supply_on("VDD", 0.8));
+    #1 $finish;
+  end
+endmodule"#,
+        r#"upf_version 3.1
+create_power_domain PD -elements {.}
+create_supply_net VDD -domain PD
+create_supply_net VSS -domain PD
+create_supply_port P
+connect_supply_net VDD -ports {P}
+create_supply_set SS -function {power P} -function {ground VSS}
+associate_supply_set SS -handle {PD.primary}
+add_supply_state P -state {LOW 0.8}
+add_power_state SS -supply -state {ON.SLOW -supply_expr {power == LOW}}
+"#, &[], "top", &[]);
+    for (time, state) in [(0, "OFF"), (1, "ON"), (2, "ON.SLOW")] {
+        assert!(out.contains(&format!("Time: {time}, Power state 'SS' is '{state}'")), "{out}");
     }
 }

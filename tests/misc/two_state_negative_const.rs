@@ -179,3 +179,44 @@ fn negative_constants_in_clocked_updates_match() {
     let ts = differential(CLOCKED);
     assert!(evals(&ts) > 0, "clocked block stayed off two-state:\n{ts}");
 }
+
+/// §6.24.1, §10.7: a negative constant cut to fewer bits takes its sign from
+/// its new top bit, not from the wider constant it was.
+const CUT: &str = r#"
+module leaf #(parameter int W = 8) (input logic signed [9:0] x, output longint o, p, output int q);
+  typedef logic signed [W-1:0] t;
+  assign o = t'(x);
+  always_comb p = t'(x);
+  assign q = t'(x);
+endmodule
+module top;
+  longint o [6], p [6];
+  int q [6];
+  leaf #(8) u0 (10'h200, o[0], p[0], q[0]);  // the cut clears the sign: 0
+  leaf #(8) u1 (10'h37f, o[1], p[1], q[1]);  // 127
+  leaf #(8) u2 (10'h280, o[2], p[2], q[2]);  // the cut keeps it: -128
+  leaf #(8) u3 (10'h080, o[3], p[3], q[3]);  // the cut sets it: -128
+  leaf #(4) u4 (10'h3f7, o[4], p[4], q[4]);  // 7
+  leaf #(4) u5 (10'h3ff, o[5], p[5], q[5]);  // -1
+  initial begin
+    #1 foreach (o[i]) $display("CHECK %0d: %0d %0d %0d", i, o[i], p[i], q[i]);
+    $finish;
+  end
+endmodule
+"#;
+
+#[test]
+fn a_cut_negative_constant_takes_its_new_sign() {
+    let ts = differential(CUT);
+    assert_eq!(
+        checks(&ts),
+        [
+            "CHECK 0: 0 0 0",
+            "CHECK 1: 127 127 127",
+            "CHECK 2: -128 -128 -128",
+            "CHECK 3: -128 -128 -128",
+            "CHECK 4: 7 7 7",
+            "CHECK 5: -1 -1 -1",
+        ]
+    );
+}

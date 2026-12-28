@@ -69,6 +69,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §32.4.4: SDF receiver-bit interconnect delays.
 // §16.13: SvaClockedSite::sub_clocks, SvaNfa::clk and SvaEdge::Sync (multiclocked sequences).
 // §16.13.6: SvaClockedSite::seq_endpoint (a sequence's end-point record) and ::seq_reads.
+// §16.9.11 / §16.13.5: SeqEndpoint::ends and ::consumed windows; SvaEdge::Endpoint.
 // §38.34: PendingPut::sticky and active sticky deposits.
 // §6.21: block scopes retain reference-formal bindings hidden by local declarations.
 // §15.4: Expanded type records for queued and parked mailbox messages.
@@ -113,7 +114,15 @@ use serde::ser::{SerializeSeq, Serializer};
 // §13.5.2: PreboundCompiledMethod::frame_formals and the call insns' frame_args.
 // §31: TcCold::site, shared by the checks of an instance.
 // §13.5.2: PreboundCompiledMethod::frame_leaves.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xa8";
+// Pending assertion scopes, delayed bit samples and sequence endpoint windows.
+// §10.4.2: pending class writes carry their scheduling specialization.
+// §7.8.4, §7.9.11: associative key state domains and compound defaults.
+// §19.3/§19.4: Simulator::cg_member_waiters and ::cg_member_polling.
+// §19.5.1.2: per-instance bin set values.
+// Virtual interface declarations in the method admission table.
+// Struct cells, formatted output operands and method admission layouts.
+// Clock event lists, sampled sites and the original clock for output skew.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb5";
 
 #[derive(Default)]
 struct Session {
@@ -1230,6 +1239,8 @@ impl Simulator {
                     *plan = CombPlan::Unresolved;
                 }
             }
+            // This run's native code has no annotated net delays (§32.9).
+            self.drop_annotated_plans();
             self.refill_inline_bits(inline_bits)?;
             refill_in_place(&mut self.signal_has_xz, has_xz, "signal_has_xz")?;
             #[cfg(feature = "jit")]
@@ -1284,6 +1295,11 @@ impl Simulator {
         self.proc_assign_refresh_done_gen = self.force_epoch_gen;
         // §10.6.2: the writers index is built from the restored entry table.
         self.comb_writer_index = None;
+        // §16.5: the clock cells of the restored sites are indexed again.
+        self.sva_scan = SvaScan::default();
+        // §16.5.1: the restored samples are compared with every cell at the
+        // next slot (the watch flags are not saved).
+        self.sva_preponed_watched = false;
         // Caches keyed by an address in the run that wrote the checkpoint.
         self.recv_call_memo.clear();
         // §23.10: the scopes that have parameters come from the restored table.
@@ -1306,6 +1322,9 @@ impl Simulator {
         self.rehook_cond_waiter_signals();
         self.build_mux_guards();
         self.method_plans.borrow_mut().clear();
+        self.two_state_name_memo.borrow_mut().clear();
+        self.class_scope_memo.borrow_mut().clear();
+        *self.type_name_index.borrow_mut() = None;
         self.fsm_clobber_cache.clear();
         // Annex D.9 / §8.3: this derived index borrows the class table.
         // Serializing its Arc values duplicates every declaring class for
@@ -1547,6 +1566,7 @@ checkpoint_state!(
     queue_elem_ids,
     await_waiters,
     bit_sens_pending,
+    delayed_bit_reads,
     block_scope_saves,
     case_ctl,
     case_ctl_by_entry,
@@ -1555,6 +1575,8 @@ checkpoint_state!(
     cg_event_waiters,
     cg_heap,
     cg_instance_event_waiters,
+    cg_member_waiters,
+    cg_member_polling,
     cg_named_event_waiters,
     cg_tree_roots_buf,
     cg_type_options,
@@ -2137,6 +2159,7 @@ checkpoint_state!(
     module.unpacked_decl_dims,
     module.var_decl_types,
     module.wildcard_assoc_arrays,
+    module.assoc_two_state_keys,
 );
 
 /// `XEZIM_CKPT_AUDIT=<file>`: the digest of each field of the simulator,

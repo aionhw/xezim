@@ -346,7 +346,7 @@ impl Simulator {
         out: &mut Vec<usize>,
     ) -> bool {
         match item {
-            ConstraintItem::Expr(e) => self.csp_refs(csp, e, env, out),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => self.csp_refs(csp, e, env, out),
             ConstraintItem::Inside { expr, range, .. } => {
                 let mut ok = self.csp_refs(csp, expr, env, out);
                 for r in range {

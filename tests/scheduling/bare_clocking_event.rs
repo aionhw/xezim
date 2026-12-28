@@ -74,6 +74,27 @@ endmodule
     assert_eq!(u(&sim, "t_any"), 10, "@cbe wakes on either edge");
 }
 
+/// §9.4.2: an unqualified clocking event waits for any change of the clock,
+/// not only a posedge.
+#[test]
+fn bare_clocking_event_without_edge_wakes_on_any_change() {
+    let src = r#"
+`timescale 1ns/1ns
+module top;
+  logic clk = 0;
+  always #5 clk = ~clk;
+  clocking cb @(clk);
+  endclocking
+  int t_first, t_second;
+  initial begin @(cb); t_first = $time; @(cb); t_second = $time; end
+  initial #30 $finish;
+endmodule
+"#;
+    let sim = simulate(src, 200).expect("simulate failed");
+    assert_eq!(u(&sim, "t_first"), 5, "first clocking event is the first edge");
+    assert_eq!(u(&sim, "t_second"), 10, "second event is the next change");
+}
+
 /// The same in an interface task, called directly and through a virtual
 /// interface.
 #[test]
@@ -193,4 +214,27 @@ endmodule
         22,
         "@e still waits for the event, not a clock edge"
     );
+}
+
+/// §14.3, §14.4 and §9.4.2.3: honor the guard and time the output
+/// skew against the actual clock even when the block uses an event pulse.
+#[test]
+fn guarded_sampled_event_and_output_edge() {
+    let sim = simulate(
+        r#"
+module top;
+  bit clk, en, o;
+  int woke, drove;
+  always #5 clk = !clk;
+  clocking cb @(posedge clk iff en); output negedge o; endclocking
+  initial begin #2 cb.o <= 1; #6 en=1; #14 $finish; end
+  initial begin @(cb); woke=$time; end
+  always @(posedge o) drove=$time;
+endmodule
+"#,
+        30,
+    )
+    .unwrap();
+    assert_eq!(u(&sim, "woke"), 15);
+    assert_eq!(u(&sim, "drove"), 20);
 }

@@ -59,22 +59,54 @@ impl<'a> BytecodeCompiler<'a> {
     /// element in every compiled block (a read gave x, a write was lost).
     /// Widen the index to 64 bits first: `MoveResize` sign-extends a signed
     /// index and zero-extends an unsigned one, which stays out of range.
+    /// `index`, the index expression when the source gives one, is widened
+    /// the same way for any range when it is a narrow signed index that can
+    /// reach an element (`narrow_signed_reaches`).
     pub(super) fn array_operand_index(
         &mut self,
         name: String,
+        index: Option<&Expression>,
         idx_reg: RegId,
     ) -> Option<(Box<ArrayOperand>, RegId)> {
         let array = self.array_operand(name)?;
-        let lowest = match array.as_ref() {
-            ArrayOperand::Dense { lo, hi, .. } => (*lo).min(*hi),
-            ArrayOperand::Named(name) => self.arrays.get(name).map_or(0, |&(lo, hi, _)| lo.min(hi)),
+        let (lowest, highest) = match array.as_ref() {
+            ArrayOperand::Dense { lo, hi, .. } => ((*lo).min(*hi), (*lo).max(*hi)),
+            ArrayOperand::Named(name) => self
+                .arrays
+                .get(name)
+                .map_or((0, 0), |&(lo, hi, _)| (lo.min(hi), lo.max(hi))),
         };
-        if lowest >= 0 {
+        if lowest >= 0 && !index.is_some_and(|e| self.narrow_signed_reaches(e, lowest, highest)) {
             return Some((array, idx_reg));
         }
         let wide = self.alloc_reg();
         self.emit(Insn::MoveResize(wide, idx_reg, 64));
         Some((array, wide))
+    }
+
+    /// §7.4.6, §11.5.1: whether a signed index narrower than 64 bits must be
+    /// widened before an element or bit instruction reads it. Those
+    /// instructions read the index register's bits as an unsigned number.
+    /// That is right for a 32-bit `int`, whose negative values read as 2**31
+    /// or more, past any range, but a narrow negative index wraps onto a real
+    /// label: `k = -1` of `logic signed [1:0] k` reads as 3, so `mem[k]` of
+    /// `logic [7:0] mem [0:3]` read and wrote `mem[3]`, and `v[k] = b` of
+    /// `logic [3:0] v` wrote `v[3]`, where nothing may be read or written.
+    /// The negative values read as `[2**(w-1), 2**w - 1]`; when that meets
+    /// the labels `[lo, hi]`, the caller widens the index to 64 bits with
+    /// `MoveResize`, which sign-extends a signed register, and the value read
+    /// is out of range. An `int` index, or a narrow one whose negative values
+    /// read past every label, gets no extra instruction.
+    pub(super) fn narrow_signed_reaches(&mut self, index: &Expression, lo: i64, hi: i64) -> bool {
+        if self.expr_signedness(index) != Some(true) {
+            return false;
+        }
+        let w = self.lrm_self_width(index);
+        if w == 0 || w >= 64 {
+            return false;
+        }
+        let (first, last) = (1i128 << (w - 1), (1i128 << w) - 1);
+        first <= i128::from(hi) && last >= i128::from(lo)
     }
 
     /// Bind a small fixed-shape local array to per-element registers. One
@@ -742,14 +774,15 @@ impl<'a> BytecodeCompiler<'a> {
         let mut iv = self.compile_expr(i_expr, 0)?;
         let mut jv = self.compile_expr(j_expr, 0)?;
         // Widen to 64 bits, as `array_operand_index` does, so an index past 32
-        // bits stays out of range (§7.4.6) instead of wrapping to an element.
-        if lo1 < 0 {
+        // bits stays out of range (§7.4.6) instead of wrapping to an element,
+        // and so does a narrow negative one (`narrow_signed_reaches`).
+        if lo1 < 0 || self.narrow_signed_reaches(i_expr, lo1, hi1) {
             let s = self.alloc_reg();
             self.emit(Insn::MoveResize(s, iv, 64));
             self.emit(Insn::SetSigned(s));
             iv = s;
         }
-        if lo2 < 0 {
+        if lo2 < 0 || self.narrow_signed_reaches(j_expr, lo2, hi2) {
             let s = self.alloc_reg();
             self.emit(Insn::MoveResize(s, jv, 64));
             self.emit(Insn::SetSigned(s));
@@ -989,6 +1022,26 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         self.lookup_signal_id(hier)
+    }
+
+    /// Number of unpacked dimensions declared for `hier`'s dense array. The
+    /// returned count lets width analysis distinguish a fully indexed whole
+    /// element from one further packed/bit select.
+    pub(super) fn unpacked_dim_count(&self, hier: &HierarchicalIdentifier) -> usize {
+        let raw = Self::hier_raw_name(hier);
+        if let Some(nd) = self.arrays_nd.and_then(|m| m.get(&raw)) {
+            return nd.0.len();
+        }
+        if let Some(dims) = self.unpacked_decl_dims.and_then(|m| m.get(&raw)) {
+            return dims.len();
+        }
+        if self.arrays_2d.and_then(|m| m.get(&raw)).is_some() {
+            return 2;
+        }
+        if self.lookup_array_name(hier).is_some() {
+            return 1;
+        }
+        0
     }
 
     /// True when `hier`'s base name is a registered 2D/ND unpacked array.
@@ -1510,15 +1563,38 @@ impl<'a> BytecodeCompiler<'a> {
             return false;
         }
         // §7.2: an array of unpacked structs keeps its values in the member
-        // signals; its element cells are placeholders that stay 0. Leave it
-        // to the interpreter's member-wise copy.
+        // signals; its element cells are placeholders that stay 0.
         let Some(structs) = self.unpacked_structs else {
             return false;
         };
+        if structs.contains_key(&d_first)
+            || self
+                .signal_real
+                .is_some_and(|r| r.get(d_first) == Some(&true))
+        {
+            if let Some(pairs) =
+                self.typed_array_pairs(&dst, &src, d_first, s_first, count as usize)
+            {
+                let mut writes = Vec::new();
+                for (target, source, width) in pairs {
+                    let r = self.alloc_reg();
+                    self.emit(Insn::LoadSignal(r, as_sig_id(source)));
+                    writes.push((target, r, width));
+                }
+                for (id, r, w) in writes {
+                    self.emit(if nba {
+                        Insn::NbaAssign(as_sig_id(id), r, w)
+                    } else {
+                        Insn::BlockingAssign(as_sig_id(id), r, w)
+                    });
+                }
+                return true;
+            }
+        }
         if structs.contains_key(&d_first) || structs.contains_key(&s_first) {
             return false;
         }
-        // Strings and reals keep the interpreter's typed copy.
+        // Other typed cells need a storage-specific copy.
         for (name, lo, first) in [(&dst, d_lo.min(d_hi), d_first), (&src, s_lo.min(s_hi), s_first)] {
             if self
                 .string_signals
@@ -1546,14 +1622,14 @@ impl<'a> BytecodeCompiler<'a> {
         for k in 0..count as i64 {
             let si = self.alloc_reg();
             self.emit(Insn::LoadConst(si, Box::new(Value::from_u64((sl + k * sstep) as u64, 64))));
-            let Some((sarr, si)) = self.array_operand_index(src.clone(), si) else {
+            let Some((sarr, si)) = self.array_operand_index(src.clone(), None, si) else {
                 break;
             };
             let v = self.alloc_reg();
             self.emit(Insn::LoadArrayElem(LoadArrayElemData::boxed(v, sarr, si)));
             let di = self.alloc_reg();
             self.emit(Insn::LoadConst(di, Box::new(Value::from_u64((dl + k * dstep) as u64, 64))));
-            let Some((darr, di)) = self.array_operand_index(dst.clone(), di) else {
+            let Some((darr, di)) = self.array_operand_index(dst.clone(), None, di) else {
                 break;
             };
             if nba {
@@ -1606,5 +1682,66 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::RangeSelect(bx_range_select1) => { let inner = &bx_range_select1.expr; Self::plain_selected_signal_root(inner) },
             _ => None,
         }
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    fn typed_array_pairs(
+        &self,
+        dst: &str,
+        src: &str,
+        d: usize,
+        s: usize,
+        n: usize,
+    ) -> Option<Vec<(usize, usize, u32)>> {
+        use crate::ast::types::DataType;
+        let arrays = self.arrays;
+        if arrays.get(dst)? != arrays.get(src)?
+            || self
+                .descending_arrays
+                .is_some_and(|a| a.contains(dst) != a.contains(src))
+        {
+            return None;
+        }
+        let mut pairs = vec![];
+        if let Some(real) = self.signal_real
+            && (0..n).all(|i| real.get(d + i) == Some(&true) && real.get(s + i) == Some(&true))
+        {
+            return Some((0..n).map(|i| (d + i, s + i, 64)).collect());
+        }
+        let decls = self.var_decl_types?;
+        let dt = self.resolved_decl_type(decls.get(dst)?, None);
+        let DataType::Struct(su) = dt else {
+            return None;
+        };
+        if !std::ptr::eq(self.resolved_decl_type(decls.get(src)?, None), dt) {
+            return None;
+        }
+        let lo = arrays.get(dst)?.0;
+        let end = lo.checked_add(n as i64)?;
+        for m in &su.members {
+            if !matches!(
+                m.data_type,
+                DataType::IntegerAtom { .. } | DataType::IntegerVector { .. }
+            ) {
+                return None;
+            }
+            for decl in &m.declarators {
+                if !decl.dimensions.is_empty() {
+                    return None;
+                }
+                for i in lo..end {
+                    let key = format!("[{i}].{}", decl.name.name);
+                    let d = self.lookup_signal_id_by_name(&format!("{dst}{key}"))?;
+                    let s = self.lookup_signal_id_by_name(&format!("{src}{key}"))?;
+                    let w = *self.signal_widths.get(d)?;
+                    if self.signal_widths.get(s) != Some(&w) {
+                        return None;
+                    }
+                    pairs.push((d, s, w));
+                }
+            }
+        }
+        (!pairs.is_empty()).then_some(pairs)
     }
 }

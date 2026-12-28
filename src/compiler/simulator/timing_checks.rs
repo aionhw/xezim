@@ -37,6 +37,7 @@
 use super::neg_timing::NegCheck;
 use super::*;
 use crate::ast::decl::{TIMING_NEGEDGE, TIMING_POSEDGE, timing_edge_bit};
+use crate::compiler::sdf::{SdfCell, SdfDelay, SdfTimingPort};
 use xezim_core::elaborate::{InstanceExpr, TimingCheckInstance, TimingCheckSite};
 
 /// `+notimingcheck` (and `+nospecify`): do not build timing checks at all.
@@ -827,26 +828,37 @@ impl Simulator {
         let Some(ann) = self.sdf_annotation.as_ref() else {
             return;
         };
-        if ann.timing_limits.is_empty() || self.timing_checks.is_empty() {
+        fn limits(
+            cell: &SdfCell,
+        ) -> impl Iterator<
+            Item = (
+                &'static str,
+                &[SdfTimingPort],
+                &[Option<crate::compiler::sdf::DelayTriple>],
+            ),
+        > {
+            cell.delays.iter().filter_map(|d| match d {
+                SdfDelay::TimingCheck {
+                    kind,
+                    ports,
+                    values,
+                } => Some((*kind, &ports[..], &values[..])),
+                _ => None,
+            })
+        }
+        let cells = || ann.cells.iter().filter(|c| limits(c).next().is_some());
+        if self.timing_checks.is_empty() || cells().next().is_none() {
             return;
         }
-        // The checks of each instance and cell type the entries name. A
-        // gate-level design has a check for nearly every entry, so scanning
-        // all checks per entry is quadratic in the size of the design.
+        // The checks of each instance the entries name. A gate-level design
+        // has a check for nearly every entry, so scanning all checks per
+        // entry is quadratic in the size of the design.
         let mut by_inst: HashMap<&str, Vec<u32>> = HashMap::default();
-        let mut by_cell: HashMap<&str, Vec<u32>> = HashMap::default();
-        for l in &ann.timing_limits {
-            if l.instance == "*" {
-                by_cell.entry(l.cell_type.as_str()).or_default();
-            } else {
-                by_inst.entry(l.instance.as_str()).or_default();
-            }
+        for cell in cells() {
+            by_inst.entry(cell.instance.as_str()).or_default();
         }
         for (i, rt) in self.timing_checks.iter().enumerate() {
             let cold = &rt.cold;
-            if let Some(v) = by_cell.get_mut(&*cold.site.def_name) {
-                v.push(i as u32);
-            }
             if let Some(v) = by_inst.get_mut(&*cold.site.scope) {
                 v.push(i as u32);
             }
@@ -857,21 +869,24 @@ impl Simulator {
             }
         }
         let (mut applied, mut unmatched) = (0usize, 0usize);
-        for l in &ann.timing_limits {
-            let checks = if l.instance == "*" {
-                &by_cell[l.cell_type.as_str()]
-            } else {
-                &by_inst[l.instance.as_str()]
-            };
-            let mut hit = false;
-            for &i in checks {
-                if sdf_set_limits(&mut self.timing_checks[i as usize], l) {
-                    hit = true;
-                    applied += 1;
+        for cell in cells() {
+            let checks = &by_inst[cell.instance.as_str()];
+            for (kind, ports, values) in limits(cell) {
+                let ticks: Vec<_> = values
+                    .iter()
+                    .map(|v| v.as_ref().and_then(|t| ann.ticks(t)))
+                    .collect();
+                let mut hit = false;
+                for &i in checks {
+                    let check = &mut self.timing_checks[i as usize];
+                    if sdf_set_limits(check, kind, ports, &ticks) {
+                        hit = true;
+                        applied += 1;
+                    }
                 }
-            }
-            if !hit {
-                unmatched += 1;
+                if !hit {
+                    unmatched += 1;
+                }
             }
         }
         eprintln!(
@@ -1755,7 +1770,7 @@ impl Simulator {
 }
 
 /// Does an SDF TIMINGCHECK port name the terminal (name, edge, `COND`)?
-fn sdf_port_matches(t: &TcTerm, p: &crate::compiler::sdf::SdfTimingPort) -> bool {
+fn sdf_port_matches(t: &TcTerm, p: &SdfTimingPort) -> bool {
     if terminal_text(&t.text) != p.port {
         return false;
     }
@@ -1803,10 +1818,15 @@ fn sdf_port_matches(t: &TcTerm, p: &crate::compiler::sdf::SdfTimingPort) -> bool
 /// Apply one SDF TIMINGCHECK entry to a check if it matches; SDF orders
 /// SETUP/HOLD/SETUPHOLD ports (data, reference) and the others (reference,
 /// data).
-fn sdf_set_limits(rt: &mut TimingCheckRt, l: &crate::compiler::sdf::SdfTimingLimit) -> bool {
-    let v = |i: usize| l.limits.get(i).copied().flatten();
-    let port = |i: usize| l.ports.get(i);
-    let data_first = matches!(l.kind.as_str(), "SETUP" | "HOLD" | "SETUPHOLD");
+fn sdf_set_limits(
+    rt: &mut TimingCheckRt,
+    kind: &str,
+    ports: &[SdfTimingPort],
+    limits: &[Option<i64>],
+) -> bool {
+    let v = |i: usize| limits.get(i).copied().flatten();
+    let port = |i: usize| ports.get(i);
+    let data_first = matches!(kind, "SETUP" | "HOLD" | "SETUPHOLD");
     let (ref_port, data_port) = if data_first {
         (port(1), port(0))
     } else {
@@ -1825,7 +1845,7 @@ fn sdf_set_limits(rt: &mut TimingCheckRt, l: &crate::compiler::sdf::SdfTimingLim
     }
     let name = &*rt.cold.name;
     // (setup-side value, hold-side value) for the window kinds.
-    let (s, h) = match (l.kind.as_str(), name) {
+    let (s, h) = match (kind, name) {
         ("SETUP", "$setup" | "$setuphold") | ("REMOVAL", "$removal" | "$recrem") => (v(0), None),
         ("HOLD", "$hold" | "$setuphold") | ("RECOVERY", "$recovery" | "$recrem") => (None, v(0)),
         ("SETUPHOLD", "$setuphold" | "$setup" | "$hold") => (v(0), v(1)),

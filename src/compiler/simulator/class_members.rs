@@ -1227,6 +1227,42 @@ impl Simulator {
         }
     }
 
+    /// The class collection names that a variable declared outside every
+    /// class also has: at the top level or in a package, or in an instance of
+    /// a module that declares classes. Meaningful only before the static
+    /// collections are registered, which adds their own names to the same
+    /// tables.
+    pub(super) fn names_declared_outside_classes(&self) -> HashSet<String> {
+        let m = &self.module;
+        let scoped = self.any_modclass();
+        m.var_decl_types
+            .keys()
+            .chain(m.signals.keys())
+            .chain(m.arrays.keys())
+            .chain(m.associative_arrays.keys())
+            .chain(m.queue_vars.iter())
+            .chain(m.dynamic_arrays.iter())
+            .chain(m.coll_shapes.keys())
+            .filter_map(|n| match n.rsplit_once('.') {
+                Some((_, leaf)) => scoped.then_some(leaf),
+                None => Some(n.as_str()),
+            })
+            .filter(|n| self.coll_member_possible(n))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The running method's own store of the bare collection `name`, when
+    /// that name is one of `clashing_class_colls`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn own_clashing_coll(&self, name: &str) -> Option<String> {
+        self.clashing_class_colls
+            .contains(name)
+            .then(|| self.instance_assoc_member(name))
+            .flatten()
+    }
+
     /// Does the static collection `member` need per-DECLARING-class storage?
     /// True when TWO OR MORE distinct classes declare it (§8.9) — sibling
     /// collisions (the four `uvm_cmdline_*` classes each declaring
@@ -2264,6 +2300,15 @@ impl Simulator {
         e: &Expression,
         whole: bool,
     ) -> Option<Expression> {
+        // Every rebuild below needs a package-declared class: the flattened
+        // 2- and 1-segment shapes ask `is_mangled_pkg_class` and the
+        // 3-segment one `pkg_class_static_member`, both of which match a
+        // `class_decl_pkg` entry. Without one (a design with no package
+        // classes) no expression is rewritten, and the probe, which runs
+        // on every select read, is skipped.
+        if self.module.class_decl_pkg.is_empty() {
+            return None;
+        }
         // Peel the select/member wrappers above the qualified base.
         enum Wrap<'a> {
             Index(&'a Expression),
@@ -4294,6 +4339,13 @@ impl Simulator {
             cur = self.member_handle(cur, &seg.name.name)?;
         }
         Some(cur)
+    }
+
+    /// §8.23: whether the path `h` is `C::...` for a class `C`, whatever
+    /// variable has the name `C`.
+    pub(super) fn starts_with_class(&self, h: &HierarchicalIdentifier) -> bool {
+        h.path.get(1).is_some_and(|s| s.scoped)
+            && self.module.classes.contains_key(&h.path[0].name.name)
     }
 
     /// Does `head` name a class (or a typedef of one) rather than a variable,
@@ -7216,7 +7268,7 @@ impl Simulator {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(Self::strip_spec_shape(expr)),
                     member: member.clone(),
-                    scoped: false,
+                    scoped: bx_member_access33.scoped,
                 })),
                 e.span,
             ) },

@@ -1064,3 +1064,18 @@ fn c16_5_6_referenced_property_clock_recovery() {
     );
 }
 
+
+// §16.9.11, §16.10, §16.13.5, §16.13.6: `triggered` / `matched` on
+// unclocked, argument-carrying and formal-argument sequences and in
+// procedures, with local variables flowing out of the application.
+#[test]
+fn c16_9_11_sequence_methods() {
+    check(
+        "c16_triggered",
+        include_str!("sv/c16_triggered.sv"),
+        "c16_triggered",
+        Order::Exact,
+        &["T|trig|pc=35 fc=0 seqformal=5 untyped=6 mflow=5 past=1 rose=1 empty=0 waited=12"],
+        &[],
+    );
+}
