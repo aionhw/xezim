@@ -56,6 +56,14 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   is the current tag (`t.Byte = 8'h3C` replaces that member's payload in
   place, tag bits unchanged); writing a member whose tag is not active is
   a run-time error rather than a compile-time rejection (§7.3.2/§11.9).
+- `inside` over an unpacked collection whose singular ELEMENTS are
+  themselves unpacked arrays (a dynamic array or queue of fixed rows,
+  e.g. `row_t a[]` with `row_t = logic[3:0][0:1]`) now searches down to the
+  scalar-leaves, so a value inside one row matches the whole array (§11.4.13).
+- A single packed dimension is a scalar vector, not an array, so a module
+  assignment pattern for an unpacked-array typedef (`logic[3:0] qt[2] =
+  '{...}`) is no longer counted against the vector width; the count check
+  applies only to true multi-dimensional packed arrays (§10.9).
 
 - Queue element assignments append unpacked structs at the current size.
   Copied queue arguments retain their bounds and interface queues passed by
