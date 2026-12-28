@@ -237,6 +237,30 @@ impl Simulator {
         self.mark_release_sources_dirty(id);
     }
 
+    /// IEEE 1801-2024 §9.6.7: on the transition to NORMAL the combinational and
+    /// level-sensitive logic of the domain is re-evaluated, and edge-sensitive
+    /// logic is not. `release` of a variable keeps its value (IEEE 1800-2023
+    /// §10.6.2), so the UPF glue calls this after the release: it runs every
+    /// level-sensitive block that writes the variable once more. Inside a
+    /// settle pass the entry table is taken out, so the request is queued.
+    pub(super) fn upf_reevaluate_writers(&mut self, args: &[Expression]) {
+        let Some((_, Some(id))) = args.first().and_then(|a| self.force_target(a)) else {
+            return;
+        };
+        if self.settling || self.comb_entries.is_empty() {
+            self.redrive_released_signal(id);
+            return;
+        }
+        let writers: Vec<CombEntry> = self
+            .comb_writers_of(id)
+            .into_iter()
+            .map(|eidx| self.comb_entries[eidx].clone())
+            .collect();
+        for entry in &writers {
+            self.eval_released_comb_entry(entry);
+        }
+    }
+
     /// The indices of the comb entries that write signal `id`, in table
     /// order (§10.6.2). A release re-drives the net from them; looking them
     /// up in `comb_writer_index` replaces a scan of every entry, which a

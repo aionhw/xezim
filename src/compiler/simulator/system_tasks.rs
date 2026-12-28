@@ -420,6 +420,10 @@ impl Simulator {
             }
             return;
         }
+        if name == UPF_REEVAL_TASK {
+            self.upf_reevaluate_writers(args);
+            return;
+        }
         if name == SYNC_WAKE_MARKER {
             if let Some(id) = args.first().and_then(|a| self.eval_expr(a).to_u64()) {
                 self.sync_wakes.insert(id);
