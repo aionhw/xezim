@@ -307,6 +307,13 @@ impl Simulator {
             } else {
                 val.clone()
             }
+        } else if self.member_cell_is_string(key) {
+            // §6.16, §7.2, §13.5.1: a `string` member is dynamic. The leaf's
+            // width is the length of the text last stored there (the binder
+            // copies an input formal's member in at the actual's length), not
+            // a declared width, so fitting to it cut `x.kind = "ZZ"` to the
+            // old one-character length.
+            val.clone()
         } else if p.width > 0 {
             let mut r = self.fit_member_cell(key, p.width, val);
             if r.has_xz()

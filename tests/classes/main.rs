@@ -932,6 +932,7 @@ mod rand_sub_object_dist_weight_scope;
 mod type_param_struct_formal_forward;
 mod type_param_struct_formal_compiled;
 mod struct_formal_member_reads;
+mod struct_formal_string_member_store;
 
 mod covergroup_item_options;
 

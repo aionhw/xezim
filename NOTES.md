@@ -63,6 +63,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   formal used as the event (`@(e)`) all sample without a manual
   `sample()` (§19.3, §19.4). They previously recorded nothing, or
   sampled on an unrelated same-named module signal.
+- A `string` member of an unpacked-struct formal keeps the length of a
+  longer text written to it in the interpreter (`x.kind = "ZZ"` read back
+  `"Z"` when the actual's member was one character). This applies to input,
+  output, inout and ref formals of class methods and of module tasks and
+  functions, including nested and array members (§6.16, §7.2, §13.5.1).
 - Static class queues, arrays and structs of unpacked structs keep the member
   values of their initializers, in plain and parameterized classes, and of
   patterns assigned to them later (§7.2, §8.9, §8.25, §10.9.1, §10.10).
