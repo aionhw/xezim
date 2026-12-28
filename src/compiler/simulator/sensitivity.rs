@@ -2478,6 +2478,19 @@ impl Simulator {
                     // registered read was the elementless base and a field
                     // write never re-fired the block. A dynamic array's
                     // elements have no ids; depend on its `.size` proxy.
+                    //
+                    // §11.5.3 (#ch11): a field select on a CONSTANT-indexed
+                    // element is itself a longest static prefix — the block
+                    // is sensitive only to that field (`arr[1].f`), not to
+                    // the whole element (`arr[1].g`). Recursing into the base
+                    // would register `arr[1]`, whose `unpacked_struct_sens`
+                    // expansion pulls in every sibling member and over-wakes
+                    // the block. So when a constant index already pinned the
+                    // precise per-element field, skip the base recursion. A
+                    // VARIABLE index (`arr[i].f`) still recurses: its longest
+                    // static prefix is the whole array, and the index variable
+                    // is read inside the base.
+                    let mut already_pinned_field = false;
                     if let ExprKind::Index { expr: ib, index } = &cur.kind {
                         if let ExprKind::Ident(h) = &ib.kind {
                             let name = Self::resolve_hier_name_static(h, module);
@@ -2488,6 +2501,7 @@ impl Simulator {
                                 if let Some(i) = Self::constant_array_index(index, module) {
                                     if (lo..=hi).contains(&i) {
                                         reads.insert(format!("{}[{}].{}", name, i, suffix));
+                                        already_pinned_field = true;
                                     }
                                 } else {
                                     for i in lo..=hi {
@@ -2520,13 +2534,16 @@ impl Simulator {
                                     }
                                 }
                                 reads.insert(cand);
+                                already_pinned_field = true;
                             }
                         }
                     }
                     // Non-Ident base (`(expr).member`, indexed-member, etc.) —
                     // fall back to the prior behavior of recursing into the
                     // base expression so its inner reads get registered.
-                    Self::collect_expr_reads(e, module, reads);
+                    if !already_pinned_field {
+                        Self::collect_expr_reads(e, module, reads);
+                    }
                 }
             }
             _ => {} // Number, StringLiteral, Dollar, Null, etc.
