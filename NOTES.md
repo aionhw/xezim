@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
+  array allocation, queue appends and package array accesses. Compiled
+  `foreach` respects descending class array bounds (§12.7.3). Scalar
+  `case inside` evaluates the selector once and tests items in order (§12.5.4).
+
 - Compiled class methods follow indexed virtual interface bindings, copy
   and rebind handles, and read or update interface signals (§25.9). Packed
   element writes, literal array slice assignments, real accumulators and
