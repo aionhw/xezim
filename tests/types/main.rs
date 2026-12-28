@@ -3,6 +3,7 @@
 #[path = "../fixtures/check_output.rs"]
 mod check_output;
 
+mod class_extends_module_type_param;
 mod constant_expression_contexts;
 mod instance_type_resolution;
 mod constant_real_math_1089;
