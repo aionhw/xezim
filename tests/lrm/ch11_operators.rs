@@ -1982,3 +1982,34 @@ endmodule
         &[],
     );
 }
+
+// §20.4 / §11.2.1: the argument-free `$timeunit`/`$timeprecision` are
+// CONSTANT system-function calls: in a localparam initializer they fold to the
+// +10^exp power-of-ten exponents of the module's `` `timescale `` at
+// elaboration (1ns/1ps -> (-9, -12)), and can size a vector. Previously they
+// fell through the constant evaluator's `_ =>` arm to 0.
+#[test]
+fn c20_4_timescale_constant_functions_fold() {
+    // `$timeunit`/`$timeprecision` are sv-2023 system functions; the tool's
+    // default is sv2023, but the library harness does not enable it by itself.
+    xezim::sv_parser::set_sv2023(true);
+    check(
+        "timescale_constant_functions_fold",
+        r#"
+`timescale 1ns/1ps
+module top;
+  localparam int TU = $timeunit;
+  localparam int TP = $timeprecision;
+  localparam int W = -TU;
+  logic [W-1:0] v;
+  initial begin
+    $display("T|TU=%0d TP=%0d W=%0d bits=%0d", TU, TP, W, $bits(v));
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|TU=-9 TP=-12 W=9 bits=9"],
+        &[],
+    );
+}
