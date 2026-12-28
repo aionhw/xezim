@@ -535,6 +535,7 @@ real_math_bridges! {
     Pow => xezim_jit_rm_pow,
     Atan2 => xezim_jit_rm_atan2,
     Hypot => xezim_jit_rm_hypot,
+    Itor => xezim_jit_rm_itor,
 }
 
 /// Stubs when the feature is disabled — everything is None / no-op so
@@ -5205,9 +5206,10 @@ mod enabled {
                 st2(builder, pointer_type, regs, xz, *d, v, zero);
             }
             RealMath(d, a, b, op) => {
-                // The §20.5 bit conversions read and write raw bits, which
-                // this real-typed lowering does not model.
-                if matches!(op, M::BitsToReal | M::RealToBits) {
+                // The §20.5 bit conversions and `$rtoi` read raw bits or
+                // give an integral result, which this real-typed lowering
+                // does not model.
+                if !op.result_is_real() || op.reads_bits() {
                     return Err(());
                 }
                 let x = f(builder, *a)?;

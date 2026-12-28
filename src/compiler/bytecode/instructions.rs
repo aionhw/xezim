@@ -1004,6 +1004,21 @@ pub enum RealMathOp {
     /// §20.5 `$realtobits`: the operand read as a real (`Value::to_f64`),
     /// its IEEE 754 pattern as a 64-bit integer, not a real.
     RealToBits,
+    /// §20.5 `$rtoi`: the operand read as a real, truncated toward zero,
+    /// as a signed 32-bit `integer` (`Value::rtoi`: the low 32 bits of the
+    /// 64-bit integer, 0 for NaN, the infinities and anything outside the
+    /// 64-bit range). Not a real.
+    Rtoi,
+    /// §20.5 `$itor`: the operand converted to real (`Value::itor`): an
+    /// integral operand exactly as `Value::to_f64` reads it, a real one
+    /// rounded to an integer, a zero result positive.
+    Itor,
+    /// §20.5 `$shortrealtobits`: the operand read as a real, narrowed to
+    /// `shortreal`, its IEEE 754 single pattern as a 32-bit integer.
+    ShortRealToBits,
+    /// §20.5 `$bitstoshortreal`: the operand's low 32 bits read as an IEEE
+    /// 754 single (`Value::to_u64`), widened to a real.
+    BitsToShortReal,
 }
 
 impl RealMathOp {
@@ -1035,19 +1050,44 @@ impl RealMathOp {
             "$hypot" => (Hypot, 2),
             "$bitstoreal" => (BitsToReal, 1),
             "$realtobits" => (RealToBits, 1),
+            "$rtoi" => (Rtoi, 1),
+            "$itor" => (Itor, 1),
+            "$shortrealtobits" => (ShortRealToBits, 1),
+            "$bitstoshortreal" => (BitsToShortReal, 1),
             _ => return None,
         })
     }
 
-    /// Whether the result is a real: every operation but `$realtobits`.
+    /// Whether the result is a real: every operation but the conversions
+    /// to an integral result.
     #[inline]
     pub fn result_is_real(self) -> bool {
-        self != RealMathOp::RealToBits
+        self.integral_result().is_none()
+    }
+
+    /// The width and signedness of an integral result (§20.5: `$rtoi` is an
+    /// `integer`, the bit conversions unsigned vectors); None for a real.
+    #[inline]
+    pub fn integral_result(self) -> Option<(u32, bool)> {
+        match self {
+            RealMathOp::RealToBits => Some((64, false)),
+            RealMathOp::Rtoi => Some((32, true)),
+            RealMathOp::ShortRealToBits => Some((32, false)),
+            _ => None,
+        }
+    }
+
+    /// Whether the operand is read as a bit pattern (`Value::to_u64`)
+    /// rather than as a real.
+    #[inline]
+    pub fn reads_bits(self) -> bool {
+        matches!(self, RealMathOp::BitsToReal | RealMathOp::BitsToShortReal)
     }
 
     /// The result, as the interpreter's system-function arm computes it.
-    /// The bit conversions are not functions of `f64` operands; the VM
-    /// computes them (`bit_cast`), and here they pass the operand through.
+    /// The other §20.5 conversions are not functions of `f64` results; the
+    /// VM computes them (`bit_cast`), and here they pass the operand
+    /// through.
     #[inline]
     pub fn apply(self, a: f64, b: f64) -> f64 {
         use RealMathOp::*;
@@ -1074,12 +1114,36 @@ impl RealMathOp {
             Pow => a.powf(b),
             Atan2 => a.atan2(b),
             Hypot => a.hypot(b),
-            BitsToReal | RealToBits => a,
+            // `Value::itor` of an operand already read as a real: an
+            // integral operand's `to_f64` is an integer, which rounding
+            // keeps.
+            Itor => {
+                let i = a.round();
+                if i == 0.0 { 0.0 } else { i }
+            }
+            BitsToReal | RealToBits | Rtoi | ShortRealToBits | BitsToShortReal => a,
         }
     }
 
-    /// `$bitstoreal` / `$realtobits` of a register value, as the
-    /// interpreter's arms compute them; None for every other operation.
+    /// The result's register bits from the operands' register bits, as the
+    /// two-state executors hold them: a real as its IEEE 754 pattern, an
+    /// integral value zero-extended from its width. Computes what `apply`
+    /// and `bit_cast` compute for the four-state VM.
+    #[inline]
+    pub fn apply_bits(self, a: u64, b: u64) -> u64 {
+        use RealMathOp::*;
+        match self {
+            // The pattern passes through unchanged.
+            BitsToReal | RealToBits => a,
+            BitsToShortReal => (f32::from_bits(a as u32) as f64).to_bits(),
+            ShortRealToBits => (f64::from_bits(a) as f32).to_bits() as u64,
+            Rtoi => rtoi_bits(f64::from_bits(a)),
+            _ => self.apply(f64::from_bits(a), f64::from_bits(b)).to_bits(),
+        }
+    }
+
+    /// The §20.5 conversions of a register value, as the interpreter's
+    /// arms compute them; None for every other operation.
     #[inline]
     pub fn bit_cast(self, v: &Value) -> Option<Value> {
         match self {
@@ -1087,9 +1151,31 @@ impl RealMathOp {
                 Some(Value::from_f64(f64::from_bits(v.to_u64().unwrap_or(0))))
             }
             RealMathOp::RealToBits => Some(Value::from_u64(v.to_f64().to_bits(), 64)),
+            RealMathOp::Rtoi => Some(Value::rtoi(v.to_f64())),
+            RealMathOp::Itor => Some(v.itor()),
+            RealMathOp::ShortRealToBits => {
+                Some(Value::from_u64((v.to_f64() as f32).to_bits() as u64, 32))
+            }
+            RealMathOp::BitsToShortReal => Some(Value::from_f64(f32::from_bits(
+                v.to_u64().unwrap_or(0) as u32,
+            ) as f64)),
             _ => None,
         }
     }
+}
+
+/// §20.5 `$rtoi` as register bits: `Value::rtoi`'s truncation toward zero,
+/// 0 outside the 64-bit range (NaN and the infinities included), and the
+/// low 32 bits of that integer.
+#[inline]
+fn rtoi_bits(f: f64) -> u64 {
+    let t = f.trunc();
+    let i = if (-9.223_372_036_854_775_808e18..9.223_372_036_854_775_808e18).contains(&t) {
+        t as i64
+    } else {
+        0
+    };
+    i as u64 & 0xFFFF_FFFF
 }
 
 /// Payload of `Insn::NbaAssignDelayedReg`.

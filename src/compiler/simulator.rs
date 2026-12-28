@@ -371,7 +371,9 @@ thread_local! {}
 // 5f59: a call whose `ref` actual is a register-backed local or formal inlines, a body passing its
 // own name to a pure callee's `ref` formal is pure, and a call that runs once inlines a function with
 // effects before delegating it (§13.4, §13.5.2).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f59;
+// 5f7a: `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to `Insn::RealMath`
+// (§20.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f7a;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -941,7 +943,9 @@ macro_rules! write_sig {
 // §7.4.1, §11.8.1: a member reached through an element select has its declared range, width and sign.
 // §7.4.6, §11.5.1: a narrow signed index is widened before it addresses an element or bit.
 // §13.5.2: a function passing its own formal or local to a pure callee's `ref` formal inlines.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T8";
+// §20.5: `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to `Insn::RealMath`,
+// and the two-state lowering reads the bit conversions' operands as bits.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5R1";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

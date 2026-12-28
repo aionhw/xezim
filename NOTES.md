@@ -19,6 +19,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   random-number helper of this shape runs about 12x faster.
 - A process state machine whose `$display` reads a block local no longer
   runs the statements before it a second time on the two-state executor.
+- `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to
+  bytecode instead of calling the interpreter on every evaluation (§20.5).
+  `$bitstoreal` and `$realtobits` on the two-state executor read and write
+  the bit pattern; they converted it to and from a real value.
 
 - `foreach` checks use the nearest declaration for array dimensions and
   read-only indices. Inner blocks can reuse index names. Jump checks cover

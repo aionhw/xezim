@@ -9526,7 +9526,9 @@ pub(super) unsafe fn ts_exec_real(insn: &super::bytecode::TsInsn, rp: *mut u64) 
             TsInsn::FToI { d, s, mask } => {
                 *rp.add(*d as usize) = super::bytecode::ts_real_to_bits(f(s)) & mask
             }
-            TsInsn::FMath { d, a, b, op } => *rp.add(*d as usize) = op.apply(f(a), f(b)).to_bits(),
+            TsInsn::FMath { d, a, b, op } => {
+                *rp.add(*d as usize) = op.apply_bits(*rp.add(*a as usize), *rp.add(*b as usize))
+            }
             _ => {}
         }
     }
