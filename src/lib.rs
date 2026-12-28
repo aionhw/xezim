@@ -276,6 +276,7 @@ fn design_cache_key_for(
     // scopes foreach/for-init loop variables (and scans case patterns), so
     // it rejects some designs an older entry accepted — re-lint them.
     hash.text("static-method-loop-shadow-lint-v1");
+    hash.text("udp-terminals-v1");
     // §21.2.1.3: prepared bytecode's `$sformatf` segments carry a zero-pad flag.
     hash.text("format-template-zero-pad-v1");
     // Refresh nested definitions, named generate ports, array defaults and
