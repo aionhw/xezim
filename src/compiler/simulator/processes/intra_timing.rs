@@ -879,7 +879,8 @@ impl Simulator {
         if in_object {
             target = self
                 .class_struct_nba_target(lvalue)
-                .or_else(|| self.class_nested_struct_read(lvalue));
+                .or_else(|| self.class_nested_struct_read(lvalue))
+                .or_else(|| self.class_member_struct_elem(lvalue).map(|(_, su)| su));
         }
         if target.is_none() && self.root_may_hold_struct(lvalue) {
             target = self
