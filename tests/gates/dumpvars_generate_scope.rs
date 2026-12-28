@@ -128,6 +128,7 @@ struct Dump {
     scopes: Vec<String>,
     /// Fully-qualified `$var` names, sorted.
     vars: Vec<String>,
+    vcd_text: String,
 }
 
 /// Read a dump's scope tree back into fully-qualified names: a `$var` line
@@ -200,6 +201,7 @@ fn dump(tag: &str, depth: &str, args: &str) -> Dump {
         (Vec::new(), Vec::new())
     };
     Dump {
+        vcd_text: fs::read_to_string(&vcd).unwrap_or_default(),
         out: text,
         scopes,
         vars,
@@ -326,9 +328,14 @@ fn an_indexed_generate_instance_dumps_that_subtree_and_nothing_else() {
 #[test]
 fn an_indexed_generate_block_dumps_its_own_branch() {
     let d = dump("block1", "0", "tb_top.u_chan.g_lane[1]");
+    // §27.4 exposes the iteration index as a local parameter of this block.
+    assert!(d.vcd_text.lines().any(|line| {
+        line.starts_with("$var parameter 32 ") && line.split_whitespace().nth(4) == Some("g")
+    }), "{}", d.vcd_text);
     assert_eq!(
         d.vars,
         set(&[
+            "tb_top.u_chan.g_lane[1].g",
             "tb_top.u_chan.g_lane[1].u_lane.ctrl",
             "tb_top.u_chan.g_lane[1].u_lane.s0",
             "tb_top.u_chan.g_lane[1].u_lane.s1",
@@ -370,8 +377,10 @@ fn a_generated_instance_under_the_top_is_selectable() {
         d.vars,
         set(&[
             "tb_top.g_blk[1].u_probe.p0",
+            "tb_top.g_blk[1].u_probe.g_leaf[0].q",
             "tb_top.g_blk[1].u_probe.g_leaf[0].u_stage.en",
             "tb_top.g_blk[1].u_probe.g_leaf[0].u_stage.s",
+            "tb_top.g_blk[1].u_probe.g_leaf[1].q",
             "tb_top.g_blk[1].u_probe.g_leaf[1].u_stage.en",
             "tb_top.g_blk[1].u_probe.g_leaf[1].u_stage.s",
         ])
@@ -455,8 +464,10 @@ fn an_array_element_and_a_generated_scope_are_both_honoured() {
         d.vars,
         set(&[
             "tb_top.g_blk[0].u_probe.p0",
+            "tb_top.g_blk[0].u_probe.g_leaf[0].q",
             "tb_top.g_blk[0].u_probe.g_leaf[0].u_stage.en",
             "tb_top.g_blk[0].u_probe.g_leaf[0].u_stage.s",
+            "tb_top.g_blk[0].u_probe.g_leaf[1].q",
             "tb_top.g_blk[0].u_probe.g_leaf[1].u_stage.en",
             "tb_top.g_blk[0].u_probe.g_leaf[1].u_stage.s",
             "tb_top.vec[0]",
