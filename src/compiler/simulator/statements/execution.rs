@@ -3139,7 +3139,7 @@ impl Simulator {
         // §7.2.1, §10.4.2: a struct with queue, dynamic or associative
         // members is read whole now and stored whole in the NBA region.
         if intra_cycles.is_none()
-            && self.struct_colls_possible()
+            && (self.struct_colls_possible() || !self.no_class_objects())
             && let Some(captured) = self.capture_nba_struct(lvalue, rvalue)
         {
             let d = intra_d.unwrap_or_else(|| delay.map_or(0, |e| self.eval_delay_ticks(e)));

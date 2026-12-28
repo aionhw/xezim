@@ -7121,7 +7121,9 @@ impl Simulator {
     /// (`arr[0].inner = '{a: 5, b: 6}`, `q[1].inner = mk(7)`,
     /// `one.inner = '{1, 2}`). Its leaves live in the object, so the source
     /// is evaluated once into leaf values and each leaf is stored through
-    /// its own member path. Returns whether the assignment was done.
+    /// its own member path. A struct variable, element or property
+    /// (`one.inner = p`) is copied member by member (§7.2). Returns whether
+    /// the assignment was done.
     pub(super) fn assign_class_nested_struct_value(
         &mut self,
         lvalue: &Expression,
@@ -7146,8 +7148,16 @@ impl Simulator {
         while let ExprKind::Paren(inner) = &call.kind {
             call = inner;
         }
+        // §11.4.11: a conditional is the arm its predicate selects.
+        let computed = matches!(call.kind, ExprKind::Conditional { .. });
+        let named = matches!(
+            call.kind,
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
+        ) && Self::cond_expr_is_effect_free(call, false);
         let pattern = !matches!(call.kind, ExprKind::Call(_));
         if pattern
+            && !named
+            && !computed
             && !matches!(
                 self.unpacked_pattern(rvalue).kind,
                 ExprKind::AssignmentPattern(_)
@@ -7167,6 +7177,17 @@ impl Simulator {
         let Some(su) = self.class_nested_struct_type(lvalue, 0) else {
             return false;
         };
+        if named {
+            self.assign_struct_memberwise(lvalue, &Self::split_member_steps(call), &su, 0);
+            return true;
+        }
+        // §7.2.1: the leaf values below leave out queue, dynamic and
+        // associative members.
+        if computed || (self.struct_colls_possible() && !self.struct_coll_members(&su).is_empty()) {
+            let held = self.hold_struct_value(call, &su);
+            self.assign_struct_memberwise(lvalue, &held, &su, 0);
+            return true;
+        }
         let layout = self.struct_leaf_layout("X", &su);
         let leaves: Vec<(String, Value)> = if pattern {
             let keys: Vec<(String, u32, bool)> = layout

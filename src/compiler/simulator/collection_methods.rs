@@ -1499,6 +1499,20 @@ impl Simulator {
         acc
     }
 
+    /// The struct value `e` of type `su`, evaluated now. The scratch struct it
+    /// may be held in is reused by the next caller at this nesting level.
+    pub(super) fn hold_struct_value(
+        &mut self,
+        e: &Expression,
+        su: &crate::ast::types::StructUnionType,
+    ) -> Expression {
+        let depth = self.struct_cmp_depth;
+        self.struct_cmp_depth += 1;
+        let held = self.hold_struct_operand(e, su, &format!("__xz_held_{depth}__"));
+        self.struct_cmp_depth = depth;
+        held
+    }
+
     /// Evaluate `e` into the scratch struct `name` of type `su`, returned as
     /// an expression.
     fn hold_struct_operand(

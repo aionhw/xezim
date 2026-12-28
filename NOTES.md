@@ -156,6 +156,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A struct used as an item of an assignment pattern (`q = '{v, w}`,
   `f = '{default: v}`, `n = '{i: v, z: 1}`, `q <= '{v}`) keeps its queue,
   dynamic and associative array members. They arrived empty (§7.2.1, §10.9).
+- Assigning a whole struct to a struct member of a class object's struct
+  (`c.n.i = p`, `c.n.i <= p`, `n.i = o.n.i`) stores it. Only a pattern or a
+  call was stored, without its queue, dynamic and associative array members
+  (§7.2, §7.2.1, §10.4.2).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
