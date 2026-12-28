@@ -150,6 +150,7 @@ endmodule
     assert!(text.lines().any(|l| l.ends_with(" fallbacks=0")), "{text}");
 }
 
+/// §25.9, §7.4.2 — resolve each indexed owner and interface at access time.
 #[test]
 fn indexed_receivers_and_interface_members_compile() {
     let text = run(r#"
@@ -207,6 +208,7 @@ endmodule
     );
 }
 
+/// §25.9, §13.5.1 — an input and a local refer to the current binding.
 #[test]
 fn compiled_writes_and_sample_arguments_track_rebinding() {
     let text = run(r#"
@@ -282,4 +284,72 @@ endmodule
         );
     }
     assert!(text.contains(" fallbacks=0"), "{text}");
+}
+
+/// §25.9 — a copied handle retains its target until assigned again.
+#[test]
+fn binding_copy_preserves_null_and_rebinding() {
+    let text = run(r#"
+interface bus;
+  int a;
+endinterface
+class cfg;
+  typedef virtual bus VIF;
+  VIF vif;
+  function void copy(cfg rhs); vif=rhs.vif; endfunction
+endclass
+module top;
+  bus u(), v();
+  initial begin
+    cfg c=new;
+    cfg d=new;
+    u.a=1; v.a=2;
+    c.vif=u; d.copy(c);
+    c.vif=v; $display("T %0d",d.vif.a);
+    d.copy(c); $display("T %0d",d.vif.a);
+    c.vif=null; d.copy(c); $display("T %0d",d.vif==null);
+  end
+endmodule
+"#);
+    let lines: Vec<_> = text.lines().filter(|s| s.starts_with("T ")).collect();
+    assert_eq!(lines, ["T 1", "T 2", "T 1"], "{text}");
+    assert!(
+        text.contains("runs-compiled scope=cfg.copy") && text.contains(" fallbacks=0"),
+        "{text}"
+    );
+}
+
+/// §7.4.1, §10.9.1, §11.5.1 — packed labels and literal slice order.
+#[test]
+fn compiled_member_stores_respect_slice_direction_and_unknowns() {
+    let text = run(r#"
+class holder;
+  logic [0:3][3:0] a[2];
+  int d[];
+  int f[3:0];
+  function void update(int i, logic [3:0] k);
+    a[i][k]=4'hf;
+    a[i][1+:2]=8'hab;
+    d[1:2]='{11,12};
+    f[3:2]='{21,22};
+  endfunction
+endclass
+module top;
+  initial begin
+    holder h=new;
+    h.d=new[4];
+    h.a[0]=16'h1234;
+    h.a[1]=16'h5678;
+    h.update(0,0);
+    h.update(1,4'bx);
+    h.update(1,7);
+    $display("T %h %h %0d %0d %0d %0d",h.a[0],h.a[1],h.d[1],h.d[2],h.f[3],h.f[2]);
+  end
+endmodule
+"#);
+    assert!(text.contains("T fab4 5ab8 11 12 21 22"), "{text}");
+    assert!(
+        text.contains("runs-compiled scope=holder.update") && text.contains(" fallbacks=0"),
+        "{text}"
+    );
 }

@@ -18,8 +18,7 @@ package sfr;
   typedef struct packed { logic [3:0] hi; logic [3:0] lo; } pk_t;
 
   class sb;
-    // A real class property: a statement over it runs as a statement
-    // fallback, which carries the struct leaves it names.
+    // Accumulation must keep the fractional part of every struct leaf.
     real    sum;
     int     cnt, neg, big_u, bsum, xs;
     longint bigsum;
