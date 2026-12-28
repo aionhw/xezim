@@ -43,6 +43,7 @@ mod max_time_end_time;
 mod command_file_runtime_argv;
 mod clocked_loop_case_nest_compiled;
 mod code_coverage;
+mod macro_argument_escapes;
 mod extended_vcd;
 mod condition_coverage;
 mod expression_coverage;

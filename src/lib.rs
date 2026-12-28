@@ -255,6 +255,7 @@ fn design_cache_key_for(
     // §26.3: cached expressions retain the scope of imported enum members.
     hash.text("imported-enum-value-scope-v1");
     hash.text("unpacked-concat-packed-elements-v1");
+    hash.text("macro-string-quotes-v1");
     hash.text("static-initializers-for-collections-of-fixed-rows-v1");
     // §3.12.1, §20.6.2: re-elaborate library units and implicit port widths.
     hash.text("library-unit-and-implicit-port-widths-v1");
