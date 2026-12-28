@@ -796,6 +796,7 @@ mod class_struct_array_member_patterns;
 mod multidim_property_pattern_init;
 mod static_string_queue_percent_p;
 mod typename_specialized_property;
+mod element_property_size;
 mod queue_row_name_collision;
 mod rand_srandom_reseed_repeats;
 mod review_rand_srandom_streams;
