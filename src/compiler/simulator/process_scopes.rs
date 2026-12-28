@@ -1188,7 +1188,7 @@ impl Simulator {
         fn constraint_exprs(item: &ConstraintItem, f: &mut dyn FnMut(&Expression)) {
             use crate::ast::decl::{ConstraintRange, DistWeight};
             match item {
-                ConstraintItem::Expr(e) => f(e),
+                ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => f(e),
                 ConstraintItem::Inside {
                     expr,
                     range,

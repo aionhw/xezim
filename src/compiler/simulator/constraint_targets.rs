@@ -4592,6 +4592,7 @@ impl Simulator {
     pub(super) fn rand_order_sensitive(&self, constraints: &[ClassConstraint]) -> bool {
         fn has_any(it: &ConstraintItem) -> bool {
             match it {
+                ConstraintItem::DisableSoft { .. } => false,
                 ConstraintItem::Solve { .. } => true,
                 ConstraintItem::Inside { is_dist, .. } => *is_dist,
                 ConstraintItem::Implication { constraint, .. } => has_any(constraint),
@@ -4776,6 +4777,10 @@ impl Simulator {
                 _ => break,
             }
         }
+        if matches!(cur.kind, ExprKind::This) && !members.is_empty() {
+            members.reverse();
+            return Some(members.join("."));
+        }
         let ExprKind::Ident(h) = &cur.kind else {
             return None;
         };
@@ -4869,7 +4874,7 @@ impl Simulator {
             }
         }
         match item {
-            ConstraintItem::Expr(e) => expr(e, out),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => expr(e, out),
             ConstraintItem::Inside {
                 expr: x,
                 range,
@@ -4957,6 +4962,7 @@ impl Simulator {
         let mut has_cond = false;
         fn scan(item: &ConstraintItem, has_cond: &mut bool) -> bool {
             match item {
+                ConstraintItem::DisableSoft { .. } => false,
                 ConstraintItem::Solve { .. } | ConstraintItem::Soft(_) => false,
                 ConstraintItem::Inside { is_dist, .. } => !*is_dist,
                 ConstraintItem::Implication { constraint, .. } => {

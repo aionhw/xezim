@@ -519,7 +519,7 @@ impl Simulator {
         let mut hit = false;
         Self::csp_item_walk(it, &mut |i| {
                     hit |= match i {
-                        ConstraintItem::Expr(e) => reads(e),
+                        ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => reads(e),
                         ConstraintItem::Inside {
                             expr,
                             range,
@@ -703,7 +703,7 @@ impl Simulator {
     /// operand paths included), nested items too.
     pub(super) fn csp_item_exprs(it: &ConstraintItem, f: &mut dyn FnMut(&Expression)) {
         match it {
-            ConstraintItem::Expr(e) => f(e),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => f(e),
             ConstraintItem::Inside {
                 expr,
                 range,
@@ -773,7 +773,7 @@ impl Simulator {
         f: &mut dyn FnMut(&mut Expression) -> bool,
     ) -> bool {
         match it {
-            ConstraintItem::Expr(e) => f(e),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => f(e),
             ConstraintItem::Inside {
                 expr,
                 range,

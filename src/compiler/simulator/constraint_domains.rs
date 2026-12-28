@@ -5740,7 +5740,7 @@ impl Simulator {
         skip: &HashSet<String>,
     ) {
         match item {
-            ConstraintItem::Expr(e) => self.scope_qualify_expr(e, scope, skip),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => self.scope_qualify_expr(e, scope, skip),
             ConstraintItem::Inside { expr, range, .. } => {
                 self.scope_qualify_expr(expr, scope, skip);
                 for r in range {
@@ -6221,6 +6221,7 @@ impl Simulator {
 
     pub(super) fn constraint_unmodeled(item: &ConstraintItem) -> bool {
         match item {
+            ConstraintItem::DisableSoft { .. } => false,
             ConstraintItem::Foreach { .. }
             | ConstraintItem::Solve { .. }
             // `unique {arr}` is enforced by its solve_forced arm; the

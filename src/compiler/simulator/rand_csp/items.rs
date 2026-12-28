@@ -47,7 +47,7 @@ impl Simulator {
     ) -> bool {
         use crate::ast::decl::ConstraintRange;
         match it {
-            ConstraintItem::Expr(e) => Self::csp_prefix_expr(e, prop, members, bound),
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => Self::csp_prefix_expr(e, prop, members, bound),
             ConstraintItem::Inside {
                 expr,
                 range,
@@ -439,6 +439,7 @@ impl Simulator {
 
     fn csp_item_inner(&mut self, csp: &mut Csp, item: &ConstraintItem, env: &Env) -> Option<Node> {
         match item {
+            ConstraintItem::DisableSoft { .. } => Some(Node::True),
             ConstraintItem::Expr(e) => self.csp_bool(csp, e, env, false),
             ConstraintItem::Inside {
                 expr,

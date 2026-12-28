@@ -32,7 +32,7 @@ pub(super) struct RandDiag {
 /// The source span of a constraint item.
 fn item_span(item: &ConstraintItem) -> Option<crate::ast::Span> {
     match item {
-        ConstraintItem::Expr(e) => Some(e.span),
+        ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => Some(e.span),
         ConstraintItem::Inside { span, .. }
         | ConstraintItem::Implication { span, .. }
         | ConstraintItem::IfElse { span, .. }

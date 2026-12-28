@@ -3785,7 +3785,7 @@ impl Simulator {
         use crate::ast::decl::ConstraintItem as CI;
         use crate::ast::decl::ConstraintRange as CR;
         match item {
-            CI::Expr(e) => self.collect_expr_idents(e, out),
+            CI::Expr(e) | CI::DisableSoft { expr: e, .. } => self.collect_expr_idents(e, out),
             CI::Inside { expr, range, .. } => {
                 self.collect_expr_idents(expr, out);
                 for r in range {
