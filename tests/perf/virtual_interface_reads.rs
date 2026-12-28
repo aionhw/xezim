@@ -1,7 +1,7 @@
 //! §25.9 (#2904): follow a virtual interface through a class handle in bytecode.
 use std::process::Command;
 
-fn run(src: &str) -> String {
+pub(super) fn run(src: &str) -> String {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "xezim_vif_read_{}_{}",
