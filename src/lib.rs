@@ -247,6 +247,7 @@ fn design_cache_key_for(
     hash.text("scoped-value-parameter-types-v2");
     // §11.2.1/§27.5: validate folded indices in package parameter generate conditions.
     hash.text("scoped-generate-constant-selects-v1");
+    hash.text("constant-methods-v1");
     // §6.8/§7.2.1: cached initial values include the state domain of packed members.
     hash.text("packed-struct-member-array-defaults-v1");
     // §6.10/§26.3: cached instance port connections retain their enum label binding.
