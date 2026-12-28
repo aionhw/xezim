@@ -862,6 +862,43 @@ impl Simulator {
         false
     }
 
+    /// An enum-bound type parameter holds an integral enumerator value, not a
+    /// heap handle, so its formals/locals must not be recorded as class-handle
+    /// roots.
+    fn type_param_bound_enum(&self, handle: usize, cname: &str, tp: &str) -> bool {
+        let mut cur = Some(cname.to_string());
+        let mut guard = 0;
+        while let Some(cn) = cur
+            && guard < 64
+        {
+            guard += 1;
+            let Some(cd) = self.module.classes.get(&cn) else {
+                break;
+            };
+            if cd.type_param_names.iter().any(|p| p == tp) {
+                let binding = if handle != 0 {
+                    self.obj_type_param(handle, &cn, tp)
+                } else {
+                    self.resolve_type_param_binding(tp)
+                };
+                if let Some(b) = binding {
+                    let base = b.split('#').next().unwrap_or(&b);
+                    if self.module.enum_members.contains_key(base)
+                        || self
+                            .module
+                            .typedef_types
+                            .get(base)
+                            .is_some_and(|dt| self.typeref_names_enum(dt))
+                    {
+                        return true;
+                    }
+                }
+            }
+            cur = cd.extends.clone();
+        }
+        false
+    }
+
     /// §8.25: whether a function's return type is a class TYPE parameter of
     /// `cname` whose binding on the active specialization is `string`. A
     /// type parameter bound to a string is a width-0 passthrough (like a
@@ -3195,6 +3232,7 @@ impl Simulator {
                                         cname,
                                         &name.name.name,
                                     )
+                                    && !self.type_param_bound_enum(handle, cname, &name.name.name)
                                 {
                                     m.insert(port.name.name.clone(), name.name.name.clone());
                                 }
@@ -3243,7 +3281,9 @@ impl Simulator {
                             if let Some(cls) = self.resolve_type_param_class_for(handle, cname, &dt) {
                                 class_locals.insert(vname.clone());
                                 m.entry(vname).or_insert(cls);
-                            } else if !self.type_param_bound_non_integral(handle, cname, &tp_name) {
+                            } else if !self.type_param_bound_non_integral(handle, cname, &tp_name)
+                                && !self.type_param_bound_enum(handle, cname, &tp_name)
+                            {
                                 m.entry(vname).or_insert(tp_name);
                             }
                         }

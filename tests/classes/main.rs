@@ -132,6 +132,7 @@ mod compiled_method_coll_elems;
 mod compiled_method_coll_shadow;
 mod compiled_method_collection_calls;
 mod compiled_method_enum_formals;
+mod compiled_method_enum_type_param_name;
 mod compiled_method_ref_formals;
 mod class_member_ref_alias;
 mod ref_formal_array_of_collections_row;
