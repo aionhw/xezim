@@ -1003,3 +1003,4 @@ mod struct_property_copy;
 mod struct_nonblocking_collections;
 mod struct_argument_collections;
 mod struct_member_struct_arrays;
+mod struct_comparison;
