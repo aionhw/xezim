@@ -308,6 +308,14 @@ impl<'a> BytecodeCompiler<'a> {
             }
             return Some(dest);
         }
+        if self.method_mode && let ExprKind::SystemCall(call) = &expr.kind
+            && call.name == "$countones" && call.args.len() == 1
+        {
+            let src = self.compile_expr(&call.args[0], 0)?;
+            let dest = self.alloc_reg();
+            self.emit(Insn::CountOnes(dest, src));
+            return Some(dest);
+        }
         if self.method_mode && let Some(plan) = self.vif_expr_plan(expr) {
             return self.compile_vif_read(expr, plan, ctx_width);
         }

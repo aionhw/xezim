@@ -172,6 +172,7 @@ impl<'a> BytecodeCompiler<'a> {
             }
             Insn::StrOp(b_str_op) => { let (_, _, args) = (&b_str_op.dest, &b_str_op.kind, &b_str_op.args); args.iter().for_each(|&a| f(a))},
             Insn::BlockingAssignString(_, v) => f(*v),
+            Insn::CountOnes(_, s) => f(*s),
             Insn::LoadProcessStatus(_d, h) => {
                 f(*h);
             }
@@ -4239,6 +4240,7 @@ impl<'a> BytecodeCompiler<'a> {
                     store(&mut rw, *d, f);
                 }
                 Insn::LoadProcessLocal(d) => store(&mut rw, d.dest, None),
+                Insn::CountOnes(d, _) => store(&mut rw, *d, Some((32, true))),
                 Insn::LoadProcessStatus(d, _) => store(&mut rw, *d, Some((32, true))),
                 // `Value::bit_select` is 1 bit on every path, including the
                 // §11.5.1 out-of-range read.

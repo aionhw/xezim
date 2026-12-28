@@ -6133,11 +6133,23 @@ impl Simulator {
     ) -> Option<Value> {
         use super::bytecode::{VifAccess, VifSource};
         let owned;
+        if matches!(read.access, VifAccess::Token) && matches!(read.source, VifSource::Instance) {
+            let token = self
+                .virtual_iface_binding_get(owner, &read.property)
+                .map_or(0, |(path, _)| Self::iface_handle_token(path));
+            return Some(Value::from_u64(token, 32));
+        }
         let bound = match &read.source {
-            VifSource::Instance => self
-                .virtual_iface_binding_get(owner, &read.property)?
-                .0
-                .as_str(),
+            VifSource::Register(reg) => {
+                self.iface_by_token(self.vm_regs[*reg as usize].to_u64()?)?
+            }
+            VifSource::Instance => {
+                let (path, port) = self.virtual_iface_binding_get(owner, &read.property)?;
+                if port.is_some() && matches!(read.access, VifAccess::Store(..)) {
+                    return None;
+                }
+                path.as_str()
+            }
             VifSource::Static(class) => {
                 owned = self.static_vif_binding_of_scope(class, &read.property, None)?;
                 &owned
@@ -6152,6 +6164,7 @@ impl Simulator {
             }
         };
         match read.access {
+            VifAccess::Token => return Some(Value::from_u64(Self::iface_handle_token(bound), 32)),
             VifAccess::Function => {
                 let name = format!("{bound}.{}", read.leaf);
                 return Some(self.call_scoped_subroutine(&name, &[]));
@@ -6172,6 +6185,27 @@ impl Simulator {
             read.cached.get_or_init(|| (bound.to_string(), id));
             id
         };
+        if let VifAccess::Store(src, part) = read.access {
+            if self.forced_signals.contains_key(&id) {
+                return None;
+            }
+            if part.is_some() && self.module.packed_full_dims.get(self.id_to_name[id].as_str())
+                .is_some_and(|dims| dims.len() != 1 || dims[0].1 != 0 || dims[0].0 < 0)
+            {
+                return None;
+            }
+            let src = &self.vm_regs[src as usize];
+            let value = if let Some((hi, lo)) = part {
+                let mut merged = self.signal_table[id].clone();
+                let w = hi - lo + 1;
+                merged.copy_bits_from(lo as usize, &src.resize_for_assign(w), 0, w as usize);
+                merged
+            } else {
+                src.clone()
+            };
+            self.store_named_cell(id, value);
+            return Some(Value::zero(1));
+        }
         let value = &self.signal_table[id];
         Some(if let VifAccess::Packed(off, w) = read.access {
             value.range_select((off + w - 1) as usize, off as usize)

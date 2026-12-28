@@ -2308,8 +2308,36 @@ impl Simulator {
         p
     }
 
-    /// Does `body` declare, at any depth, a virtual-interface local (also
-    /// through a class-scoped typedef, `decl_is_virtual_iface`)?
+    fn compiled_vif_name<'a>(&self, dt: &'a DataType) -> Option<&'a str> {
+        match dt {
+            DataType::Interface {name,..} => Some(&name.name),
+            DataType::TypeReference {name,..} if !name.has_scope()
+                && self.module.interfaces.contains(name.name.name.as_str()) => Some(&name.name.name),
+            _ => None,
+        }
+    }
+
+    // The compiled representation holds an interface identity token. Only
+    // admit simple sampling bodies without address escapes or suspension.
+    fn simple_vif_body(body: &[Statement]) -> bool {
+        use crate::ast::stmt::StatementKind as S;
+        fn ok(s: &Statement) -> bool {
+            match &s.kind {
+                S::BlockingAssign {lvalue,rvalue} => matches!(lvalue.kind,ExprKind::Ident(_))
+                    && matches!(rvalue.kind,ExprKind::MemberAccess(_)),
+                S::Repeat {body,..} => ok(body),
+                S::SeqBlock {stmts,..} => stmts.iter().all(ok),
+                _ => false,
+            }
+        }
+        body.iter().all(|s|match &s.kind {
+            S::VarDecl{data_type: DataType::Interface{..},declarators,lifetime} =>
+                !matches!(lifetime,Some(crate::ast::types::Lifetime::Static))
+                && declarators.iter().all(|d|d.dimensions.is_empty() && d.init.is_none()),
+            _=>ok(s)
+        })
+    }
+
     fn declares_vif_local(&self, body: &[Statement]) -> bool {
         use crate::ast::stmt::StatementKind;
         body.iter().any(|s| match &s.kind {
@@ -2610,7 +2638,7 @@ impl Simulator {
             // interpreter's declaration and assignment arms. Compiled it was
             // an integral register: `v == null` read 0 before any
             // assignment, and an assignment bound nothing.
-            if self.declares_vif_local(body) {
+            if self.declares_vif_local(body) && !Self::simple_vif_body(body) {
                 trace_decline("vif-local");
                 self.compiled_method_skip.insert((cid, mid, spec_id));
                 return None;
@@ -2938,6 +2966,12 @@ impl Simulator {
                                 return None;
                             }
                         }
+                    }
+                    if self.compiled_vif_name(&port.data_type).is_some()
+                        && port.direction == PortDirection::Input && Self::simple_vif_body(body)
+                    {
+                        formals.push((port.name.name.clone(), 32));
+                        continue;
                     }
                     let Some(pw) = (if is_type_param_formal {
                         Some(0)
@@ -3986,7 +4020,9 @@ impl Simulator {
                                 break;
                             };
                             colls.dense.extend(cd.queue_properties.keys().cloned());
-                            for m in cd.queue_properties.keys().chain(cd.assoc_properties.keys()) {
+                            for m in cd.queue_properties.keys().chain(cd.assoc_properties.keys())
+                                .chain(cd.array_properties.keys())
+                            {
                                 if colls.signed_elems.contains(m) || colls.unsigned_elems.contains(m) {
                                     continue;
                                 }
@@ -4027,6 +4063,15 @@ impl Simulator {
                                 if let Some(w) = w.filter(|&w| w > 0)
                                     && !self.class_chain_has_value_params(&c)
                                 {
+                                    if cd.array_properties.contains_key(m)
+                                        && !cd.static_properties.contains(m)
+                                        && !colls.row_members.contains(m)
+                                        && !packed.contains_key(m)
+                                        && !strings.contains(m)
+                                        && !structs.contains(m)
+                                    {
+                                        colls.fixed_elements.insert(m.clone());
+                                    }
                                     colls.elem_widths.insert(m.clone(), w);
                                 }
                             }
@@ -4260,6 +4305,9 @@ impl Simulator {
                             }
                         }
                     }
+                    for iface in &self.module.interfaces {
+                        facts.vif_instances.entry(iface.to_string()).or_default();
+                    }
                     if !facts.vif_instances.is_empty() {
                         for inst in &self.module.instances {
                             if let Some(paths) = facts.vif_instances.get_mut(inst.def_name.as_str()) {
@@ -4429,6 +4477,11 @@ impl Simulator {
                     }
                     compiler.set_signal_real(&self.signal_real);
                     compiler.set_string_signals(&self.module.string_signals);
+                    for port in ports {
+                        if let Some(name) = self.compiled_vif_name(&port.data_type) {
+                            compiler.vif_registers.insert(port.name.name.clone(),name.to_owned());
+                        }
+                    }
                     compiler.vif_functions = Some(self.module.functions.as_map());
                     compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
                     compiler.method_admission = Some(admission);
@@ -4553,7 +4606,12 @@ impl Simulator {
                         pre.is_collection_result,
                         &body_refs,
                     );
-                    compiler_outcome
+                    // Interface tokens have no AST-local alias table. Decline
+                    // the whole activation if any statement still requires it.
+                    compiler_outcome.filter(|(block, ..)| compiler.vif_registers.is_empty()
+                        || !block.insns.iter().any(|i| matches!(i,
+                            super::bytecode::Insn::StmtFallback(..) |
+                            super::bytecode::Insn::EvalExprFallback(..))))
                 };
 
                 // Step 9e: a STATIC method's frame has NO `this` — its

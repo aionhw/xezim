@@ -50,6 +50,8 @@ impl<'a> BytecodeCompiler<'a> {
         // names; a local that fails to bind fails the inline. The caller's
         // process locals are not visible in it either.
         if self.inlining_stack.is_empty()
+            && !(self.method_mode && matches!(&stmt.kind,
+                StatementKind::VarDecl {data_type: crate::ast::types::DataType::Interface {..}, ..}))
             && let StatementKind::VarDecl { declarators, .. }
             | StatementKind::ParamDecl { declarators, .. } = &stmt.kind
         {

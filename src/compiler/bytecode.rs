@@ -183,6 +183,8 @@ pub(crate) struct MethodAdmission {
 pub(crate) struct ClassColls {
     /// §7.4.5: selecting these members once still yields an unpacked row.
     pub row_members: HashSet<String>,
+    /// Fixed arrays admit element access but have no queue builtins.
+    pub fixed_elements: HashSet<String>,
     pub members: HashSet<String>,
     /// Queues and dynamic arrays: a `foreach` index is a plain integer.
     pub dense: HashSet<String>,
@@ -1040,6 +1042,7 @@ pub struct BytecodeCompiler<'a> {
     /// type-parameter properties for the compiled method's own class, avoiding
     /// cloning the design-wide `handle_member_types` map.
     handle_member_types_override: Option<(&'a str, &'a HashMap<String, String>)>,
+    pub(crate) vif_registers: HashMap<String,String>,
     pub(crate) vif_functions: Option<&'a HashMap<String, FunctionDeclaration>>,
     pub(crate) method_admission: Option<std::rc::Rc<MethodAdmission>>,
     /// Per-specialization instance field widths and signedness for `this` when
@@ -1602,6 +1605,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_class: None,
             handle_member_types: None,
             handle_member_types_override: None,
+            vif_registers: Default::default(),
             vif_functions: None,
             method_admission: None,
             this_field_widths: HashMap::default(),

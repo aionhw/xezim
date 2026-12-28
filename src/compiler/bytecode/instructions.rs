@@ -967,10 +967,12 @@ pub enum Insn {
     FormatWrite(Box<FormatWriteData>),
     /// §25.9: select the signal through the owner's current interface binding.
     LoadVifSignal(Box<VifSignalRead>),
+    CountOnes(RegId, RegId),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum VifSource {
+    Register(RegId),
     Instance,
     Static(String),
     Element(RegId),
@@ -978,6 +980,8 @@ pub enum VifSource {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum VifAccess {
+    Token,
+    Store(RegId, Option<(u32,u32)>),
     Signal,
     Packed(u32, u32),
     Memory(RegId),
@@ -2430,6 +2434,7 @@ impl Insn {
                 d.dest += rb;
                 d.index_reg += rb;
             }
+            CountOnes(d,s) => { *d += rb; *s += rb; }
             LoadClassMember(d) => {
                 d.reg0 += rb;
                 d.reg1 += rb;
@@ -2749,6 +2754,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::TimeRead(..) => "TimeRead",
         Insn::RealMath(..) => "RealMath",
         Insn::NbaAssignDelayedReg(..) => "NbaDlyReg",
+        Insn::CountOnes(..) => "CountOnes",
         Insn::LoadVifSignal(..) => "LoadVifSignal",
         Insn::FormatWrite(..) => "FormatWrite",
     }

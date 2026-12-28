@@ -299,6 +299,9 @@ impl<'a> BytecodeCompiler<'a> {
                 });
                 if let Some(dt) = &dt {
                     self.note_local_decl_type(r, dt);
+                    if self.vif_registers.contains_key(name) {
+                        self.local_kinds.insert(r, LocalKind::Handle);
+                    }
                 }
                 if let Some(kind) = dt.as_ref().and_then(|dt| {
                     let unpacked_alias = matches!(dt,

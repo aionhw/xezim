@@ -1466,9 +1466,12 @@ impl<'a> BytecodeCompiler<'a> {
     /// Returns true for the plan's integral `instance_colls` members and
     /// for string collections (`instance_string_colls`).
     fn foreign_coll_admitted(&self, base: &Expression, m: &str) -> bool {
+        if matches!(base.kind, ExprKind::This) && self.coll_elem_member_names.contains(m) {
+            return true;
+        }
         match self.foreign_colls(base) {
             Some(colls) => {
-                colls.members.contains(m)
+                colls.members.contains(m) || colls.fixed_elements.contains(m)
                     || self
                         .method_admission
                         .as_ref()

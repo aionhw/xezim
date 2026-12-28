@@ -40,7 +40,9 @@ impl BytecodeCompiler<'_> {
 
     pub(super) fn vif_expr_plan<'e>(&self, e: &'e Expression) -> Option<VifReadPlan<'e>> {
         match &e.kind {
-            ExprKind::MemberAccess(m) if !m.scoped => self.vif_read_plan(&m.expr, &m.member.name),
+            ExprKind::MemberAccess(m) if !m.scoped => self
+                .vif_read_plan(&m.expr, &m.member.name)
+                .or_else(|| self.vif_read_plan(e, "")),
             ExprKind::Index { expr, index } if simple_index(index) => {
                 let ExprKind::MemberAccess(m) = &expr.kind else {
                     return None;
@@ -121,26 +123,43 @@ impl BytecodeCompiler<'_> {
                     }
                     _ => simple_name(base)?,
                 };
-                if self.local_var_regs.contains_key(prop)
-                    || self.local_const_vars.contains_key(prop)
-                {
-                    return None;
-                }
-                let class = self.method_class.as_ref()?;
-                let iface = if element.is_some() {
-                    let cd = self.classes?.get(class)?;
-                    if !cd.array_properties.contains_key(prop)
-                        || cd.static_properties.contains(prop)
+                if let Some(iface) = self.vif_registers.get(prop) {
+                    (None, prop, iface)
+                } else {
+                    if self.local_var_regs.contains_key(prop)
+                        || self.local_const_vars.contains_key(prop)
                     {
                         return None;
                     }
-                    &cd.virtual_iface_properties.get(prop)?.0
-                } else {
-                    facts.vif_types.get(class)?.get(prop)?
-                };
-                (None, prop, iface)
+                    let class = self.method_class.as_ref()?;
+                    let iface = if element.is_some() {
+                        let cd = self.classes?.get(class)?;
+                        if !cd.array_properties.contains_key(prop)
+                            || cd.static_properties.contains(prop)
+                        {
+                            return None;
+                        }
+                        &cd.virtual_iface_properties.get(prop)?.0
+                    } else {
+                        facts.vif_types.get(class)?.get(prop)?
+                    };
+                    (None, prop, iface)
+                }
             }
         };
+        if leaf.is_empty() {
+            return Some(VifReadPlan {
+                owner,
+                property,
+                leaf: String::new(),
+                static_class,
+                element,
+                memory,
+                access: VifAccess::Token,
+                width: 32,
+                signed: false,
+            });
+        }
         let mut shape = None;
         let mut access = VifAccess::Signal;
         for path in facts.vif_instances.get(iface)? {
@@ -194,6 +213,28 @@ impl BytecodeCompiler<'_> {
         })
     }
 
+    pub(super) fn compile_vif_store(&mut self, lhs: &Expression, src: RegId) -> Option<bool> {
+        let (base, part) = match &lhs.kind {
+            ExprKind::MemberAccess(_) => (lhs, None),
+            ExprKind::RangeSelect(r) if r.kind == RangeKind::Constant => {
+                let hi = u32::try_from(self.eval_const_bound(&r.left)?).ok()?;
+                let lo = u32::try_from(self.eval_const_bound(&r.right)?).ok()?;
+                if hi < lo {
+                    return None;
+                }
+                (&*r.expr, Some((hi, lo)))
+            }
+            _ => return None,
+        };
+        let mut plan = self.vif_expr_plan(base)?;
+        if !matches!(plan.access, VifAccess::Signal) || part.is_some_and(|(hi, _)| hi >= plan.width)
+        {
+            return None;
+        }
+        plan.access = VifAccess::Store(src, part);
+        Some(self.compile_vif_read(lhs, plan, 0).is_some())
+    }
+
     pub(super) fn compile_vif_read(
         &mut self,
         expr: &Expression,
@@ -208,7 +249,12 @@ impl BytecodeCompiler<'_> {
                 .method_member_handle_reg(o)
                 .or_else(|| self.compile_expr(o, 0))?,
         };
-        let source = if let Some(class) = plan.static_class {
+        let source = if plan.owner.is_none()
+            && plan.static_class.is_none()
+            && self.vif_registers.contains_key(plan.property)
+        {
+            VifSource::Register(self.local_var_regs.get(plan.property)?.0)
+        } else if let Some(class) = plan.static_class {
             VifSource::Static(class)
         } else if let Some(index) = plan.element {
             VifSource::Element(self.compile_expr(index, 0)?)

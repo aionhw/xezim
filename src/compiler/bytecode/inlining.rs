@@ -2849,6 +2849,16 @@ impl<'a> BytecodeCompiler<'a> {
         lifetime: &Option<crate::ast::types::Lifetime>,
         decl: &crate::ast::stmt::VarDeclarator,
     ) -> bool {
+        if self.method_mode && let crate::ast::types::DataType::Interface{name,..}=data_type
+            && decl.dimensions.is_empty() && decl.init.is_none()
+        {
+            let slot=self.alloc_reg();
+            self.vif_registers.insert(decl.name.name.clone(),name.name.clone());
+            self.local_var_regs.insert(decl.name.name.clone(),(slot,32));
+            self.local_kinds.insert(slot,LocalKind::Handle);
+            self.emit(Insn::LoadConst(slot,Box::new(Value::zero(32))));
+            return true;
+        }
         if self.decl_is_shortreal(data_type, None) {
             self.bail("shortreal_local");
             return false;

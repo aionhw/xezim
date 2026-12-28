@@ -2671,6 +2671,9 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
+        if self.method_mode && let Some(ok)=self.compile_vif_store(lhs,val_reg) {
+            return ok;
+        }
         // §13.5.2: a frame formal lives in the activation frame only.
         if self.targets_frame_formal(lhs) {
             self.bail("frame_formal_target");

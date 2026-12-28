@@ -978,6 +978,7 @@ impl Simulator {
                 Insn::RealToInt(reg) => real_to_int_reg(&mut vm_regs[*reg as usize]),
                 // These should never appear in parallel-eligible blocks
                 Insn::StmtFallback(..)
+                | Insn::CountOnes(..)
                 | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::TimeRead(..)
@@ -1627,6 +1628,7 @@ impl Simulator {
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::BlockingAssignArrayRange(..)
                 | Insn::StmtFallback(..)
+                | Insn::CountOnes(..)
                 | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::TimeRead(..)
@@ -3419,13 +3421,28 @@ impl Simulator {
                         frame.make_mut().insert(d.name.to_string(), value);
                     }
                 }
+                Insn::CountOnes(dest, src) => {
+                    let value = &self.vm_regs[*src as usize];
+                    let count = (0..value.width as usize)
+                        .filter(|&i| value.get_bit(i) == super::value::LogicBit::One)
+                        .count();
+                    let mut value = Value::from_u64(count as u64, 32);
+                    value.is_signed = true;
+                    self.vm_regs[*dest as usize] = value;
+                }
                 Insn::LoadVifSignal(read) => {
                     let owner = self.vm_regs[read.owner as usize].to_u64().unwrap_or(0) as usize;
                     let value = if let Some(value) = self.vm_vif_read(owner,read) {
                         value
                     } else {
                         self.prof_fallback_insns += 1;
-                        if read.locals.is_empty() {
+                        if let super::bytecode::VifAccess::Store(src,_)=read.access {
+                            let val=self.vm_regs[src as usize].clone();
+                            let at=self.fb_frame_push(&read.locals);
+                            self.assign_value(&read.expr,&val);
+                            self.fb_frame_pop(&read.locals,at);
+                            Value::zero(1)
+                        } else if read.locals.is_empty() {
                             self.eval_expr_ctx(&read.expr, read.width)
                         } else {
                             self.fb_eval_expr_with_locals(&read.locals, &read.expr, read.width)
