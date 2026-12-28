@@ -95,6 +95,7 @@ mod ifu_ibuf_casez_dispatch_c910;
 mod ifu_ibuf_create_ptr_rotate;
 mod ifu_ibuf_entry_pop_c910;
 mod ifu_precode_c910_pc710;
+mod implicit_scalar_formals;
 mod implicit_static_diagnostic;
 mod include_path_from_function_macro;
 mod init_reg_seed;
