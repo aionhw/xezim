@@ -1437,6 +1437,29 @@ impl<'a> BytecodeCompiler<'a> {
                 if self.try_packed_path_nba(lhs, val_reg) {
                     return true;
                 }
+                // Only constant subscripts can be carried unchanged into
+                // the scheduler. A computed subscript needs a register snapshot.
+                if !self.method_mode
+                    && !self.comb_block
+                    && self.inlining_stack.is_empty()
+                    && let ExprKind::Index { expr: base, index } = &lhs.kind
+                    && matches!(index.kind, ExprKind::Number(_))
+                    && let ExprKind::Ident(h) = &base.kind
+                    && h.root.is_none()
+                    && h.path.len() >= 2
+                    && h.path
+                        .iter()
+                        .all(|seg| seg.selects.is_empty() && !seg.scoped)
+                    && !self.names_local(&h.path[0].name.name)
+                    && self.is_class_signal(&{
+                        let mut root = h.clone();
+                        root.path.truncate(1);
+                        Expression::new(ExprKind::Ident(root), base.span)
+                    })
+                {
+                    self.emit(Insn::NbaMember(val_reg, Box::new(lhs.clone())));
+                    return true;
+                }
                 self.bail("nba_index_other");
                 false
             }
@@ -2671,6 +2694,9 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
+        if self.fixed_element(lhs).is_some() {
+            return self.emit_fixed_element(lhs, Some(val_reg)).is_some();
+        }
         if self.method_mode
             && let Some(ok) = self.compile_vif_store(lhs, val_reg)
         {

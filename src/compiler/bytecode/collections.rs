@@ -124,6 +124,88 @@ impl<'a> BytecodeCompiler<'a> {
             .is_some_and(|s| m.contains_key(&s.name.name))
     }
 
+    pub(super) fn loop_collection_name<'b>(&self, e: &'b Expression) -> Option<&'b str> {
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        let [seg] = h.path.as_slice() else {
+            return None;
+        };
+        let name = seg.name.name.as_str();
+        if h.root.is_some()
+            || h.module_scoped
+            || !seg.selects.is_empty()
+            || !self.inlining_stack.is_empty()
+            || self.local_var_regs.contains_key(name)
+            || self.local_coll_names.contains(name)
+            || self.local_var_array.contains_key(name)
+            || self.local_array_regs.contains_key(name)
+            || self.method_frame_formal_names.contains(name)
+        {
+            return None;
+        }
+        Some(name)
+    }
+
+    fn loop_index(&self, e: &Expression, store: &str) -> Option<RegId> {
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        let [seg] = h.path.as_slice() else {
+            return None;
+        };
+        if h.root.is_some() || !seg.selects.is_empty() {
+            return None;
+        }
+        let reg = self.local_var_regs.get(&seg.name.name)?.0;
+        self.loop_indices
+            .iter()
+            .any(|(key, r)| key == store && *r == reg)
+            .then_some(reg)
+    }
+
+    pub(super) fn compile_row_load(&mut self, e: &Expression) -> Option<RegId> {
+        let ExprKind::Index { expr, index: j } = &e.kind else {
+            return None;
+        };
+        let ExprKind::Index { expr, index: i } = &expr.kind else {
+            return None;
+        };
+        let name = self.loop_collection_name(expr)?;
+        if *self.matrix_members.get(name)? {
+            return None;
+        }
+        let row = self.loop_index(i, name)?;
+        let idx = self.loop_index(j, name)?;
+        if !self
+            .loop_indices
+            .windows(2)
+            .any(|pair| pair[0].1 == row && pair[1].1 == idx)
+        {
+            return None;
+        }
+        let dest = self.alloc_reg();
+        let mut load = LoadCollElemData::boxed(dest, 0, name.into(), idx);
+        load.row = Some(row);
+        self.emit(Insn::LoadCollElem(load));
+        Some(dest)
+    }
+
+    pub(super) fn loop_projection(&self, e: &Expression) -> Option<(String, bool)> {
+        let ExprKind::MemberAccess(m) = &e.kind else {
+            return None;
+        };
+        let ExprKind::Index { expr, index } = &m.expr.kind else {
+            return None;
+        };
+        let name = self.loop_collection_name(expr)?;
+        let (store, packed, fields) = self.loop_fields.get(name)?;
+        if m.scoped || !fields.contains(&m.member.name) || self.loop_index(index, store).is_none() {
+            return None;
+        }
+        Some((store.clone(), *packed))
+    }
+
     /// class-perf Step 9d: compile `foreach (m[k])` / `foreach (this.m[k])`
     /// / `foreach (obj.m[k])` — a class member collection iterable via the
     /// 9b element-access machinery — as a REAL bytecode loop:
@@ -174,7 +256,29 @@ impl<'a> BytecodeCompiler<'a> {
         vars: &[Option<crate::ast::Identifier>],
         body: &crate::ast::stmt::Statement,
     ) -> Option<bool> {
-        // Single loop variable only.
+        if let [Some(i), Some(j)] = vars
+            && self.method_mode
+        {
+            let name = self.loop_collection_name(array)?;
+            let fixed = *self.matrix_members.get(name)?;
+            if i.name == j.name {
+                return None;
+            }
+            let store = if fixed {
+                format!("\0fixed:{name}")
+            } else {
+                name.to_string()
+            };
+            return self.emit_member_loop(
+                &store,
+                0,
+                true,
+                i.name.clone(),
+                Some(&j.name),
+                None,
+                body,
+            );
+        }
         let var = match vars {
             [Some(v)] => v.name.clone(),
             _ => return None,
@@ -183,6 +287,10 @@ impl<'a> BytecodeCompiler<'a> {
         // receiver (bare member / `this.member` / `obj.member`), with the
         // same collision exclusions as the 9b element reads.
         let (coll, bare, base_expr) = self.member_coll_elem_target(array).or_else(|| {
+            let name=self.loop_collection_name(array)?;
+            self.loop_fields.get(name).map(|(store,..)|(store.clone(),true,None))
+                .or_else(||self.static_coll_member_names.contains(name).then(||(format!("\0static:{name}"),true,None)))
+        }).or_else(|| {
             let (name, shape) = self.bare_struct_collection(array)?;
             matches!(shape.storage, CellStorage::Assoc | CellStorage::Sequence)
                 .then_some((name, true, None))
@@ -209,6 +317,24 @@ impl<'a> BytecodeCompiler<'a> {
             }
         };
 
+        let dense = !Self::split_local_coll_key(&coll).is_some()
+            && self
+                .coll_owner_class(base_expr.as_ref())
+                .and_then(|cls| self.method_admission.as_ref()?.instance_colls.get(&cls))
+                .is_some_and(|colls| colls.dense.contains(&coll));
+        self.emit_member_loop(&coll, handle_reg, dense, var, None, None, body)
+    }
+
+    fn emit_member_loop(
+        &mut self,
+        coll: &str,
+        handle_reg: RegId,
+        dense: bool,
+        var: String,
+        inner: Option<&String>,
+        row: Option<RegId>,
+        body: &Statement,
+    ) -> Option<bool> {
         // Allocate the runtime key slot (an ARENA index, not a register)
         // and the loop var / ok registers. The per-slot position cursor
         // lives IN the arena entry — no register needed.
@@ -217,11 +343,6 @@ impl<'a> BytecodeCompiler<'a> {
         let ok = self.alloc_reg();
         // A queue or dynamic array index is an `int` (`foreach_key_type`);
         // typed, a statement fallback in the body can carry it.
-        let dense = !Self::split_local_coll_key(&coll).is_some()
-            && self
-                .coll_owner_class(base_expr.as_ref())
-                .and_then(|cls| self.method_admission.as_ref()?.instance_colls.get(&cls))
-                .is_some_and(|colls| colls.dense.contains(&coll));
         if dense {
             self.local_kinds.insert(
                 var_reg,
@@ -239,21 +360,40 @@ impl<'a> BytecodeCompiler<'a> {
         let saved_local = self.local_var_regs.insert(var.clone(), (var_reg, 0));
         self.reg_var_loop_depth += 1;
 
-        self.emit(Insn::ForeachKeys(ForeachKeysData::boxed(
-            slot,
-            handle_reg,
-            coll.into_boxed_str(),
-        )));
+        let mut keys = ForeachKeysData::boxed(slot, handle_reg, coll.into());
+        keys.row = row;
+        self.emit(Insn::ForeachKeys(keys));
         let top = self.insns.len() as u32;
         self.emit(Insn::ForeachNext(ok, slot, var_reg));
         let br = self.insns.len();
         self.emit(Insn::BranchIfFalse(ok, 0));
 
-        self.loop_break_patches.push(Vec::new());
+        // §12.7.3: break exits the entire foreach. Continue advances the innermost index.
+        if row.is_none() {
+            self.loop_break_patches.push(Vec::new());
+        }
         self.loop_continue_patches.push(Vec::new());
-        let body_ok = self.compile_stmt(body);
+        self.loop_indices.push((coll.to_owned(), var_reg));
+        let body_ok = if let Some(j) = inner {
+            self.emit_member_loop(
+                coll,
+                handle_reg,
+                dense,
+                j.clone(),
+                None,
+                Some(var_reg),
+                body,
+            ) == Some(true)
+        } else {
+            self.compile_stmt(body)
+        };
+        self.loop_indices.pop();
         let cont_patches = self.loop_continue_patches.pop();
-        let brk_patches = self.loop_break_patches.pop();
+        let brk_patches = if row.is_none() {
+            self.loop_break_patches.pop()
+        } else {
+            None
+        };
         if !body_ok {
             // Undo the loop var binding and the depth guard before the
             // all-or-nothing failure propagates.
@@ -483,7 +623,7 @@ impl<'a> BytecodeCompiler<'a> {
         arg_start: RegId,
         class_method: Option<(&str, &str)>,
     ) -> Option<()> {
-        // The VM only returns argument slots to bare register-backed locals.
+        // The VM returns argument slots to register locals and fixed cells.
         // Keep other writable actuals on the AST path, which retains their
         // lvalue expression for the interpreter's argument binding.
         if let Some((rc, method)) = class_method {
@@ -533,15 +673,28 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 if acc.is_empty() { None } else { Some(acc) }
             };
-            if let Some(positions) = affected
-                && positions.iter().any(|&i| {
-                    args.get(i).is_some_and(|arg| {
-                        !matches!(&arg.kind, ExprKind::Ident(h) if self.local_var_reg_of(h).is_some())
-                    })
-                })
-            {
-                self.bail("method_writeback_actual");
-                return None;
+            if let Some(positions) = affected {
+                for (i,a) in args.iter().enumerate().filter(|(i,_)|positions.contains(i)) {
+                    if matches!(&a.kind, ExprKind::Ident(h) if self.local_var_reg_of(h).is_some()) {continue}
+                    // §13.5.3: an output copies back to its destination on
+                    // return. A ref port needs a live alias for the whole call.
+                    if self.fixed_element(a).is_some()
+                        && let Some(m) = self
+                            .classes
+                            .and_then(|classes| classes.get(base))
+                            .and_then(|cd| cd.methods.get(method))
+                        && let crate::ast::decl::ClassMethodKind::Task(task) = &m.kind
+                        && task.ports.get(i).is_some_and(|p| {
+                            p.direction == crate::ast::types::PortDirection::Output
+                                && p.dimensions.is_empty()
+                        })
+                    {
+                        self.emit_fixed_element(a, Some(arg_start + i as RegId))?;
+                    } else {
+                        self.bail("method_writeback_actual");
+                        return None;
+                    }
+                }
             }
         }
         for (i, a) in args.iter().enumerate() {
@@ -1083,7 +1236,15 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let start = self.insns.len();
         let first_reg = self.next_reg;
-        let result = self.compile_coll_method_call(&recv, method, args);
+        let result = if method == "push_back" && args.len() == 1 && !self.row_pushes.is_empty() {
+            self.compile_row_push(&recv, &args[0]).or_else(|| {
+                self.truncate_insns(start);
+                self.next_reg = first_reg;
+                self.compile_coll_method_call(&recv, method, args)
+            })
+        } else {
+            self.compile_coll_method_call(&recv, method, args)
+        };
         if result.is_none() {
             self.truncate_insns(start);
             self.next_reg = first_reg;
@@ -1123,6 +1284,34 @@ impl<'a> BytecodeCompiler<'a> {
             _ => return None,
         };
         if let Some(base) = base {
+            if Self::plain_loop_ident(&base) == Some("super")
+                && let Some(parent) = self.method_class_parent.as_deref()
+            {
+                // §8.15: the immediate parent can inherit the queue.
+                let classes = self.classes?;
+                let mut current = parent;
+                for _ in 0..classes.len() {
+                    let cd = classes.get(current)?;
+                    if !cd.param_order.is_empty() {
+                        return None;
+                    }
+                    if !cd.properties.contains_key(name) {
+                        current = cd.extends.as_deref()?;
+                        continue;
+                    }
+                    if !cd.queue_property_names.contains(name)
+                        || cd.static_properties.contains(name)
+                        || cd.prop_coll_shapes.contains_key(name)
+                    {
+                        return None;
+                    }
+                    return Some((
+                        Cow::Owned(format!("\0super:{parent}.{name}")),
+                        Some(Cow::Owned(Expression::new(ExprKind::This, recv.span))),
+                    ));
+                }
+                return None;
+            }
             let class = self.method_handle_chain_class(&base)?;
             let admitted = if self.method_class.as_deref() == Some(class.as_str()) {
                 self.coll_member_names.contains(name)
@@ -2055,5 +2244,161 @@ impl<'a> BytecodeCompiler<'a> {
             val_reg,
         )));
         true
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    fn fixed_base_name<'b>(&self, base: &'b Expression) -> Option<&'b str> {
+        if let ExprKind::MemberAccess(m) = &base.kind
+            && !m.scoped
+            && matches!(m.expr.kind, ExprKind::This)
+        {
+            return Some(&m.member.name);
+        }
+        self.loop_collection_name(base)
+    }
+
+    // §8.9, §7.4.5: fixed arrays retain the declaring class and label order.
+    pub(super) fn fixed_element(&self, e: &Expression) -> Option<(u32, bool)> {
+        if self.fixed_cells.is_empty() || !self.inlining_stack.is_empty() {
+            return None;
+        }
+        let mut base = e;
+        let mut depth = 0;
+        while let ExprKind::Index { expr, index } = &base.kind {
+            if Self::expr_has_effect(index) {
+                return None;
+            }
+            depth += 1;
+            base = expr;
+        }
+        let name = self.fixed_base_name(base)?;
+        let (_, dims, w, signed) = self.fixed_cells.get(name)?;
+        (depth == *dims).then_some((*w, *signed))
+    }
+
+    pub(super) fn emit_fixed_element(
+        &mut self,
+        e: &Expression,
+        value: Option<RegId>,
+    ) -> Option<RegId> {
+        self.fixed_element(e)?;
+        let mut base = e;
+        let mut indices = Vec::new();
+        while let ExprKind::Index { expr, index } = &base.kind {
+            indices.push(index);
+            base = expr;
+        }
+        let name = self.fixed_base_name(base)?;
+        let key = self.fixed_cells.get(name)?.0.clone().into_boxed_str();
+        let mut regs = Vec::new();
+        for index in indices.into_iter().rev() {
+            regs.push(self.compile_expr(index, 0)?)
+        }
+        let idx = regs.pop()?;
+        let reg = value.unwrap_or_else(|| self.alloc_reg());
+        if value.is_some() {
+            let mut d = StoreCollElemData::boxed(0, key, idx, reg);
+            d.fixed_prefix = Some(regs.into_boxed_slice());
+            self.emit(Insn::StoreCollElem(d));
+        } else {
+            let mut d = LoadCollElemData::boxed(reg, 0, key, idx);
+            d.fixed_prefix = Some(regs.into_boxed_slice());
+            self.emit(Insn::LoadCollElem(d));
+        }
+        Some(reg)
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    // §7.10.2.7: a row append consumes an ordered list of element values.
+    fn compile_row_push(&mut self, recv: &Expression, arg: &Expression) -> Option<RegId> {
+        let (base, key) = match &recv.kind {
+            ExprKind::Index { expr, index } => (&**expr, Some(&**index)),
+            _ => (recv, None),
+        };
+        let name = self.loop_collection_name(base)?;
+        let indexed = *self.row_pushes.get(name)?;
+        if indexed != key.is_some() {
+            return None;
+        }
+        let handle = self.method_this_reg?;
+        let mut regs = Vec::new();
+        if let Some(index) = key {
+            regs.push(self.compile_expr(index, 0)?);
+            regs.push(self.compile_expr(arg, 0)?);
+        } else if let ExprKind::AssignmentPattern(items) = &arg.kind {
+            for item in items {
+                let crate::ast::expr::AssignmentPatternItem::Ordered(e) = item else {
+                    return None;
+                };
+                regs.push(self.compile_expr(e, 0)?);
+            }
+        } else {
+            return None;
+        }
+        let dest = self.alloc_reg();
+        let start = RegId::try_from(self.next_reg).ok()?;
+        for r in &regs {
+            let d = self.alloc_reg();
+            self.emit(Insn::Move(d, *r));
+        }
+        let mut data = CallCollMethodData::boxed(
+            dest,
+            handle,
+            Box::new(NamePair(name.into(), "push_back".into())),
+            start,
+            regs.len() as u32,
+            1,
+        );
+        data.row_push = Some(indexed);
+        self.emit(Insn::CallCollMethod(data));
+        Some(dest)
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    // §7.10, §10.9: a positional literal of integral queue elements.
+    // Literal operands cannot observe the queue between delete and append.
+    pub(super) fn replace_literal_queue(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+    ) -> Option<()> {
+        let ExprKind::AssignmentPattern(items) = &rhs.kind else {
+            return None;
+        };
+        let n = self.loop_collection_name(lhs)?;
+        let cd = self.classes?.get(self.method_class.as_ref()?)?;
+        if !cd.queue_property_names.contains(n)
+            || cd.static_properties.contains(n)
+            || cd.prop_coll_shapes.contains_key(n)
+            || !matches!(
+                cd.property_types.get(n),
+                Some(crate::ast::types::DataType::IntegerAtom { .. })
+            )
+            || items.len() > 64
+        {
+            return None;
+        }
+        let mut elems = Vec::new();
+        for item in items {
+            let crate::ast::expr::AssignmentPatternItem::Ordered(e) = item else {
+                return None;
+            };
+            let ExprKind::Number(num) = &e.kind else {
+                return None;
+            };
+            let v = self.eval_number_static(num)?;
+            if v.is_fill || v.is_real {
+                return None;
+            }
+            elems.push(e);
+        }
+        self.compile_coll_method_call(lhs, "delete", &[])?;
+        for e in elems {
+            self.compile_coll_method_call(lhs, "push_back", std::slice::from_ref(e))?;
+        }
+        Some(())
     }
 }

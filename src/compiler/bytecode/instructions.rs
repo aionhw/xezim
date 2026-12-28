@@ -158,6 +158,7 @@ pub enum FmtSeg {
     /// (string variable/literal) rather than the §21.2.1.3 packed-operand
     /// byte dump.
     Spec {
+        scoped_clock: Option<(i32, u32)>,
         spec: char,
         width: Option<u32>,
         left: bool,
@@ -365,6 +366,13 @@ pub struct AssertImmData {
     /// not see those registers — so its block stays on the four-state VM,
     /// exactly as a locals-carrying `StmtFallback` gates today.
     pub reads_local_regs: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum ParameterRead {
+    Scalar(Box<str>),
+    // §8.25: a constant class-scope path with no executable subexpressions.
+    Field(Box<crate::ast::expr::MemberAccessData>),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -719,6 +727,8 @@ pub enum Insn {
     /// detect insert, touch_queue, waiter notify, settle — so storage and
     /// side effects match the AST path. No-op on a null receiver.
     StoreCollElem(Box<StoreCollElemData>),
+    /// §10.4.2: compiled RHS, immutable class-member path with literal indices.
+    NbaMember(RegId, Box<Expression>),
 
     /// class-perf Step 9c: `$cast(dest, src)` inside a compiled method body.
     /// (dest_route, src_reg, out_reg, dest_expr, stmt_form).
@@ -969,7 +979,7 @@ pub enum Insn {
     LoadVifSignal(Box<VifSignalRead>),
     AppendStruct(RegId, RegId, Box<Name>),
     NewSequence(RegId, RegId, Box<Name>),
-    ClassParameter(RegId, Box<Name>),
+    ClassParameter(RegId, Box<ParameterRead>),
     FlushChannels(Option<RegId>),
     Urandom(RegId),
     DynamicBits(RegId, Arc<Expression>),
@@ -1517,6 +1527,8 @@ impl CallScopedMethodData {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CallFreeFunctionData {
+    // §13.5.2: alias a caller's automatic collection rather than copying a value.
+    pub ref_locals: Vec<(usize, String)>,
     pub dest: RegId,
     pub func: Box<Name>,
     pub arg_start: RegId,
@@ -1532,6 +1544,7 @@ impl CallFreeFunctionData {
     #[inline]
     pub fn boxed(dest: RegId, func: Box<Name>, arg_start: RegId, n_args: u32) -> Box<Self> {
         Box::new(Self {
+            ref_locals: Vec::new(),
             dest,
             func,
             arg_start,
@@ -1581,6 +1594,7 @@ impl CallStaticScopedData {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CallCollMethodData {
+    pub row_push: Option<bool>,
     pub dest: RegId,
     pub handle_reg: RegId,
     pub target: Box<NamePair>,
@@ -1604,6 +1618,7 @@ impl CallCollMethodData {
             target,
             arg_start,
             n_args,
+            row_push: None,
             bare,
         })
     }
@@ -1611,6 +1626,9 @@ impl CallCollMethodData {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LoadCollElemData {
+    pub fixed_prefix: Option<Box<[RegId]>>,
+    pub row: Option<RegId>,
+    pub projection: Option<(Box<str>, bool)>,
     pub dest: RegId,
     pub handle_reg: RegId,
     pub member: Box<str>,
@@ -1625,6 +1643,9 @@ impl LoadCollElemData {
         index_reg: RegId,
     ) -> Box<Self> {
         Box::new(Self {
+            fixed_prefix: None,
+            row: None,
+            projection: None,
             dest,
             handle_reg,
             member,
@@ -1646,6 +1667,7 @@ pub struct PackedElemUpdate {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StoreCollElemData {
+    pub fixed_prefix: Option<Box<[RegId]>>,
     pub packed: Option<PackedElemUpdate>,
     pub handle_reg: RegId,
     pub member: Box<str>,
@@ -1661,6 +1683,7 @@ impl StoreCollElemData {
         value_reg: RegId,
     ) -> Box<Self> {
         Box::new(Self {
+            fixed_prefix: None,
             handle_reg,
             member,
             index_reg,
@@ -1672,6 +1695,7 @@ impl StoreCollElemData {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ForeachKeysData {
+    pub row: Option<RegId>,
     pub slot: u32,
     pub handle_reg: RegId,
     pub member: Box<str>,
@@ -1680,6 +1704,7 @@ impl ForeachKeysData {
     #[inline]
     pub fn boxed(slot: u32, handle_reg: RegId, member: Box<str>) -> Box<Self> {
         Box::new(Self {
+            row: None,
             slot,
             handle_reg,
             member,
@@ -1982,6 +2007,7 @@ pub enum CellStorage {
     StaticCollection,
     FixedNd(usize),
     IndexedField,
+    ScalarField(bool),
     Object,
     Fixed,
     Sequence,
@@ -2587,7 +2613,14 @@ impl Insn {
             }
             // Compiled foreach: the key slot is an ARENA index, not a
             // register — only the var register rebases. No branch targets.
-            ForeachKeys(d) => d.handle_reg += rb,
+            ForeachKeys(d) => {
+                if d.handle_reg != 0 {
+                    d.handle_reg += rb;
+                }
+                if let Some(r) = &mut d.row {
+                    *r += rb;
+                }
+            }
             ForeachNext(o, _, v) => {
                 *o += rb;
                 *v += rb;
@@ -2662,6 +2695,7 @@ impl Insn {
             | CallMethod(..)
             | CallCollMethod(..)
             | LoadCollElem(..)
+            | NbaMember(..)
             | StoreCollElem(..)
             | CallScopedMethod(..)
             | StoreClassStatic(..)
@@ -2766,6 +2800,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::CallStaticScoped(..) => "CallStatScp,",
         Insn::CallCollMethod(..) => "CallColl,",
         Insn::LoadCollElem(..) => "CollElemR,",
+        Insn::NbaMember(..) => "NbaMember",
         Insn::StoreCollElem(..) => "CollElemW,",
         Insn::Cast(..) => "Cast",
         Insn::ForeachKeys(..) => "FeKeys",

@@ -71,11 +71,15 @@ impl Simulator {
     /// `parse_format_template` admits — each arm calls the SAME value-level
     /// cores the AST spec arms call.
     pub(super) fn exec_format(f: &super::bytecode::FormatData, regs: &[Value]) -> Value {
-        Value::from_string(&Self::exec_format_text(f, regs))
+        Value::from_string(&Self::exec_format_text(f, regs, None))
     }
 
     /// The text `exec_format` fills in.
-    pub(super) fn exec_format_text(f: &super::bytecode::FormatData, regs: &[Value]) -> String {
+    pub(super) fn exec_format_text(
+        f: &super::bytecode::FormatData,
+        regs: &[Value],
+        sim: Option<&Self>,
+    ) -> String {
         use super::bytecode::FmtSeg;
         let mut out = String::new();
         let mut ai = 0usize;
@@ -148,9 +152,20 @@ impl Simulator {
                     left,
                     zero,
                     str_valued,
+                    scoped_clock,
                 } => {
-                    let v = &regs[f.args[ai] as usize];
-                    ai += 1;
+                    // §3.14.2.3: package clocks use the declaration's time unit.
+                    let clock;
+                    let v = if let Some((exp, w)) = scoped_clock {
+                        clock = Value::from_u64(
+                            sim.expect("console clock").rounded_time_in_unit(*exp),
+                            *w,
+                        );
+                        &clock
+                    } else {
+                        ai += 1;
+                        &regs[f.args[ai - 1] as usize]
+                    };
                     // §6.12.2: an integral letter prints a real as an integer.
                     let conv;
                     let v = if v.is_real && matches!(spec, 'd' | 'b' | 'h' | 'x' | 'o' | 'c') {
@@ -205,6 +220,21 @@ impl Simulator {
                         }
                     };
                     match spec {
+                        't' => {
+                            let sim = sim.expect("console time format");
+                            let (body, default_width) = match scoped_clock {
+                                Some((exp, _)) => sim.format_time_parts_in(v, *exp),
+                                None => sim.format_time_parts(v),
+                            };
+                            pad(
+                                &mut out,
+                                body,
+                                width.map_or(default_width, |n| n as usize),
+                                *left,
+                                *zero,
+                                false,
+                            );
+                        }
                         'd' => {
                             let core = v.to_dec_string();
                             let w = match width {

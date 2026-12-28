@@ -268,10 +268,14 @@ impl<'a> BytecodeCompiler<'a> {
             // Collection element access: Load reads handle + index; Store
             // reads handle + index + value.
             Insn::LoadCollElem(d) => {
+                if let Some(regs)=&d.fixed_prefix {for r in regs.iter(){f(*r)}}
+                if let Some(r)=d.row {f(r)}
                 f(d.handle_reg);
                 f(d.index_reg);
             }
+            Insn::NbaMember(r,_)=>f(*r),
             Insn::StoreCollElem(d) => {
+                if let Some(regs)=&d.fixed_prefix {for r in regs.iter(){f(*r)}}
                 if let Some(p) = &d.packed {
                     f(p.original);
                     f(p.select);
@@ -283,7 +287,7 @@ impl<'a> BytecodeCompiler<'a> {
             // Compiled foreach: ForeachKeys reads only the handle;
             // ForeachNext WRITES its var register (and the ok flag) — the
             // liveness check must not fuse away its load.
-            Insn::ForeachKeys(d) => f(d.handle_reg),
+            Insn::ForeachKeys(d) => {f(d.handle_reg); if let Some(r)=d.row {f(r)}},
             Insn::ForeachNext(..) => {}
             // `$cast`: reads the source (and, for the register route, the
             // dest slot's current value for the width fit); the Member route
@@ -4170,7 +4174,7 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::LoadCollElem(d) => store(&mut rw, d.dest, None),
                 // Collection element store defines nothing (the storage key
                 // is a flat string in `signals`).
-                Insn::StoreCollElem(..) => {}
+                Insn::NbaMember(..) | Insn::StoreCollElem(..) => {}
                 // A dynamic element store writes a collection element, not
                 // a register.
                 Insn::StoreDynElem(..) => {}

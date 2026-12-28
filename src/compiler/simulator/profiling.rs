@@ -4966,6 +4966,7 @@ impl Simulator {
             Insn::CallFreeFunction(..) => "CallFreeFunction",
             Insn::CallCollMethod(..) => "CallCollMethod",
             Insn::LoadCollElem(..) => "LoadCollElem",
+            Insn::NbaMember(..) => "NbaMember",
             Insn::StoreCollElem(..) => "StoreCollElem",
             Insn::Cast(..) => "Cast",
             Insn::ForeachKeys(..) => "ForeachKeys",

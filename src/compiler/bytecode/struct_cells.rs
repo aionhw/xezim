@@ -50,12 +50,13 @@ impl BytecodeCompiler<'_> {
             }
             _ => return None,
         };
-        let shape = self
-            .method_admission
-            .as_ref()?
-            .struct_shapes
-            .get(self.method_class.as_ref()?)?
-            .get(name)?;
+        let shape = self.bound_shapes.get(name).or_else(|| {
+            self.method_admission
+                .as_ref()?
+                .struct_shapes
+                .get(self.method_class.as_ref()?)?
+                .get(name)
+        })?;
         if index.is_some() == matches!(shape.storage, CellStorage::Object | CellStorage::Static(_))
         {
             return None;
@@ -74,7 +75,49 @@ impl BytecodeCompiler<'_> {
         Some((key, index, shape.clone()))
     }
 
+    fn scalar_field<'a>(&self, e: &'a Expression) -> Option<Leaf<'a>> {
+        if self.scalar_fields.is_empty() || !self.inlining_stack.is_empty() {
+            return None;
+        }
+        let mut base = e;
+        let mut suffix = String::new();
+        while let ExprKind::Index { expr, index } = &base.kind {
+            let i = self.eval_const_bound(index)?;
+            suffix = format!("[{i}]{suffix}");
+            base = expr;
+        }
+        let ExprKind::MemberAccess(m) = &base.kind else {
+            return None;
+        };
+        if m.scoped {
+            return None;
+        }
+        let (name, receiver) = if let ExprKind::MemberAccess(prop) = &m.expr.kind {
+            if prop.scoped
+                || self.method_handle_chain_class(&prop.expr).as_ref() != self.method_class.as_ref()
+            {
+                return None;
+            }
+            (prop.member.name.clone(), Some(prop.expr.as_ref()))
+        } else {
+            (self.loop_collection_name(&m.expr)?.to_owned(), None)
+        };
+        let field = format!("{}{suffix}", m.member.name);
+        let &(width, signed, spread) = self.scalar_fields.get(&(name.clone(), field.clone()))?;
+        Some(Leaf {
+            name,
+            index: receiver,
+            storage: CellStorage::ScalarField(spread),
+            field,
+            width,
+            signed,
+        })
+    }
+
     pub(super) fn struct_leaf<'a>(&self, e: &'a Expression) -> Option<Leaf<'a>> {
+        if let Some(leaf) = self.scalar_field(e) {
+            return Some(leaf);
+        }
         if !self.indexed_fields.is_empty()
             && self.inlining_stack.is_empty()
             && let ExprKind::Index { expr, index } = &e.kind
@@ -162,7 +205,13 @@ impl BytecodeCompiler<'_> {
         index: Option<RegId>,
         src: Option<RegId>,
     ) -> Option<RegId> {
-        let receiver = self.method_this_reg?;
+        let receiver = if matches!(leaf.storage, CellStorage::ScalarField(_))
+            && let Some(recv) = leaf.index
+        {
+            self.method_member_handle_reg(recv)?
+        } else {
+            self.method_this_reg?
+        };
         let reg = src.unwrap_or_else(|| self.alloc_reg());
         let (r0, r1) = if src.is_some() {
             (receiver, reg)
@@ -193,6 +242,7 @@ impl BytecodeCompiler<'_> {
         src: Option<RegId>,
     ) -> Option<RegId> {
         let index = match leaf.index {
+            _ if matches!(leaf.storage, CellStorage::ScalarField(_)) => None,
             Some(e) => Some(self.compile_expr(e, 0)?),
             None => None,
         };
@@ -258,8 +308,36 @@ impl BytecodeCompiler<'_> {
                 self.insns[end] = Insn::Jump(self.insns.len() as u32);
                 return Some(());
             }
-            let (dn, di, ds) = self.struct_object(lhs)?;
-            let values = self.struct_values(rhs, &ds)?;
+            let peer = if let ExprKind::MemberAccess(m) = &lhs.kind
+                && !m.scoped
+                && !matches!(m.expr.kind, ExprKind::This)
+                && self.method_handle_chain_class(&m.expr).as_ref() == self.method_class.as_ref()
+            {
+                Some(m)
+            } else {
+                None
+            };
+            let (dn, di, ds) = if let Some(m) = peer {
+                let name = &m.member.name;
+                let shape = self
+                    .method_admission
+                    .as_ref()?
+                    .struct_shapes
+                    .get(self.method_class.as_ref()?)?
+                    .get(name)?;
+                if !matches!(shape.storage, CellStorage::Object) {
+                    return None;
+                }
+                (name.clone(), None, shape.clone())
+            } else {
+                self.struct_object(lhs)?
+            };
+            let values = if matches!(rhs.kind, ExprKind::Call(_)) {
+                self.struct_builder(rhs, &dn, &ds)
+                    .or_else(|| self.struct_values(rhs, &ds))?
+            } else {
+                self.struct_values(rhs, &ds)?
+            };
             let di = match di {
                 Some(e) => Some(self.compile_expr(e, 0)?),
                 None => None,
@@ -268,8 +346,12 @@ impl BytecodeCompiler<'_> {
                 self.emit_cell(
                     Leaf {
                         name: dn.clone(),
-                        index: None,
-                        storage: ds.storage.clone(),
+                        index: peer.map(|m| m.expr.as_ref()),
+                        storage: if peer.is_some() {
+                            CellStorage::ScalarField(true)
+                        } else {
+                            ds.storage.clone()
+                        },
                         field,
                         width,
                         signed,
@@ -337,6 +419,38 @@ impl BytecodeCompiler<'_> {
                 vals[pos] = Some(self.compile_expr(e, *w)?);
             }
             return vals.into_iter().collect();
+        }
+        if let ExprKind::Call(c) = &rhs.kind
+            && c.args.is_empty()
+            && let Some((recv, "pop_front")) = Self::coll_call_receiver(&c.func)
+            && let Some((name, ss)) = self.bare_struct_collection(&recv)
+            && matches!(ss.storage, CellStorage::Sequence)
+            && ss.fields == ds.fields
+            && self
+                .classes?
+                .get(self.method_class.as_ref()?)?
+                .queue_properties
+                .contains_key(&name)
+        {
+            let index = self.alloc_reg();
+            self.emit(Insn::LoadConst(index, Box::new(Value::zero(32))));
+            let mut values = Vec::new();
+            for (field, width, signed) in ss.fields {
+                values.push(self.emit_cell(
+                    Leaf {
+                        name: name.clone(),
+                        index: None,
+                        storage: CellStorage::Sequence,
+                        field,
+                        width,
+                        signed,
+                    },
+                    Some(index),
+                    None,
+                )?);
+            }
+            self.compile_coll_method_call(&recv, "pop_front", &[])?;
+            return Some(values);
         }
         let (sn, si, ss) = self.struct_object(rhs)?;
         if ds.fields != ss.fields {
@@ -446,5 +560,283 @@ impl BytecodeCompiler<'_> {
         let key = fields.join(".");
         let w = *self.member_sequences.get(&key)?;
         Some((key, w))
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    // §7.2.2 and §11.4.5: equality compares all corresponding leaves,
+    // preserving an unknown result until a definite mismatch wins.
+    pub(super) fn compare_structs(&mut self, l: &Expression, r: &Expression) -> Option<RegId> {
+        let (_, None, shape) = self.struct_object(l)? else {
+            return None;
+        };
+        let (_, None, other) = self.struct_object(r)? else {
+            return None;
+        };
+        if shape.fields != other.fields || shape.fields.iter().any(|(_, w, _)| *w == 0) {
+            return None;
+        }
+        let a = self.struct_values(l, &shape)?;
+        let b = self.struct_values(r, &shape)?;
+        let mut result = None;
+        for (x, y) in a.into_iter().zip(b) {
+            let v = self.alloc_reg();
+            self.emit(Insn::Eq(v, x, y));
+            result = Some(if let Some(prev) = result {
+                let d = self.alloc_reg();
+                self.emit(Insn::BitAnd(d, prev, v));
+                d
+            } else {
+                v
+            });
+        }
+        result
+    }
+}
+
+impl<'a> BytecodeCompiler<'a> {
+    // §8.6, §13.4: only a directly declared nonvirtual function with
+    // an automatic body and no dynamic overrides can be projected here.
+    fn property_function(&self, func: &Expression) -> Option<&'a FunctionDeclaration> {
+        use crate::ast::{decl::ClassMethodKind, types::Lifetime};
+        let name = Self::plain_loop_ident(func)?;
+        let cd = self.classes?.get(self.method_class.as_ref()?)?;
+        if cd.extends.is_some()
+            || !cd.param_order.is_empty()
+            || !self.inlining_stack.is_empty()
+            || self.names_local(name)
+        {
+            return None;
+        }
+        let m = cd.methods.get(name)?;
+        let ClassMethodKind::Function(f) = &m.kind else {
+            return None;
+        };
+        if !m.qualifiers.is_empty() || matches!(f.lifetime, Some(Lifetime::Static)) {
+            return None;
+        }
+        Some(f)
+    }
+
+    fn property_selection<'b>(e: &'b Expression, base: &str) -> Option<&'b str> {
+        match &e.kind {
+            ExprKind::MemberAccess(m)
+                if !m.scoped && Self::plain_loop_ident(&m.expr) == Some(base) =>
+            {
+                Some(&m.member.name)
+            }
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() == 2
+                    && h.path[0].name.name == base
+                    && h.path.iter().all(|p| p.selects.is_empty()) =>
+            {
+                Some(&h.path[1].name.name)
+            }
+            _ => None,
+        }
+    }
+
+    fn plain_struct_type(&self, dt: &crate::ast::types::DataType, name: &str) -> bool {
+        let Some(cd) = self
+            .classes
+            .and_then(|m| m.get(self.method_class.as_ref()?))
+        else {
+            return false;
+        };
+        let Some(prop) = cd.property_types.get(name) else {
+            return false;
+        };
+        matches!((dt,prop),(crate::ast::types::DataType::TypeReference{name:a,..},crate::ast::types::DataType::TypeReference{name:b,..}) if a.qualified()==b.qualified())
+    }
+
+    fn signed_int_type(dt: &crate::ast::types::DataType) -> bool {
+        use crate::ast::types::{DataType, IntegerAtomType, Signing};
+        matches!(
+            dt,
+            DataType::IntegerAtom {
+                kind: IntegerAtomType::Int,
+                signing: None | Some(Signing::Signed),
+                ..
+            }
+        )
+    }
+
+    // A field read from a struct argument or from the value returned by
+    // a one-return getter can be lowered directly to its backing cell.
+    pub(super) fn property_projection(&mut self, e: &Expression) -> Option<RegId> {
+        let (object, field, dt, scalar_result) = match &e.kind {
+            ExprKind::MemberAccess(m) if !m.scoped => {
+                let ExprKind::Call(c) = &m.expr.kind else {
+                    return None;
+                };
+                let f = self.property_function(&c.func)?;
+                if !c.args.is_empty() || !f.ports.is_empty() || f.items.len() != 1 {
+                    return None;
+                }
+                let StatementKind::Return(Some(ret)) = &f.items[0].kind else {
+                    return None;
+                };
+                (ret, m.member.name.as_str(), &f.return_type, false)
+            }
+            ExprKind::Call(c) => {
+                let f = self.property_function(&c.func)?;
+                let [port] = f.ports.as_slice() else {
+                    return None;
+                };
+                let [arg] = c.args.as_slice() else {
+                    return None;
+                };
+                if f.items.len() != 1
+                    || !Self::signed_int_type(&f.return_type)
+                    || !port.dimensions.is_empty()
+                    || port.direction != crate::ast::types::PortDirection::Input
+                {
+                    return None;
+                }
+                let StatementKind::Return(Some(ret)) = &f.items[0].kind else {
+                    return None;
+                };
+                (
+                    arg,
+                    Self::property_selection(ret, &port.name.name)?,
+                    &port.data_type,
+                    true,
+                )
+            }
+            _ => return None,
+        };
+        let (name, None, shape) = self.struct_object(object)? else {
+            return None;
+        };
+        if !self.plain_struct_type(dt, &name) || !matches!(shape.storage, CellStorage::Object) {
+            return None;
+        }
+        let (_, width, signed) = shape.fields.iter().find(|(n, ..)| n == field)?;
+        if scalar_result && (*width != 32 || !signed) {
+            return None;
+        }
+        self.emit_cell(
+            Leaf {
+                name,
+                index: None,
+                storage: shape.storage,
+                field: field.to_string(),
+                width: *width,
+                signed: *signed,
+            },
+            None,
+            None,
+        )
+    }
+
+    // §13.4: a straight-line struct builder. Evaluate the scalar input
+    // once and stage every result field before touching the destination.
+    fn struct_builder(
+        &mut self,
+        rhs: &Expression,
+        name: &str,
+        shape: &StructShape,
+    ) -> Option<Vec<RegId>> {
+        use crate::ast::types::{Lifetime, PortDirection};
+        let ExprKind::Call(c) = &rhs.kind else {
+            return None;
+        };
+        let f = self.property_function(&c.func)?;
+        let [port] = f.ports.as_slice() else {
+            return None;
+        };
+        let [arg] = c.args.as_slice() else {
+            return None;
+        };
+        if !self.plain_struct_type(&f.return_type, name)
+            || f.items.len() != shape.fields.len() + 2
+            || !Self::signed_int_type(&port.data_type)
+            || port.direction != PortDirection::Input
+            || !port.dimensions.is_empty()
+        {
+            return None;
+        }
+        let StatementKind::VarDecl {
+            data_type,
+            declarators,
+            lifetime,
+        } = &f.items[0].kind
+        else {
+            return None;
+        };
+        let [d] = declarators.as_slice() else {
+            return None;
+        };
+        if !self.plain_struct_type(data_type, name)
+            || matches!(lifetime, Some(Lifetime::Static))
+            || d.init.is_some()
+            || !d.dimensions.is_empty()
+        {
+            return None;
+        }
+        let StatementKind::Return(Some(ret)) = &f.items.last()?.kind else {
+            return None;
+        };
+        if Self::plain_loop_ident(ret) != Some(d.name.name.as_str()) {
+            return None;
+        }
+        fn scalar(e: &Expression, param: &str) -> bool {
+            match &e.kind {
+                ExprKind::Number(_) => true,
+                ExprKind::Ident(h) => {
+                    h.root.is_none()
+                        && h.path.len() == 1
+                        && h.path[0].selects.is_empty()
+                        && h.path[0].name.name == param
+                }
+                ExprKind::Binary {
+                    op: BinaryOp::Add | BinaryOp::Sub,
+                    left,
+                    right,
+                } => scalar(left, param) && scalar(right, param),
+                _ => false,
+            }
+        }
+        let mut exprs = vec![None; shape.fields.len()];
+        for stmt in f.items.iter().skip(1).take(shape.fields.len()) {
+            let StatementKind::BlockingAssign { lvalue, rvalue } = &stmt.kind else {
+                return None;
+            };
+            let field = Self::property_selection(lvalue, &d.name.name)?;
+            let i = shape
+                .fields
+                .iter()
+                .position(|(n, w, s)| n == field && *w == 32 && *s)?;
+            if exprs[i].replace(rvalue).is_some() || !scalar(rvalue, &port.name.name) {
+                return None;
+            }
+        }
+        let src = self.compile_expr(arg, 32)?;
+        let slot = self.alloc_reg();
+        self.emit(Insn::Move(slot, src));
+        self.emit(Insn::Resize(slot, 32));
+        self.emit(Insn::SetSigned(slot));
+        self.local_kinds.insert(
+            slot,
+            LocalKind::Int {
+                width: 32,
+                signed: true,
+                two_state: true,
+            },
+        );
+        self.drop_xz_new_two_state_local(slot);
+        let key = port.name.name.clone();
+        let saved = self.local_var_regs.insert(key.clone(), (slot, 32));
+        let values = exprs
+            .into_iter()
+            .map(|e| self.compile_expr(e?, 32))
+            .collect();
+        if let Some(old) = saved {
+            self.local_var_regs.insert(key, old);
+        } else {
+            self.local_var_regs.remove(&key);
+        }
+        values
     }
 }

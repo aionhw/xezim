@@ -571,7 +571,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// §6.21: whether a block whose static locals `carried` carry from one
     /// activation to the next can keep them in registers, seeded from each
     /// variable's cell after its declaration and written back at the block's
-    /// end: plain values without an initializer, outside a process that
+    /// end: plain values with at most a literal initializer, outside a process that
     /// waits, never the target of a nonblocking assignment, in a block every
     /// path of which ends at its end (no `return`, no `break` or `continue`
     /// of an enclosing loop, no `disable` of an enclosing block).
@@ -584,7 +584,7 @@ impl<'a> BytecodeCompiler<'a> {
         if self.allow_waits
             || carried
                 .iter()
-                .any(|d| d.init.is_some() || !d.dimensions.is_empty())
+                .any(|d| d.init.as_ref().is_some_and(|e| !matches!(e.kind, ExprKind::Number(_))) || !d.dimensions.is_empty())
         {
             return false;
         }

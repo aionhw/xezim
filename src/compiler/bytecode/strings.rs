@@ -363,6 +363,10 @@ impl<'a> BytecodeCompiler<'a> {
         fmt: &str,
         reals: bool,
     ) -> Option<(Vec<FmtSeg>, usize)> {
+        Self::parse_template_mode(fmt, reals, false)
+    }
+
+    fn parse_template_mode(fmt: &str, reals: bool, console: bool) -> Option<(Vec<FmtSeg>, usize)> {
         let mut segs: Vec<FmtSeg> = Vec::new();
         let mut lit = String::new();
         let mut nargs = 0usize;
@@ -444,13 +448,16 @@ impl<'a> BytecodeCompiler<'a> {
                 continue;
             }
             let spec_lc = spec.to_ascii_lowercase();
-            if !matches!(spec_lc, 'd' | 'b' | 'h' | 'x' | 'o' | 's' | 'c') {
+            if !matches!(spec_lc, 'd' | 'b' | 'h' | 'x' | 'o' | 's' | 'c')
+                && !(console && spec_lc == 't')
+            {
                 return None;
             }
             if !lit.is_empty() {
                 segs.push(FmtSeg::Lit(std::mem::take(&mut lit)));
             }
             segs.push(FmtSeg::Spec {
+                scoped_clock: None,
                 spec: spec_lc,
                 width,
                 left,
@@ -998,18 +1005,44 @@ impl BytecodeCompiler<'_> {
         let Some(ExprKind::StringLiteral(fmt)) = args.first().map(|e| &e.kind) else {
             return false;
         };
-        let Some((mut segs, nargs)) = Self::parse_format_template(fmt) else {
+        let Some((mut segs, nargs)) = Self::parse_template_mode(fmt, false, true) else {
             return false;
         };
         if nargs != args.len() - 1 || args.iter().any(|e| matches!(e.kind, ExprKind::Empty)) {
             return false;
         }
+        let mut clocks = Vec::new();
         let mut i = 1;
         for seg in &mut segs {
             if let FmtSeg::Spec {
-                spec, str_valued, ..
+                spec,
+                str_valued,
+                scoped_clock,
+                ..
             } = seg
             {
+                if *spec == 't' {
+                    let ExprKind::SystemCall(c) = &args[i].kind else {
+                        return false;
+                    };
+                    match c.name.as_str() {
+                        "$time" | "$stime" if c.args.is_empty() => {}
+                        "$__xz_time_at" | "$__xz_stime_at" if c.args.len() == 1 => {
+                            let ExprKind::Number(n) = &c.args[0].kind else {
+                                return false;
+                            };
+                            let crate::ast::expr::NumberLiteral::Real(unit) = &**n else {
+                                return false;
+                            };
+                            *scoped_clock = Some((
+                                *unit as i32,
+                                if c.name == "$__xz_time_at" { 64 } else { 32 },
+                            ));
+                            clocks.push(i);
+                        }
+                        _ => return false,
+                    }
+                }
                 if *spec == 's' {
                     *str_valued = self.expr_is_string_static(&args[i]);
                 }
@@ -1020,7 +1053,10 @@ impl BytecodeCompiler<'_> {
         let reg = self.next_reg;
         let bail = self.bail_reason;
         let mut regs = Vec::with_capacity(nargs);
-        for arg in &args[1..] {
+        for (i, arg) in args.iter().enumerate().skip(1) {
+            if clocks.contains(&i) {
+                continue;
+            }
             let Some(r) = self.compile_expr(arg, 0) else {
                 self.truncate_insns(start);
                 self.next_reg = reg;

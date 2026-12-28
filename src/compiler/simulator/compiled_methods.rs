@@ -4001,6 +4001,13 @@ impl Simulator {
                                     facts.instance_field_slots.insert(class.clone(), slots);
                                 }
                             }
+                            if let Some(cd)=chain.first() {
+                                for name in cd.param_types.keys() {
+                                    if self.class_param_decl_is_struct(class,name) {
+                                        facts.struct_parameters.insert((class.clone(),name.clone()));
+                                    }
+                                }
+                            }
                             let shapes = self.compiled_struct_shapes(class);
                             if !shapes.is_empty() {
                                 facts.struct_shapes.insert(class.clone(), shapes);
@@ -4338,6 +4345,15 @@ impl Simulator {
                             }
                         }
                     }
+                    for q in self.module.pkg_var_decls.keys() {
+                        if let Some((_,n))=q.rsplit_once("::") {
+                            let key=if self.contested_pkg_vars.contains(n){q.as_str()}else{n};
+                            if self.signal_name_to_id.contains_key(key) && !self.module.arrays.contains_key(key)
+                                && !self.module.associative_arrays.contains_key(key) && !self.module.parameters.contains_key(q) {
+                                facts.package_cells.insert(q.clone(),key.to_owned());
+                            }
+                        }
+                    }
                     let facts = std::rc::Rc::new(facts);
                     self.compiled_method_admission = Some(facts.clone());
                     facts
@@ -4546,6 +4562,38 @@ impl Simulator {
                                 .filter(declared),
                         );
                     }
+                    // §8.25: these shapes belong to a single specialized
+                    // method cache entry, never to class-wide admission data.
+                    if handle != 0
+                        && let Some(cd) = self.module.classes.get(cname)
+                        && !cd.type_param_names.is_empty()
+                    {
+                        for (n, dt) in &cd.property_types {
+                            if let DataType::TypeReference { name, .. } = dt
+                                && cd.type_param_names.contains(&name.name.name)
+                                && !cd.static_properties.contains(n)
+                                && !cd.array_properties.contains_key(n)
+                                && !cd.queue_properties.contains_key(n)
+                                && !cd.assoc_properties.contains_key(n)
+                                && !cd.array_nd_properties.contains_key(n)
+                                && let Some(su) = self.class_prop_struct(handle, n)
+                                && Self::spreads_member_wise(&su)
+                            {
+                                let mut fields = Vec::new();
+                                if self.gather_vm_fields(&su, "", 0, &mut fields)
+                                    && !fields.is_empty()
+                                {
+                                    compiler.bound_shapes.insert(
+                                        n.clone(),
+                                        super::bytecode::StructShape {
+                                            storage: super::bytecode::CellStorage::Object,
+                                            fields,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
                     // §12.7.3: only cache invariant packed ranges. A specialized
                     // class must resolve its bounds from the active object.
                     if handle != 0
@@ -4565,6 +4613,53 @@ impl Simulator {
                                     compiler.class_foreach_bounds.insert(p.clone(), dims);
                                 }
                                 if let Some(su) = self.class_prop_struct(handle, p) {
+                                    // A collection elsewhere in the struct prevents
+                                    // a whole copy but not a fixed leaf selection.
+                                    let spread = Self::spreads_member_wise(&su);
+                                    for m in &su.members {
+                                        let dt = self.resolve_dt_ref(&m.data_type);
+                                        if self.type_is_unpacked_collection(&m.data_type) {
+                                            continue;
+                                        }
+                                        let w = if Self::is_string_data_type(dt) {
+                                            0
+                                        } else if Self::integral_dt(dt) {
+                                            super::elaborate::resolve_type_width(
+                                                &m.data_type,
+                                                Some(&self.module.parameters),
+                                                Some(&self.module.typedefs),
+                                            )
+                                        } else {
+                                            continue;
+                                        };
+                                        let signed = super::elaborate::is_type_signed_resolved(
+                                            &m.data_type,
+                                            &self.module.typedef_types,
+                                        );
+                                        for decl in &m.declarators {
+                                            let key = decl.name.name.clone();
+                                            if decl.dimensions.is_empty() {
+                                                compiler
+                                                    .scalar_fields
+                                                    .insert((p.clone(), key), (w, signed, spread));
+                                            } else if spread
+                                                && let [a, b] = decl.dimensions.as_slice()
+                                                && let Some((l, r)) = self.fixed_dim_span(a)
+                                                && let Some((u, v)) = self.fixed_dim_span(b)
+                                                && l.abs_diff(r) < 8
+                                                && u.abs_diff(v) < 8
+                                            {
+                                                for i in l.min(r)..=l.max(r) {
+                                                    for j in u.min(v)..=u.max(v) {
+                                                        compiler.scalar_fields.insert(
+                                                            (p.clone(), format!("{key}[{i}][{j}]")),
+                                                            (w, signed, true),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     self.vm_indexed_fields(
                                         &su,
                                         p,
@@ -4584,6 +4679,7 @@ impl Simulator {
                     compiler.top_module_name = Some(self.module.name.clone());
                     compiler.vif_functions = Some(self.module.functions.as_map());
                     compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
+                    self.configure_method_collections(cname, &mut compiler);
                     compiler.method_admission = Some(admission);
                     // issue-301 plan fact: multi-dim packed coll elements.
                     compiler.coll_elem_packed_dims = (*pre.coll_elem_packed_dims).clone();
@@ -4632,6 +4728,9 @@ impl Simulator {
                     // §13.4, §23.6: a module-scope helper (`__free_fn__`, no
                     // package) reads its own instance's variables as signals.
                     if cname == "__free_fn__" {
+                        if !method_name.contains('.') {
+                            compiler.root_helper_decls = Some(&self.module.var_decl_types);
+                        }
                         compiler.module_helper_scope = Some(
                             method_name
                                 .rsplit_once('.')
@@ -8129,6 +8228,153 @@ impl Simulator {
                 };
                 if width != 0 {
                     out.insert(key, width);
+                }
+            }
+        }
+    }
+}
+
+impl Simulator {
+    // §7.4, §8.9: record the declared shape separately from the store
+    // selected at execution by the active object or specialization.
+    fn configure_method_collections<'a>(
+        &'a self,
+        cname: &str,
+        compiler: &mut super::bytecode::BytecodeCompiler<'a>,
+    ) {
+        let mut record = |name: &str, store: String, su: &crate::ast::types::StructUnionType| {
+            let fields = su
+                .members
+                .iter()
+                .flat_map(|m| m.declarators.iter())
+                .filter(|d| d.dimensions.is_empty())
+                .map(|d| d.name.name.clone())
+                .collect();
+            compiler.loop_fields.insert(
+                name.to_owned(),
+                (store, !Self::spreads_member_wise(su), fields),
+            );
+        };
+        if cname.starts_with("__free_fn__")
+            && let Some((pkg, _)) = &compiler.method_pkg
+        {
+            let prefix = format!("{pkg}::");
+            for key in self.module.associative_arrays.keys() {
+                let name = key.strip_prefix(&prefix).unwrap_or(key);
+                if !name.contains(['.', ':', '#', '['])
+                    && !self.contested_pkg_vars.contains(name)
+                    && let Some(su) = self.queue_elem_struct_cow(key)
+                {
+                    record(name, format!("\0pkg:{key}"), &su);
+                }
+            }
+        } else if let Some(cd) = self.module.classes.get(cname) {
+            for (name, (bounds, _)) in &cd.static_nd_arrays {
+                if bounds.len() == 2 && !self.class_member_names().hidden_colls.contains(name) {
+                    compiler.matrix_members.insert(name.clone(), true);
+                }
+            }
+            for (name, shape) in &cd.prop_coll_shapes {
+                use super::elaborate::Dim;
+                if !cd.static_properties.contains(name)
+                    && cd.param_order.is_empty()
+                    && cd
+                        .property_types
+                        .get(name)
+                        .is_some_and(|dt| Self::integral_dt(self.resolve_dt_ref(dt)))
+                {
+                    match shape.dims.as_slice() {
+                        [Dim::Assoc(_), Dim::Queue] => {
+                            compiler.row_pushes.insert(name.clone(), true);
+                        }
+                        [Dim::Queue, Dim::Queue | Dim::Dyn] => {
+                            compiler.row_pushes.insert(name.clone(), false);
+                        }
+                        _ => {}
+                    }
+                }
+                if matches!(
+                    shape.dims.as_slice(),
+                    [
+                        Dim::Dyn | Dim::Queue,
+                        Dim::Dyn | Dim::Queue | Dim::Fixed(Some(_))
+                    ]
+                ) && !self.class_member_names().hidden_colls.contains(name)
+                    && cd
+                        .property_types
+                        .get(name)
+                        .is_some_and(|dt| Self::integral_dt(self.resolve_dt_ref(dt)))
+                {
+                    compiler.matrix_members.insert(name.clone(), false);
+                }
+            }
+            for (name, dt) in &cd.property_types {
+                if self.class_member_names().hidden_colls.contains(name) {
+                    continue;
+                }
+                let store = if cd.static_collections.iter().any(|(n, ..)| n == name) {
+                    format!("\0static:{name}")
+                } else if cd.queue_properties.contains_key(name) {
+                    name.clone()
+                } else {
+                    continue;
+                };
+                let dt = match dt {
+                    DataType::TypeReference { name: tn, .. } => {
+                        cd.typedef_targets.get(&tn.name.name).unwrap_or(dt)
+                    }
+                    _ => dt,
+                };
+                if let DataType::Struct(su) = self.resolve_dt_ref(dt) {
+                    record(name, store, su);
+                }
+            }
+        }
+        if let Some(cd) = self.module.classes.get(cname) {
+            let mut owner = Some(cd);
+            for _ in 0..64 {
+                let Some(decl) = owner else { break };
+                if !decl.param_order.is_empty() {
+                    break;
+                }
+                for (n, _, _, w) in &decl.static_fixed_arrays {
+                    if self.class_member_names().hidden_colls.contains(n) {
+                        continue;
+                    }
+                    if let Some((signed, _)) = self.static_array_integral_elem(decl, n, None) {
+                        let dims = decl
+                            .static_nd_arrays
+                            .get(n)
+                            .map_or(1, |(bounds, _)| bounds.len());
+                        compiler
+                            .fixed_cells
+                            .entry(n.clone())
+                            .or_insert_with(|| (format!("{}::{n}", decl.name), dims, *w, signed));
+                    }
+                }
+                owner = decl
+                    .extends
+                    .as_ref()
+                    .and_then(|c| self.module.classes.get(c));
+            }
+            if !compiler.fixed_cells.is_empty() {
+                compiler.set_tasks(&self.module.tasks);
+            }
+            if cd.param_order.is_empty() {
+                for (n, (dims, w)) in &cd.array_nd_properties {
+                    if cd
+                        .property_types
+                        .get(n)
+                        .is_some_and(|dt| Self::integral_dt(self.resolve_dt_ref(dt)))
+                    {
+                        let signed = super::elaborate::is_type_signed_resolved(
+                            &cd.property_types[n],
+                            &self.module.typedef_types,
+                        );
+                        compiler
+                            .fixed_cells
+                            .insert(n.clone(), (format!("\0this:{n}"), dims.len(), *w, signed));
+                    }
                 }
             }
         }

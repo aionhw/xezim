@@ -324,6 +324,96 @@ impl<'a> BytecodeCompiler<'a> {
             return self.compile_struct_leaf(cell, None);
         }
         if self.method_mode
+            && let ExprKind::MemberAccess(m) = &expr.kind
+            && !m.scoped
+            && let ExprKind::MemberAccess(p) = &m.expr.kind
+            && p.scoped
+            && let ExprKind::Specialization(spec) = &p.expr.kind
+            && spec.type_args_text.trim().is_empty()
+            && let ExprKind::Ident(h) = &spec.base.kind
+            && h.root.is_none()
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+            && self.method_admission.as_ref().is_some_and(|facts| {
+                facts
+                    .struct_parameters
+                    .contains(&(h.path[0].name.name.clone(), p.member.name.clone()))
+            })
+        {
+            let dest = self.alloc_reg();
+            self.emit(Insn::ClassParameter(
+                dest,
+                Box::new(ParameterRead::Field(m.clone())),
+            ));
+            return Some(dest);
+        }
+        if self.method_mode
+            && let ExprKind::Index { expr: base, index } = &expr.kind
+            && let ExprKind::MemberAccess(m) = &base.kind
+            && !m.scoped
+            && let Some(class) = self.method_handle_chain_class(&m.expr)
+            && let Some(cd) = self.classes.and_then(|c| c.get(&class))
+            && cd.param_order.is_empty()
+            && cd.array_properties.contains_key(&m.member.name)
+            && matches!(
+                cd.property_types.get(&m.member.name),
+                Some(
+                    crate::ast::types::DataType::IntegerVector { .. }
+                        | crate::ast::types::DataType::IntegerAtom { .. }
+                )
+            )
+            && self.method_class.as_ref() == Some(&class)
+            && !self.lexical_elements.contains(&m.member.name)
+            && let Some(handle) = self.method_member_handle_reg(&m.expr)
+        {
+            let idx = self.compile_expr(index, 0)?;
+            let d = self.alloc_reg();
+            self.emit(Insn::LoadCollElem(LoadCollElemData::boxed(
+                d,
+                handle,
+                m.member.name.as_str().into(),
+                idx,
+            )));
+            return Some(d);
+        }
+        if self.method_mode
+            && let ExprKind::Binary {
+                op: BinaryOp::Eq,
+                left,
+                right,
+            } = &expr.kind
+            && let Some(r) = self.compare_structs(left, right)
+        {
+            return Some(r);
+        }
+        if self.method_mode
+            && matches!(expr.kind, ExprKind::Call(_) | ExprKind::MemberAccess(_))
+            && let Some(reg) = self.property_projection(expr)
+        {
+            return Some(reg);
+        }
+        if self.fixed_element(expr).is_some() {
+            return self.emit_fixed_element(expr, None);
+        }
+        if !self.loop_indices.is_empty()
+            && let Some(r) = self.compile_row_load(expr)
+        {
+            return Some(r);
+        }
+        if self.method_mode
+            && self.reg_var_loop_depth > 0
+            && let Some((key, packed)) = self.loop_projection(expr)
+            && let ExprKind::MemberAccess(m) = &expr.kind
+            && let ExprKind::Index { index, .. } = &m.expr.kind
+        {
+            let idx = self.compile_expr(index, 0)?;
+            let dest = self.alloc_reg();
+            let mut load = LoadCollElemData::boxed(dest, 0, key.into_boxed_str(), idx);
+            load.projection = Some((m.member.name.as_str().into(), packed));
+            self.emit(Insn::LoadCollElem(load));
+            return Some(dest);
+        }
+        if self.method_mode
             && let Some(plan) = self.vif_expr_plan(expr)
         {
             return self.compile_vif_read(expr, plan, ctx_width);
@@ -503,7 +593,7 @@ impl<'a> BytecodeCompiler<'a> {
                             let dest = self.alloc_reg();
                             self.emit(Insn::ClassParameter(
                                 dest,
-                                Box::new(Name(bare.to_string().into_boxed_str())),
+                                Box::new(ParameterRead::Scalar(bare.to_string().into_boxed_str())),
                             ));
                             return Some(dest);
                         }
@@ -592,7 +682,19 @@ impl<'a> BytecodeCompiler<'a> {
                         if self.free_function_mode
                             && !self.method_handle_names.contains(bare)
                             && !self.string_formal_names.contains(bare)
-                            && !(hier.path[0].selects.is_empty() && self.module_helper_owns(bare))
+                            && !(hier.path[0].selects.is_empty()
+                                && (self.module_helper_owns(bare)
+                                    || self.inlining_stack.is_empty()
+                                        && self.method_pkg.as_ref().is_some_and(|(pkg, _)| {
+                                            self.method_admission
+                                                .as_ref()
+                                                .and_then(|facts| {
+                                                    facts
+                                                        .package_cells
+                                                        .get(&format!("{pkg}::{bare}"))
+                                                })
+                                                .is_some_and(|k| k == bare)
+                                        })))
                         {
                             self.bail("free_fn_pkg_variable");
                             return None;
@@ -1893,7 +1995,14 @@ impl<'a> BytecodeCompiler<'a> {
                         let dest = self.alloc_reg();
                         // §7.5 / §7.10: a dynamic array or queue reads its
                         // live collection (see `Insn::LoadDynElem`).
-                        if self.is_dynamic_collection(&name) {
+                        // §8.9: a static fixed array's cells live in named storage
+                        // and are watched through the class proxy.
+                        let static_fixed = name.split_once("::").is_some_and(|(class, prop)| {
+                            self.classes.and_then(|m| m.get(class)).is_some_and(|cd| {
+                                cd.static_fixed_arrays.iter().any(|(n, ..)| n == prop)
+                            })
+                        }) && self.arrays.contains_key(&name);
+                        if self.is_dynamic_collection(&name) || static_fixed {
                             let cells = self
                                 .array_first_id
                                 .and_then(|m| m.get(name.as_str()).copied());
@@ -3449,6 +3558,38 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::LoadSignal(dest, as_sig_id(id)));
                         return Some(dest);
                     }
+                    if self.method_mode
+                        && self.inlining_stack.is_empty()
+                        && let ExprKind::Ident(h) = &base.kind
+                        && h.root.is_none()
+                        && h.path.len() == 1
+                        && h.path[0].selects.is_empty()
+                    {
+                        let scope = &h.path[0].name.name;
+                        if self.method_class.as_ref() == Some(scope)
+                            && self.static_member_names.contains(&member.name)
+                        {
+                            let d = self.alloc_reg();
+                            self.emit(Insn::LoadClassStatic(
+                                d,
+                                Box::new(NamePair(
+                                    scope.as_str().into(),
+                                    member.name.as_str().into(),
+                                )),
+                            ));
+                            return Some(d);
+                        }
+                        if let Some(key) = self.method_admission.as_ref().and_then(|facts| {
+                            facts
+                                .package_cells
+                                .get(&format!("{scope}::{}", member.name))
+                        }) && let Some(id) = self.signal_name_to_id.get(key.as_str()).copied()
+                        {
+                            let d = self.alloc_reg();
+                            self.emit(Insn::LoadSignal(d, as_sig_id(id)));
+                            return Some(d);
+                        }
+                    }
                     self.bail("scoped_member_read");
                     return None;
                 }
@@ -3775,6 +3916,21 @@ impl<'a> BytecodeCompiler<'a> {
                             }
                         }
                     }
+                }
+                if !ok
+                    && self.method_mode
+                    && let [item] = ranges.as_slice()
+                    && matches!(item.kind, ExprKind::Binary { .. })
+                    && !Self::expr_has_effect(item)
+                    && !self.expr_is_string_static(item)
+                    && !self.expr_is_string_static(e)
+                {
+                    let w = self.lrm_self_width(item).max(self.lrm_self_width(e));
+                    let a = self.compile_expr(e, w)?;
+                    let b = self.compile_expr(item, w)?;
+                    let r = self.alloc_reg();
+                    self.emit(Insn::InsideEq(r, a, b));
+                    return Some(r);
                 }
                 if !ok || members.is_empty() {
                     if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "Expr_Inside") {
@@ -4468,10 +4624,17 @@ impl<'a> BytecodeCompiler<'a> {
                     && let Some(name) = self.scoped_callee_name(h.path[0].name.name.clone())
                     && let Some(fd) = self.functions.and_then(|f| f.get(name.as_str()))
                     && fd.ports.len() == args.len()
-                    && fd
-                        .ports
-                        .iter()
-                        .all(|p| matches!(p.direction, crate::ast::types::PortDirection::Input))
+                    && fd.ports.iter().zip(args).all(|(p, a)| {
+                        use crate::ast::types::{PortDirection, UnpackedDimension};
+                        matches!(p.direction, PortDirection::Input)
+                            || (matches!(p.direction, PortDirection::Ref)
+                                && matches!(
+                                    p.dimensions.as_slice(),
+                                    [UnpackedDimension::Queue { max_size: None, .. }]
+                                )
+                                && self.decl_is_string(&p.data_type, None)
+                                && self.local_string_coll(a))
+                    })
                     && !args
                         .iter()
                         .any(|a| matches!(a.kind, ExprKind::NamedArg(_)))
@@ -4484,7 +4647,19 @@ impl<'a> BytecodeCompiler<'a> {
                     // width (the inline path binds the same way); unpacked
                     // formals keep the self-determined compile.
                     let fn_scope = name.rsplit_once('.').map(|(s, _)| s.to_string());
+                    let mut ref_locals = Vec::new();
                     for (ai, a) in args.iter().enumerate() {
+                        if matches!(
+                            fd.ports[ai].direction,
+                            crate::ast::types::PortDirection::Ref
+                        ) && let ExprKind::Ident(h) = &a.kind
+                        {
+                            ref_locals.push((ai, h.path[0].name.name.clone()));
+                            let slot = self.alloc_reg();
+                            self.emit(Insn::LoadConst(slot, Box::new(Value::zero(1))));
+                            arg_values.push(slot);
+                            continue;
+                        }
                         let port_dt = Self::port_effective_type(&fd.ports, ai);
                         let port_is_str = fd.ports[ai].dimensions.is_empty()
                             && self.decl_is_string(port_dt, fn_scope.as_deref());
@@ -4530,12 +4705,14 @@ impl<'a> BytecodeCompiler<'a> {
                                 self.emit(Insn::Move(slot, v));
                             }
                         }
-                        self.emit(Insn::CallFreeFunction(CallFreeFunctionData::boxed(
+                        let mut call = CallFreeFunctionData::boxed(
                             dest,
                             Box::new(Name(name.into_boxed_str())),
                             arg_start,
                             n,
-                        )));
+                        );
+                        call.ref_locals = ref_locals;
+                        self.emit(Insn::CallFreeFunction(call));
                         return Some(dest);
                     }
                     self.truncate_insns(call_start);
@@ -4683,6 +4860,17 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 self.truncate_insns(start);
                 self.next_reg = first_reg;
+                if !self.method_mode
+                    && !self.comb_block
+                    && self.allow_ast_fallback
+                    && self.inlining_stack.is_empty()
+                {
+                    if let Some(reg) = self.process_object_call(func, args) {
+                        return Some(reg);
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = first_reg;
+                }
                 self.emit_expr_fallback(expr, ctx_width, "Expr_Call_impure")
             }
             // `$` inside a collection select resolves to `dollar_reg`; outside a select it bails (§7.10).
@@ -5306,5 +5494,90 @@ impl crate::compiler::elaborate::ParamLookup for InstanceParams<'_> {
             }
         }
         out
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    // §8.20, §13.5: a direct instance function with integral input ports.
+    fn process_object_call(&mut self, func: &Expression, args: &[Expression]) -> Option<RegId> {
+        use crate::ast::{
+            decl::ClassMethodKind,
+            types::{DataType, PortDirection},
+        };
+        let (obj, name) = match &func.kind {
+            ExprKind::MemberAccess(m) if !m.scoped => {
+                let ExprKind::Ident(h) = &m.expr.kind else {
+                    return None;
+                };
+                if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+                    return None;
+                }
+                (&h.path[0].name.name, &m.member.name)
+            }
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() == 2
+                    && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                (&h.path[0].name.name, &h.path[1].name.name)
+            }
+            _ => return None,
+        };
+        if self.names_local(obj) || self.process_local_names.contains(obj) {
+            return None;
+        }
+        let id = self.lookup_signal_id_by_name(obj)?;
+        let DataType::TypeReference { name: ty, .. } = self.var_decl_types?.get(obj)? else {
+            return None;
+        };
+        let class = &ty.name.name;
+        let cd = self.classes?.get(class)?;
+        let method = cd.methods.get(name)?;
+        let ClassMethodKind::Function(f) = &method.kind else {
+            return None;
+        };
+        if !method.qualifiers.is_empty()
+            || cd.extends.is_some()
+            || !cd.param_order.is_empty()
+            || f.ports.len() != args.len()
+            || !matches!(
+                f.return_type,
+                DataType::IntegerVector { .. } | DataType::IntegerAtom { .. }
+            )
+            || f.ports.iter().any(|p| {
+                !matches!(p.direction, PortDirection::Input)
+                    || !p.dimensions.is_empty()
+                    || !matches!(
+                        p.data_type,
+                        DataType::IntegerVector { .. } | DataType::IntegerAtom { .. }
+                    )
+            })
+        {
+            return None;
+        }
+        let handle = self.alloc_reg();
+        self.emit(Insn::LoadSignal(handle, as_sig_id(id)));
+        let arg_start = self.alloc_reg();
+        for _ in 1..args.len() {
+            self.alloc_reg();
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let r = self.compile_expr(arg, 0)?;
+            self.emit(Insn::Move(arg_start + i as RegId, r));
+        }
+        let dest = self.alloc_reg();
+        self.emit(Insn::CallMethod(CallMethodData::boxed(
+            dest,
+            handle,
+            Box::new(MethodCallTarget {
+                method: name.as_str().into(),
+                static_class: Some(class.as_str().into()),
+                vslot_plus1: std::cell::Cell::new(0),
+                static_const_defaults: std::cell::RefCell::new(None),
+            }),
+            arg_start,
+            args.len() as _,
+        )));
+        Some(dest)
     }
 }

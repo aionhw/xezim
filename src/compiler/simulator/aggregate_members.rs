@@ -1702,7 +1702,14 @@ impl Simulator {
             }
             _ => return None,
         };
-        let handle = obj?;
+        self.packed_collection_layout(obj?, member)
+    }
+
+    pub(super) fn packed_collection_layout(
+        &self,
+        handle: usize,
+        member: String,
+    ) -> Option<crate::ast::types::StructUnionType> {
         let inst = self.heap.get(handle)?.as_ref()?;
         // §8.25 (#1840): an object of a class with value parameters lays the
         // element struct out with its specialization's values; that layout
@@ -8406,7 +8413,18 @@ impl Simulator {
         };
         let field = &cell.member;
         let (handle, key) = match &cell.storage {
-            CellStorage::Object => (handle, format!("{prop}.{field}")),
+            CellStorage::Object | CellStorage::ScalarField(true) => {
+                (handle, format!("{prop}.{field}"))
+            }
+            CellStorage::ScalarField(false) => {
+                let su = self.class_prop_struct(handle, prop)?;
+                return self.packed_member_select(
+                    handle,
+                    prop,
+                    &su,
+                    &[MemberSel::Member(field.clone())],
+                );
+            }
             CellStorage::Static(c) => (
                 self.static_struct_holder(c, prop)?,
                 format!("{prop}.{field}"),

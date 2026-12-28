@@ -429,6 +429,7 @@ fn instruction<const COUNT: bool>(
         | CallStaticScoped(..)
         | CallCollMethod(..)
         | LoadCollElem(..)
+        | NbaMember(..)
         | StoreCollElem(..)
         | Cast(..)
         | ForeachKeys(..)

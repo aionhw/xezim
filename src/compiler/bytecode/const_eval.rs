@@ -383,6 +383,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// shape and for a type sized at run time (a string, a class handle, a
     /// collection or a row of one); those keep the interpreter.
     pub(super) fn static_bits(&self, e: &Expression) -> Option<u32> {
+        if let Some((w, _)) = self.fixed_element(e) {
+            return Some(w);
+        }
         if let ExprKind::StringLiteral(s) = &e.kind {
             return Some(Value::from_sv_string_literal(s).width);
         }

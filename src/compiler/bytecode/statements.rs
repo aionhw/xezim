@@ -36,6 +36,33 @@ impl<'a> BytecodeCompiler<'a> {
         Some(r)
     }
 
+    // §6.21, §8.8: a constructed method-local handle is register-backed
+    // for the complete block, provided no statement depends on an AST frame.
+    fn register_constructor(&self, stmt: &Statement) -> bool {
+        if !self.method_mode || !self.inlining_stack.is_empty() {
+            return false;
+        }
+        let StatementKind::VarDecl {
+            data_type: crate::ast::types::DataType::TypeReference { name, .. },
+            declarators,
+            lifetime,
+        } = &stmt.kind
+        else {
+            return false;
+        };
+        let [d] = declarators.as_slice() else {
+            return false;
+        };
+        let n = d.name.name.as_str();
+        !matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+            && self.class_local_names.contains(n)
+            && self.new_type_map.get(n) == Some(&name.name.name)
+            && d.dimensions.is_empty()
+            && d.init.as_ref().is_some_and(|e| Self::is_new_shape(e))
+            && !self.method_bound_names.contains(n)
+            && self.signal_name_to_id.contains_key(n)
+    }
+
     pub fn compile_stmt(&mut self, stmt: &Statement) -> bool {
         // §6.21: a block-local declaration that SHADOWS a module signal needs
         // the whole enclosing block interpreted as one unit — the AST path
@@ -50,6 +77,7 @@ impl<'a> BytecodeCompiler<'a> {
         // names; a local that fails to bind fails the inline. The caller's
         // process locals are not visible in it either.
         if self.inlining_stack.is_empty()
+            && !self.register_constructor(stmt)
             && !(self.method_mode
                 && matches!(
                     &stmt.kind,
@@ -1122,6 +1150,26 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("blocking_intra_timing");
                     return self.emit_fallback(stmt);
                 }
+                if self.method_mode && matches!(rvalue.kind, ExprKind::AssignmentPattern(_)) {
+                    let start = self.insns.len();
+                    let next = self.next_reg;
+                    if self.replace_literal_queue(lvalue, rvalue).is_some() {
+                        return true;
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = next;
+                }
+                if let Some((w, _)) = self.fixed_element(lvalue) {
+                    let start = self.insns.len();
+                    let first = self.next_reg;
+                    if let Some(r) = self.compile_expr(rvalue, w)
+                        && self.emit_fixed_element(lvalue, Some(r)).is_some()
+                    {
+                        return true;
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = first;
+                }
                 if let ExprKind::Index { expr, index } = &lvalue.kind
                     && let Some(k) = self.own_package_var(expr, true)
                 {
@@ -1167,6 +1215,29 @@ impl<'a> BytecodeCompiler<'a> {
                     self.truncate_insns(start);
                     self.next_reg = reg;
                 }
+                // §7.5.1: an automatic array belongs to this call's frame.
+                if self.method_mode
+                    && self.inlining_stack.is_empty()
+                    && let Some(key) = self.local_coll_lhs_key(lvalue)
+                    && let ExprKind::Call(call) = &rvalue.kind
+                    && let ExprKind::Ident(h) = &call.func.kind
+                    && h.path.len() == 1
+                    && h.path[0].name.name == "new"
+                    && let [size] = call.args.as_slice()
+                {
+                    let start = self.insns.len();
+                    let reg = self.next_reg;
+                    if let Some(count) = self.compile_expr(size, 0) {
+                        self.emit(Insn::NewSequence(
+                            count,
+                            count,
+                            Box::new(Name(key.into_boxed_str())),
+                        ));
+                        return true;
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = reg;
+                }
                 // §7.5.1: the size is a bytecode operand. A constructor with
                 // a source collection still needs a snapshot before resizing.
                 if self.method_mode
@@ -1187,6 +1258,11 @@ impl<'a> BytecodeCompiler<'a> {
                     && !self.local_coll_names.contains(name)
                     && !self.method_frame_formal_names.contains(name)
                     && (self.static_coll_member_names.contains(name)
+                        || self.lexical_elements.contains(name)
+                            && self
+                                .classes
+                                .and_then(|m| m.get(self.method_class.as_ref()?))
+                                .is_some_and(|cd| cd.queue_properties.contains_key(name))
                         || self
                             .method_admission
                             .as_ref()
@@ -2009,6 +2085,7 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                 }
                 let mut ok = true;
+                let block_start = self.insns.len();
                 for s in stmts {
                     if !self.compile_stmt(s) {
                         ok = false;
@@ -2027,6 +2104,25 @@ impl<'a> BytecodeCompiler<'a> {
                         {
                             match self.static_cell_reg(&d.name.name, data_type) {
                                 Some((reg, default)) => {
+                                    // §6.21: a constant initializer seeds only a missing cell.
+                                    let mut default = default;
+                                    if let Some(init) = &d.init {
+                                        let ExprKind::Number(num) = &init.kind else {
+                                            return false;
+                                        };
+                                        let Some(value) = self.eval_number_static(num) else {
+                                            return false;
+                                        };
+                                        if value.width != default.width
+                                            || value.is_real
+                                            || value.has_xz()
+                                        {
+                                            return false;
+                                        }
+                                        let signed = default.is_signed;
+                                        default = value;
+                                        default.is_signed = signed;
+                                    }
                                     self.emit(Insn::LoadStaticLocal(
                                         reg,
                                         Box::new((d.name.name.as_str().into(), default)),
@@ -2063,6 +2159,16 @@ impl<'a> BytecodeCompiler<'a> {
                             *reg,
                         )));
                     }
+                }
+                if ok
+                    && self.method_mode
+                    && stmts.iter().any(|s| self.register_constructor(s))
+                    && self.insns[block_start..].iter().any(|insn| {
+                        matches!(insn, Insn::StmtFallback(..) | Insn::EvalExprFallback(..))
+                    })
+                {
+                    self.bail("VarDecl_shadows_signal");
+                    ok = false;
                 }
                 self.m_labels.truncate(m_depth);
                 self.local_var_regs = saved_locals;
@@ -2750,11 +2856,11 @@ impl<'a> BytecodeCompiler<'a> {
                             data_type,
                             name,
                             init,
-                        } if self.method_mode
+                        } if (self.method_mode || !self.inlining_stack.is_empty())
                             && !self.local_const_vars.contains_key(&name.name) =>
                         {
-                            // General loop-scoped declaration (METHOD bodies
-                            // only): bind the induction variable to a plain
+                            // General loop-scoped declaration in a method
+                            // or inlined subroutine: bind the induction variable to a plain
                             // register (no reg-bank fast path, no unrolling)
                             // and let the ordinary loop skeleton below drive
                             // it. Module-process loops keep the AST path —

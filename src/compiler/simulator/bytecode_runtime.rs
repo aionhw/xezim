@@ -68,7 +68,7 @@ Insn::LoadClassMember(..) | Insn::StoreClassMember(..) => {
     debug_assert!(false, "class-member insn in isolated comb exec");
     break;
 }
-Insn::LoadCollElem(..) | Insn::StoreCollElem(..) => {
+Insn::NbaMember(..) | Insn::LoadCollElem(..) | Insn::StoreCollElem(..) => {
     debug_assert!(false, "collection-elem insn in isolated comb exec");
     break;
 }
@@ -2301,7 +2301,8 @@ impl Simulator {
                 // Fast dispatch when this callee has a compiled block
                 // (compiled→compiled chain): it reads the argument registers
                 // directly, so no AST actuals are synthesized on this route.
-                if let Some(fd) = &fd
+                if b_call_free_function.ref_locals.is_empty()
+                    && let Some(fd) = &fd
                     && let Some(v) = self.vm_try_direct_free_fn_call(fd, pkg.as_deref(), base, n)
                 {
                     self.vm_regs[*dest as usize] = v;
@@ -2354,8 +2355,14 @@ impl Simulator {
                         .as_ref()
                         .and_then(|p| p.get(i))
                         .is_some_and(|p| p.direction == PortDirection::Output);
-                    if is_output {
-                        let nm = format!("__xz_dpi_out_{i}");
+                    let by_ref = b_call_free_function
+                        .ref_locals
+                        .iter()
+                        .find(|(slot, _)| *slot == i);
+                    if is_output || by_ref.is_some() {
+                        let nm = by_ref
+                            .map(|(_, n)| n.clone())
+                            .unwrap_or_else(|| format!("__xz_dpi_out_{i}"));
                         args.push(Expression::new(
                             ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
@@ -2375,7 +2382,9 @@ impl Simulator {
                             })),
                             crate::ast::Span::dummy(),
                         ));
-                        out_slots.push((base + i, nm));
+                        if is_output {
+                            out_slots.push((base + i, nm));
+                        }
                     } else if port_is_string && !v.is_real {
                         if fd.is_some() {
                             args.push(self.make_intra_saved_expr(v, crate::ast::Span::dummy()));
@@ -2536,6 +2545,14 @@ impl Simulator {
                 let handle = self.vm_regs[*handle_reg as usize].to_u64().unwrap_or(0) as usize;
                 let base = *arg_start as usize;
                 let n = *n_args as usize;
+                if let Some(indexed) = b_call_coll_method.row_push {
+                    if let Some(store) = self.instance_assoc_member(member) {
+                        let args = self.vm_regs.as_slice()[base..base + n].to_vec();
+                        self.vm_push_row(&store, indexed, args);
+                    }
+                    self.vm_regs[*dest as usize] = Value::zero(32);
+                    return 1;
+                }
                 let fast_result =
                     if handle == 0 && *bare == 0 && Self::split_local_coll_marker(member).is_none()
                     {
@@ -2636,8 +2653,17 @@ impl Simulator {
             // emitted Resize for the context width; `q[$]` is excluded
             // so dollar_bound is irrelevant).
             Insn::LoadCollElem(b_load_coll_elem) => {let (dest, handle_reg, member, idx_reg) = (&b_load_coll_elem.dest, &b_load_coll_elem.handle_reg, &b_load_coll_elem.member, &b_load_coll_elem.index_reg);
+                if let Some(prefix)=&b_load_coll_elem.fixed_prefix{
+                    let backing=member.strip_prefix("\0this:").and_then(|n|self.instance_assoc_member(n));
+                    let elem=self.vm_fixed_cell_name(backing.as_deref().unwrap_or(member),prefix,*idx_reg);
+                    self.vm_regs[*dest as usize]=elem.and_then(|key|self.sig_get(&key).cloned())
+                        .or_else(||self.coll_missing_elem_value(member)).unwrap_or_else(||Value::new(32));
+                    return 1;
+                }
                 let idx_val = self.vm_regs[*idx_reg as usize].clone();
-                let store: Option<String> = if let Some(name) = member.strip_prefix("\0pkg:") {
+                let store: Option<String> = if let Some(name) = member.strip_prefix("\0static:") {
+                    Some(self.spec_static_coll_key(name).into_owned())
+                } else if let Some(name) = member.strip_prefix("\0pkg:") {
                     Some(name.to_owned())
                 }else if let Some(bare_name) =
                     Self::split_local_coll_marker(member)
@@ -2666,7 +2692,22 @@ impl Simulator {
                 };
                 let value = match store {
                     Some(an) => {
-                        if let Some((h, slot, ..)) = self.parse_class_seq_slot(&an) {
+                        if let Some(row) = b_load_coll_elem.row {
+                            let i = self.vm_regs[row as usize].to_i64().unwrap_or(-1);
+                            let base = format!("{an}[{i}]");
+                            self.coll_elem_read(&base, &base, idx_val, 32)
+                        } else if let Some((field, false)) = &b_load_coll_elem.projection {
+                            let key = if self.is_associative_array(&an) {
+                                self.assoc_key_from_val(&an, &idx_val)
+                                    .map(|k| k.to_canon_string())
+                            } else {
+                                idx_val.to_index().map(|i| i.to_string())
+                            };
+                            key.and_then(|key| {
+                                self.sig_get(&format!("{an}[{key}].{field}")).cloned()
+                            })
+                            .unwrap_or_else(|| Value::zero(32))
+                        } else if let Some((h, slot, ..)) = self.parse_class_seq_slot(&an) {
                             let idx = idx_val.to_i64().unwrap_or(-1);
                             if idx < 0 {
                                 self.coll_missing_elem_value(&an)
@@ -2703,6 +2744,25 @@ impl Simulator {
                     }
                     None => Value::zero(32),
                 };
+                let value = if let Some((field, true)) = &b_load_coll_elem.projection {
+                    self.this_stack
+                        .last()
+                        .copied()
+                        .flatten()
+                        .and_then(|h| self.packed_collection_layout(h, member.to_string()))
+                        .and_then(|su| {
+                            self.packed_agg_layout(&su)
+                                .0
+                                .into_iter()
+                                .find(|(n, ..)| n == field.as_ref())
+                        })
+                        .map(|(_, off, w)| {
+                            oob_range_select(&value, (off + w - 1) as i64, off as i64)
+                        })
+                        .unwrap_or_else(|| Value::zero(32))
+                } else {
+                    value
+                };
                 self.vm_regs[*dest as usize] = value;
                 local_count += 1;
             }
@@ -2714,7 +2774,26 @@ impl Simulator {
             // reaches that check through the `assign_value` wrapper;
             // a synthetic name-only lvalue walks exactly like the real
             // one because the name collectors never inspect indexes).
+            Insn::NbaMember(src, lhs) => {
+                let val = self.vm_regs[*src as usize].clone();
+                self.exec_nba_value_assign(lhs, lhs, val, None, None, false);
+                local_count += 1;
+            }
             Insn::StoreCollElem(b_store_coll_elem) => {let (handle_reg, member, idx_reg, val_reg) = (&b_store_coll_elem.handle_reg, &b_store_coll_elem.member, &b_store_coll_elem.index_reg, &b_store_coll_elem.value_reg);
+                if let Some(prefix)=&b_store_coll_elem.fixed_prefix{
+                    let backing=member.strip_prefix("\0this:").and_then(|n|self.instance_assoc_member(n));
+                    let root=backing.as_deref().unwrap_or(member);
+                    let elem=self.vm_fixed_cell_name(root,prefix,*idx_reg);
+                    let value=self.vm_regs[*val_reg as usize].clone();
+                    if let Some(key)=elem && let Some(v)=if backing.is_some(){Some(self.fit_coll_store_elem(root,value))}else{self.fit_static_class_array_elem(root,&key,&value)}
+                        && self.sig_get(&key)!=Some(&v){
+                        self.sig_insert(key.clone(),v);
+                        self.mark_dirty(&key);
+                        self.touch_queue(root);
+                        self.settle_after_proc_write();
+                    }
+                    return 1;
+                }
                 let idx_val = self.vm_regs[*idx_reg as usize].clone();
                 let mut val = self.vm_regs[*val_reg as usize].clone();
                 if let Some(p) = &b_store_coll_elem.packed {
@@ -3092,7 +3171,9 @@ impl Simulator {
             // key's loop-var Value is precomputed with the sync foreach
             // arm's exact conversion so ForeachNext can only move it.
             Insn::ForeachKeys(b_foreach_keys) => {let (slot, handle_reg, member) = (&b_foreach_keys.slot, &b_foreach_keys.handle_reg, &b_foreach_keys.member);
-                let store: Option<String> = if let Some(bare_name) =
+                let store: Option<String> = if let Some(name)=member.strip_prefix("\0static:") {
+                    Some(self.spec_static_coll_key(name).into_owned())
+                } else if let Some(name)=member.strip_prefix("\0pkg:") {Some(name.to_owned())} else if let Some(bare_name) =
                     Self::split_local_coll_marker(member)
                 {
                     // Row 3: local collection — the interpreter's
@@ -3112,8 +3193,33 @@ impl Simulator {
                         self.vm_collection_store(handle, member)
                     }
                 };
-                let (keys, is_str, kw, ks_sign) = match store {
-                    Some(an) => {
+                let axis = b_foreach_keys.row;
+                let fixed = if let Some(name) = member.strip_prefix("\0fixed:") {
+                    self.instance_assoc_member(name)
+                        .and_then(|key| self.static_class_array_dims(&key))
+                        .and_then(|dims| dims.get(usize::from(axis.is_some())).copied())
+                } else if axis.is_some() {
+                    store
+                        .as_ref()
+                        .and_then(|key| self.coll_fixed_row_dims(key))
+                        .map(|(dims, desc)| {
+                            let (lo, hi) = dims[0];
+                            if desc[0] { (hi, lo) } else { (lo, hi) }
+                        })
+                } else {
+                    None
+                };
+                let (keys,is_str,kw,ks_sign)=if let Some((l,r))=fixed {
+                    let mut keys:Vec<_>=(l.min(r)..=l.max(r)).map(|i|i.to_string()).collect();
+                    if l>r {keys.reverse()}
+                    (keys,false,32,true)
+                } else {match store {
+                    Some(mut an) => {
+                        // §12.7.3: each dynamic row has its own bounds.
+                        if let Some(row) = axis {
+                            let index = self.vm_regs[row as usize].to_i64().unwrap_or(-1);
+                            an = format!("{an}[{index}]");
+                        }
                         let (mut ks, is_str) = self.array_iter_keys(&an);
                         // §12.7.3: fixed slots are enumerated numerically.
                         // A descending declaration visits its left bound first.
@@ -3124,7 +3230,7 @@ impl Simulator {
                         (ks, is_str, kw, ks_sign)
                     }
                     None => (Vec::new(), false, 32, false),
-                };
+                }};
                 // Precompute each iteration's loop-var Value exactly as
                 // the sync foreach arm does (string → from_string;
                 // else signed parse at the declared key width).
@@ -3472,9 +3578,14 @@ impl Simulator {
                     );
                 }
                 Insn::ClassParameter(dest, name) => {
-                    self.vm_regs[*dest as usize] = self
-                        .scoped_param_value(&name.0)
-                        .unwrap_or_else(|| Value::new(32));
+                    use super::bytecode::ParameterRead;
+                    self.vm_regs[*dest as usize] = match name.as_ref() {
+                        ParameterRead::Scalar(n) => self.scoped_param_value(n),
+                        ParameterRead::Field(m) => {
+                            self.class_param_struct_member(&m.expr, &m.member)
+                        }
+                    }
+                    .unwrap_or_else(|| Value::new(32));
                 }
                 Insn::FlushChannels(fd) => {
                     let raw = fd.and_then(|r| self.vm_regs[r as usize].to_i64()).unwrap_or(0);
@@ -3516,10 +3627,13 @@ impl Simulator {
                 }
                 Insn::NewSequence(h, n, prop) => {
                     let handle = self.vm_regs[*h as usize].to_u64().unwrap_or(0) as usize;
-                    if let Some(store) = self
-                        .instance_assoc_member(&prop.0)
-                        .or_else(|| self.vm_collection_store(handle, &prop.0))
-                    {
+                    let store = if let Some(local) = Self::split_local_coll_marker(&prop.0) {
+                        Some(self.local_coll_store(local))
+                    } else {
+                        self.instance_assoc_member(&prop.0)
+                            .or_else(|| self.vm_collection_store(handle, &prop.0))
+                    };
+                    if let Some(store) = store {
                         let size = self.vm_regs[*n as usize].clone();
                         self.fill_sized_new_value(&store, size, None);
                         self.settle_after_proc_write();
@@ -3724,6 +3838,7 @@ impl Simulator {
                 | Insn::ShallowCopy(..)
                 | Insn::CallCollMethod(..)
                 | Insn::LoadCollElem(..)
+                | Insn::NbaMember(..)
                 | Insn::StoreCollElem(..)
                 | Insn::Cast(..)
                 | Insn::ForeachKeys(..)
@@ -4413,7 +4528,8 @@ impl Simulator {
                 }
                 // §21.3.1: `write_file_handle_named` on register values.
                 Insn::FormatWrite(d) => {
-                    let mut text = Self::exec_format_text(&d.fmt, self.vm_regs.as_slice());
+                    let mut text =
+                        Self::exec_format_text(&d.fmt, self.vm_regs.as_slice(), Some(self));
                     if let Some(fd) = d.fd {
                         let raw = self.vm_regs[fd as usize].to_i64().unwrap_or(0) as i32;
                         if d.newline {
@@ -6031,10 +6147,86 @@ impl Simulator {
 
 impl Simulator {
     fn vm_collection_store(&mut self, handle: usize, member: &str) -> Option<String> {
+        if let Some(path) = member.strip_prefix("\0super:")
+            && let Some((parent, n)) = path.rsplit_once('.')
+        {
+            if let Some(key) = self.shadowed_prop_key_in(parent, handle, n) {
+                return Some(Self::handle_member_key(handle, &key));
+            }
+            return self.handle_collection_name(handle, n);
+        }
         if member.contains('.') && handle != 0 {
             let name = format!("{handle}#{member}");
             return self.ensure_struct_member_coll(&name).then_some(name);
         }
         self.handle_collection_name(handle, member)
+    }
+}
+
+impl Simulator {
+    fn vm_fixed_cell_name(
+        &self,
+        key: &str,
+        prefix: &[super::bytecode::RegId],
+        last: super::bytecode::RegId,
+    ) -> Option<String> {
+        use std::fmt::Write as _;
+        let mut out = key.to_owned();
+        for r in prefix.iter().copied().chain(std::iter::once(last)) {
+            let i = self.vm_regs[r as usize].to_index()?;
+            write!(&mut out, "[{i}]").ok()?;
+        }
+        if let Some(bounds) = self.foreach_dims(key)
+            && bounds.len() == prefix.len() + 1
+            && prefix
+                .iter()
+                .copied()
+                .chain(std::iter::once(last))
+                .zip(bounds)
+                .all(|(r, (a, b))| {
+                    self.vm_regs[r as usize]
+                        .to_index()
+                        .is_some_and(|i| i >= a.min(b) && i <= a.max(b))
+                })
+        {
+            return Some(out);
+        }
+        self.widths.contains_key(&out).then_some(out)
+    }
+}
+
+impl Simulator {
+    fn vm_push_row(&mut self, store: &str, indexed: bool, args: Vec<Value>) {
+        use super::aggregate_assignments::PushedRow;
+        if indexed {
+            let Some(key) = self.assoc_key_from_val(store, &args[0]) else {
+                return;
+            };
+            let row = Self::name_with_key(store, &key.to_canon_string());
+            if !self.ensure_row(&row) {
+                return;
+            }
+            let i = self.get_queue_size(&row);
+            if self.queue_max_size_for(&row).is_some_and(|n| i >= n as u64) {
+                return;
+            }
+            let val = self.fit_queue_push_elem(&row, args[1].clone());
+            self.sig_insert(format!("{row}[{i}]"), val);
+            self.set_queue_size(&row, i + 1);
+            self.assoc_mark_compound(store, key, row.clone());
+            self.touch_queue(&row);
+        } else {
+            let i = self.get_queue_size(store);
+            if self
+                .queue_max_size_for(store)
+                .is_some_and(|n| i >= n as u64)
+            {
+                return;
+            }
+            self.set_queue_size(store, i + 1);
+            self.store_pushed_row(&format!("{store}[{i}]"), PushedRow::Elements(args));
+        }
+        self.touch_queue(store);
+        self.settle_after_proc_write();
     }
 }

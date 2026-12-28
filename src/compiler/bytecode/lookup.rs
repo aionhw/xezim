@@ -354,6 +354,23 @@ impl<'a> BytecodeCompiler<'a> {
     /// does not hold exactly -- keeps the free-function refusal: those names
     /// can resolve to package variables kept outside the signal table.
     pub(super) fn module_helper_owns(&self, name: &str) -> bool {
+        use crate::ast::types::DataType;
+        // §7.4.1: a plain signal load lacks the element stride of a
+        // multidimensional packed array or a typedef with packed dimensions.
+        let plain_signal = match self.root_helper_decls.and_then(|decls| decls.get(name)) {
+            Some(DataType::IntegerAtom { .. }) => true,
+            Some(DataType::IntegerVector { dimensions, .. }) => dimensions.len() <= 1,
+            _ => false,
+        };
+        if plain_signal
+            && self.inlining_stack.is_empty()
+            && !name.contains(['.', ':'])
+            && self.signal_name_to_id.contains_key(name)
+            && !self.is_dynamic_collection(name)
+            && !self.assoc_arrays.is_some_and(|m| m.contains_key(name))
+        {
+            return true;
+        }
         let Some(own) = self
             .module_helper_scope
             .as_deref()

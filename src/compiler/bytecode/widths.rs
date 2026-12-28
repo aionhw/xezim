@@ -38,6 +38,9 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn infer_lhs_width(&self, lhs: &Expression) -> u32 {
+        if let Some((width, _)) = self.fixed_element(lhs) {
+            return width;
+        }
         if let ExprKind::Index { expr, .. } = &lhs.kind
             && let Some((_, width)) = self.member_sequence(expr)
         {
@@ -386,6 +389,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// never truncate; a shift/divide OPERAND must take the LRM width or the
     /// dropped carry returns: `(a<<4)>>2` at 8 bits read 0x8c for 0x0c).
     pub(super) fn lrm_self_width(&mut self, e: &Expression) -> u32 {
+        if let Some((width, _)) = self.fixed_element(e) {
+            return width;
+        }
         super::elaborate::expression_self_width(e, self)
     }
 
@@ -491,6 +497,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// shared operator-shape oracle recurses into here (operator shapes are
     /// consumed by the oracle itself and never reach this match).
     pub(super) fn expr_leaf_signedness(&mut self, e: &Expression) -> Option<bool> {
+        if let Some((_, signed)) = self.fixed_element(e) {
+            return Some(signed);
+        }
         if !self.local_array_regs.is_empty()
             && let Some((bank, _, _)) = self.local_bank2_elem(e)
         {
@@ -1122,6 +1131,9 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn expr_max_width(&self, expr: &Expression) -> u32 {
+        if let Some((width, _)) = self.fixed_element(expr) {
+            return width;
+        }
         if let Some(q) = self.own_pkg_qualified(expr) {
             return self.expr_max_width(&q);
         }
@@ -1560,6 +1572,9 @@ impl<'a> super::elaborate::TypeEnv for BytecodeCompiler<'a> {
 
     #[inline]
     fn leaf_width(&mut self, e: &Expression) -> u32 {
+        if let Some((width, _)) = self.fixed_element(e) {
+            return width;
+        }
         self.expr_max_width(e)
     }
 }

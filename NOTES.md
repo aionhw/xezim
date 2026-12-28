@@ -12,6 +12,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   array allocation, queue appends and package array accesses. Compiled
   `foreach` respects descending class array bounds (§12.7.3). Scalar
   `case inside` evaluates the selector once and tests items in order (§12.5.4).
+  Compiled methods also handle nested collection loops, typed fixed-array
+  writes, scalar struct accessors and scoped clock formatting. Whole-array
+  copies preserve real values and unpacked struct members (§7.6). Class
+  member nonblocking assignments retain scheduled updates (§10.4.2).
 
 - Compiled class methods follow indexed virtual interface bindings, copy
   and rebind handles, and read or update interface signals (§25.9). Packed

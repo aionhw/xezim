@@ -731,7 +731,7 @@ impl Simulator {
     /// any other element type (string, real, handle, unpacked aggregate) or
     /// a member that is no static array. `spec` replaces the active
     /// specialization when given.
-    fn static_array_integral_elem(
+    pub(super) fn static_array_integral_elem(
         &self,
         cd: &super::elaborate::ElaboratedClass,
         member: &str,

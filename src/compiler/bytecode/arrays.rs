@@ -1563,15 +1563,38 @@ impl<'a> BytecodeCompiler<'a> {
             return false;
         }
         // §7.2: an array of unpacked structs keeps its values in the member
-        // signals; its element cells are placeholders that stay 0. Leave it
-        // to the interpreter's member-wise copy.
+        // signals; its element cells are placeholders that stay 0.
         let Some(structs) = self.unpacked_structs else {
             return false;
         };
+        if structs.contains_key(&d_first)
+            || self
+                .signal_real
+                .is_some_and(|r| r.get(d_first) == Some(&true))
+        {
+            if let Some(pairs) =
+                self.typed_array_pairs(&dst, &src, d_first, s_first, count as usize)
+            {
+                let mut writes = Vec::new();
+                for (target, source, width) in pairs {
+                    let r = self.alloc_reg();
+                    self.emit(Insn::LoadSignal(r, as_sig_id(source)));
+                    writes.push((target, r, width));
+                }
+                for (id, r, w) in writes {
+                    self.emit(if nba {
+                        Insn::NbaAssign(as_sig_id(id), r, w)
+                    } else {
+                        Insn::BlockingAssign(as_sig_id(id), r, w)
+                    });
+                }
+                return true;
+            }
+        }
         if structs.contains_key(&d_first) || structs.contains_key(&s_first) {
             return false;
         }
-        // Strings and reals keep the interpreter's typed copy.
+        // Other typed cells need a storage-specific copy.
         for (name, lo, first) in [(&dst, d_lo.min(d_hi), d_first), (&src, s_lo.min(s_hi), s_first)] {
             if self
                 .string_signals
@@ -1659,5 +1682,66 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::RangeSelect(bx_range_select1) => { let inner = &bx_range_select1.expr; Self::plain_selected_signal_root(inner) },
             _ => None,
         }
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    fn typed_array_pairs(
+        &self,
+        dst: &str,
+        src: &str,
+        d: usize,
+        s: usize,
+        n: usize,
+    ) -> Option<Vec<(usize, usize, u32)>> {
+        use crate::ast::types::DataType;
+        let arrays = self.arrays;
+        if arrays.get(dst)? != arrays.get(src)?
+            || self
+                .descending_arrays
+                .is_some_and(|a| a.contains(dst) != a.contains(src))
+        {
+            return None;
+        }
+        let mut pairs = vec![];
+        if let Some(real) = self.signal_real
+            && (0..n).all(|i| real.get(d + i) == Some(&true) && real.get(s + i) == Some(&true))
+        {
+            return Some((0..n).map(|i| (d + i, s + i, 64)).collect());
+        }
+        let decls = self.var_decl_types?;
+        let dt = self.resolved_decl_type(decls.get(dst)?, None);
+        let DataType::Struct(su) = dt else {
+            return None;
+        };
+        if !std::ptr::eq(self.resolved_decl_type(decls.get(src)?, None), dt) {
+            return None;
+        }
+        let lo = arrays.get(dst)?.0;
+        let end = lo.checked_add(n as i64)?;
+        for m in &su.members {
+            if !matches!(
+                m.data_type,
+                DataType::IntegerAtom { .. } | DataType::IntegerVector { .. }
+            ) {
+                return None;
+            }
+            for decl in &m.declarators {
+                if !decl.dimensions.is_empty() {
+                    return None;
+                }
+                for i in lo..end {
+                    let key = format!("[{i}].{}", decl.name.name);
+                    let d = self.lookup_signal_id_by_name(&format!("{dst}{key}"))?;
+                    let s = self.lookup_signal_id_by_name(&format!("{src}{key}"))?;
+                    let w = *self.signal_widths.get(d)?;
+                    if self.signal_widths.get(s) != Some(&w) {
+                        return None;
+                    }
+                    pairs.push((d, s, w));
+                }
+            }
+        }
+        (!pairs.is_empty()).then_some(pairs)
     }
 }

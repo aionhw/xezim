@@ -8843,6 +8843,7 @@ impl Simulator {
                         | BcInsn::StoreClassStatic(..)
                         | BcInsn::CallCollMethod(..)
                         | BcInsn::LoadCollElem(..)
+                        | BcInsn::NbaMember(..)
                         | BcInsn::StoreCollElem(..)
                         | BcInsn::InitLocalColl(..)
                         | BcInsn::Cast(..)
