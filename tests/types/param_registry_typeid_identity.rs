@@ -24,6 +24,7 @@ fn output_of(sim: &xezim::compiler::Simulator) -> String {
 }
 
 const SRC: &str = r#"
+typedef class oreggy;
 class base_class#( int P=0 );
   typedef oreggy#(base_class#(P)) type_id;
   static function type_id get_type();
