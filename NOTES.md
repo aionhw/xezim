@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- A `foreach` index may share a name with a qualified array member.
+  Duplicate indices and collisions with an unqualified array are rejected.
+
 - Deferred static array writes retain the class specialization that scheduled
   them. Class methods can share names with collection methods. Clocked blocks
   report output once when a later read encounters an unknown value.

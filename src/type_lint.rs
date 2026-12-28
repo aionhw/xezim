@@ -3516,19 +3516,21 @@ impl<'a> Ck<'a> {
         out
     }
 
-    /// The root identifier name of `array` (e.g. `arr` in `arr[i]`), used to
-    /// enforce §12.7.3's ban on a foreach loop variable sharing the array's
-    /// identifier.
-    fn array_root_name(&self, e: &Expression) -> Option<String> {
+    /// §12.7.3: the loop scope can hide the unqualified head of the
+    /// array expression. In `obj.items[items]` the member is qualified,
+    /// whether parsed as a dotted Ident or a separate MemberAccess.
+    fn foreach_array_root(e: &Expression) -> Option<&str> {
         let mut cur = peel_parens(e);
         loop {
             match &cur.kind {
                 ExprKind::Index { expr, .. } => cur = peel_parens(expr),
-                ExprKind::RangeSelect(bx_range_select) => {
-                    cur = peel_parens(&bx_range_select.expr);
+                ExprKind::RangeSelect(sel) => cur = peel_parens(&sel.expr),
+                ExprKind::MemberAccess(member) if !member.scoped => {
+                    cur = peel_parens(&member.expr);
                 }
-                ExprKind::MemberAccess(bx_member_access) => cur = peel_parens(&bx_member_access.expr),
-                ExprKind::Ident(h) => return h.path.last().map(|s| s.name.name.clone()),
+                ExprKind::Ident(h) if h.root.is_none() && !h.path.iter().any(|s| s.scoped) => {
+                    return h.path.first().map(|s| s.name.name.as_str());
+                }
                 _ => return None,
             }
         }
@@ -5973,35 +5975,37 @@ impl<'a> Ck<'a> {
                     }
                 }
                 self.push();
-                let var_names: Vec<(&str, Span)> = vars
-                    .iter()
-                    .flatten()
-                    .map(|v| (v.name.as_str(), v.span))
-                    .collect();
+                // §12.7.3: all indices are declared in one implicit scope.
+                // A qualified member is distinct from the local index.
+                let array_name = Self::foreach_array_root(array);
+                let mut indices = Vec::new();
                 for v in vars.iter().flatten() {
+                    if array_name == Some(v.name.as_str()) {
+                        self.report(
+                            v.span,
+                            format!(
+                                "foreach loop variable '{}' is the same identifier as the array \
+                                 it iterates over (IEEE 1800-2023 §12.7.3)",
+                                v.name
+                            ),
+                        );
+                    }
+                    if indices.contains(&v.name) {
+                        self.report(
+                            v.span,
+                            format!(
+                                "duplicate foreach loop variable '{}' (IEEE 1800-2023 §12.7.3)",
+                                v.name
+                            ),
+                        );
+                        continue;
+                    }
+                    indices.push(v.name.clone());
                     self.declare_value(&v.name, Ty::Unknown);
                     self.mark_auto(&v.name);
                 }
-                // §12.7.3: a loop variable must not share the identifier of
-                // the array it iterates over.
-                if let Some(arr_name) = self.array_root_name(array) {
-                    for (vn, vspan) in &var_names {
-                        if *vn == arr_name {
-                            self.report(
-                                *vspan,
-                                format!(
-                                    "foreach loop variable '{arr_name}' is the same identifier \
-                                     as the array it iterates over (IEEE 1800-2023 §12.7.3)"
-                                ),
-                            );
-                        }
-                    }
-                }
-                // §12.7.3: the implicitly-declared loop index is read-only;
-                // writing it in the body is illegal.
-                if !var_names.is_empty() {
-                    let idx: Vec<String> = var_names.iter().map(|(n, _)| (*n).to_string()).collect();
-                    self.check_foreach_index_writes(body, &idx);
+                if !indices.is_empty() {
+                    self.check_foreach_index_writes(body, &indices);
                 }
                 self.walk_stmt(body);
                 self.pop();
