@@ -60,6 +60,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A UPF domain that powers up re-runs its level-sensitive blocks (`always_comb`, `always_latch`) once, so a block whose inputs do not change at power-up no longer stays corrupt; clocked blocks are left alone (IEEE 1801-2024 §9.6.7, aionhw/xezim-core#760).
 - An enum coverpoint's automatic bins are one per named constant (§19.5.3):
   sampling one of three values reports 33.33% (not 64 bins over the base
   type's width), `option.auto_bin_max` no longer caps an enum coverpoint,
