@@ -5309,6 +5309,104 @@ impl Simulator {
         }
     }
 
+    /// Whether `e` is statically a SHORTREAL-typed expression (§11.3.1), the
+    /// operand-kind test that decides whether a real-arithmetic RESULT is
+    /// rounded to f32 precision. Mirrors `expr_is_real_static`'s shapes; a
+    /// Number is never shortreal (an unsized real literal is `real`), and an
+    /// Ident is shortreal iff the resolved name is a shortreal declaration.
+    pub(super) fn expr_is_shortreal_static(&mut self, e: &Expression) -> bool {
+        if e.cached_width.get().is_some_and(|w| w != 64) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Number(_) => false,
+            ExprKind::Ident(h) => {
+                if h.path.len() == 1
+                    && h.root.is_none()
+                    && let Some(v) = self
+                        .local_stack
+                        .last()
+                        .and_then(|m| m.get(&h.path[0].name.name))
+                {
+                    // A block-local shortreal is stored through the same
+                    // f32-rounding write path as a signal, so its VALUE is
+                    // already shortreal-fuzzy; but we cannot tell it from a
+                    // real local here. Let a hierarchical resolve decide; if
+                    // it cannot, treat a real local as real (no rounding).
+                    return false;
+                }
+                let n = self.resolve_hier_name(h);
+                self.name_is_shortreal(&n)
+            }
+            ExprKind::Paren(x) => self.expr_is_shortreal_static(x),
+            ExprKind::Unary {
+                op: UnaryOp::Plus | UnaryOp::Minus,
+                operand,
+            } => self.expr_is_shortreal_static(operand),
+            ExprKind::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Power,
+                left,
+                right,
+            } => self.expr_is_shortreal_static(left) || self.expr_is_shortreal_static(right),
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.expr_is_shortreal_static(then_expr) || self.expr_is_shortreal_static(else_expr)
+            }
+            ExprKind::SystemCall(bx_system_call) => { let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
+                match &bx_system_call.name {
+                    name if name == "$__xz_type_cast" => args
+                        .first()
+                        .map(|a| &a.kind)
+                        .and_then(|k| match k {
+                            ExprKind::TypeLiteral(dt) => Some(dt),
+                            _ => None,
+                        })
+                        .map(|dt| super::elaborate::is_type_shortreal_resolved(dt, &self.module.typedef_types))
+                        .unwrap_or(false),
+                    name if name == "$__xz_named_cast" => args
+                        .first()
+                        .and_then(|a| self.named_cast_key(a))
+                        .and_then(|k| self.module.typedef_types.get(&k))
+                        .is_some_and(|dt| super::elaborate::is_type_shortreal_resolved(dt, &self.module.typedef_types)),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Round a real-arithmetic result to f32 when §11.3.1 makes it shortreal:
+    /// at least one operand is shortreal and none is a (non-shortreal) real
+    /// operand. `op` is the arithmetic operator and `left`/`right` its operand
+    /// expressions (|`*`/`/`| with a real or shortreal operand).
+    fn shortreal_round_result(
+        &mut self,
+        op: BinaryOp,
+        left: &Expression,
+        right: &Expression,
+        v: Value,
+    ) -> Value {
+        if !matches!(
+            op,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Power
+        ) || !v.is_real
+        {
+            return v;
+        }
+        let ls = self.expr_is_shortreal_static(left);
+        let rs = self.expr_is_shortreal_static(right);
+        let l_real_pure = self.expr_is_real_static(left) && !ls;
+        let r_real_pure = self.expr_is_real_static(right) && !rs;
+        if (ls || rs) && !l_real_pure && !r_real_pure {
+            Value::from_f64(v.to_f64() as f32 as f64)
+        } else {
+            v
+        }
+    }
+
     /// §13.4.1: `e` calls a free function declared to return a real type.
     pub(super) fn call_returns_real(&self, e: &Expression) -> bool {
         let ExprKind::Call(bx_call5) = &e.kind else {
@@ -5401,7 +5499,8 @@ impl Simulator {
         }
         let l = self.real_operand(left);
         let r = self.real_operand(right);
-        Some(Self::real_binop(op, &l, &r))
+        let r = Self::real_binop(op, &l, &r);
+        Some(self.shortreal_round_result(op, left, right, r))
     }
 
     /// `+ - *` with a REAL operand (§11.8.2), once the width probes have
@@ -5443,7 +5542,8 @@ impl Simulator {
                 Value::from_f64(v.to_f64())
             }
         };
-        Some(Self::real_binop(op, &real(l), &real(r)))
+        let r = Self::real_binop(op, &real(l), &real(r));
+        Some(self.shortreal_round_result(op, left, right, r))
     }
 
     /// `?:` with a REAL arm (§11.4.11/§11.8.2): the taken arm as a real — a
@@ -5471,21 +5571,36 @@ impl Simulator {
                 sim.real_operand(e)
             }
         };
+        // §11.4.11: if one branch is shortreal and the other is not real, the
+        // conditional RESULT is shortreal (the integral arm converts to
+        // shortreal). Round the arm value to f32 precision.
+        let ts = self.expr_is_shortreal_static(then_expr);
+        let es = self.expr_is_shortreal_static(else_expr);
+        let t_real_pure = self.expr_is_real_static(then_expr) && !ts;
+        let e_real_pure = self.expr_is_real_static(else_expr) && !es;
+        let shortreal = (ts || es) && !t_real_pure && !e_real_pure;
+        let round = |v: Value| {
+            if shortreal && v.is_real {
+                Value::from_f64(v.to_f64() as f32 as f64)
+            } else {
+                v
+            }
+        };
         Some(match c.is_nonzero() {
             Some(true) => {
                 let v = eval_arm(self, then_expr);
                 self.pop_pattern_binding_frames(frames);
-                v
+                round(v)
             }
             Some(false) => {
                 self.pop_pattern_binding_frames(frames);
-                eval_arm(self, else_expr)
+                round(eval_arm(self, else_expr))
             }
             None => {
                 let t = eval_arm(self, then_expr);
                 self.pop_pattern_binding_frames(frames);
                 let e = eval_arm(self, else_expr);
-                t.merge_unknown(&e)
+                round(t.merge_unknown(&e))
             }
         })
     }
@@ -5537,7 +5652,8 @@ impl Simulator {
             } => {
                 let l = self.real_operand(left);
                 let r = self.real_operand(right);
-                Self::real_binop(*op, &l, &r)
+                let r = Self::real_binop(*op, &l, &r);
+                self.shortreal_round_result(*op, left, right, r)
             }
             ExprKind::Unary {
                 op: UnaryOp::Minus,
