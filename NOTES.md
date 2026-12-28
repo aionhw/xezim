@@ -149,6 +149,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`c.s.arr[1].d.push_back(1)`, `c.s.q.push_back(v)`), also when the whole
   struct is copied. `c.s.q[0].k = 1` is stored, and `v = c.q.pop_front()`
   brings the popped element's dynamic members (§7.2.1, §7.6, §7.10.2).
+- Unpacked structs compare member by member wherever they are stored
+  (`c.s == v`, `c.q[0] == v`, `v == f()`), with their queues, dynamic,
+  associative and fixed arrays and nested structs; so do whole arrays of
+  structs. Such a comparison gave x or 0, or ignored the queues (§7.2, §11.4.5).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

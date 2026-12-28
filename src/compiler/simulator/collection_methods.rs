@@ -520,27 +520,17 @@ impl Simulator {
         let r = match ew {
             Some(0) => return PatCmp::Equal,
             Some(w) => mode.eq(&a.resize(w), &b.resize(w)),
-            None if mode == PatternCmpMode::Logical && !a.has_unknown() && !b.has_unknown() => {
-                return if a == b {
-                    PatCmp::Equal
-                } else {
-                    PatCmp::Unequal
-                };
-            }
-            None => mode.eq(a, b),
+            None => return Self::struct_leaf_cmp(a, b, mode),
         };
         Self::pat_cmp_of(&r)
     }
 
     /// One member or leaf pair of an unpacked-struct comparison under
-    /// `mode`; known values compare as stored.
+    /// `mode`. The two may be stored with different widths and flags (a
+    /// function result, a pattern item): those are not part of the value.
     fn struct_leaf_cmp(a: &Value, b: &Value, mode: PatternCmpMode) -> PatCmp {
-        if mode == PatternCmpMode::Logical && !a.has_unknown() && !b.has_unknown() {
-            return if a == b {
-                PatCmp::Equal
-            } else {
-                PatCmp::Unequal
-            };
+        if a == b && !a.has_unknown() {
+            return PatCmp::Equal;
         }
         Self::pat_cmp_of(&mode.eq(a, b))
     }
@@ -598,6 +588,7 @@ impl Simulator {
                         return Some(PatCmp::Unequal);
                     }
                 }
+                acc = acc.and(self.stored_colls_cmp(&lp, &rp, &su, mode));
             }
             return Some(acc);
         }
@@ -759,6 +750,7 @@ impl Simulator {
                         return Some(PatCmp::Unequal);
                     }
                 }
+                acc = acc.and(self.stored_colls_cmp(&lp, &rp, &su, mode));
             }
             return Some(acc);
         }
@@ -808,6 +800,9 @@ impl Simulator {
         let ew = self
             .coll_elem_width(&ln)
             .or_else(|| self.coll_elem_width(&rn));
+        let su = self
+            .queue_elem_struct(&ln)
+            .or_else(|| self.queue_elem_struct(&rn));
         let mut acc = PatCmp::Equal;
         for i in 0..lsize {
             let lidx = if l_desc {
@@ -820,6 +815,15 @@ impl Simulator {
             } else {
                 rlo + i as i64
             };
+            // §7.2: a struct element compares member by member.
+            if let Some(su) = &su {
+                let (l, r) = (format!("{ln}[{lidx}]"), format!("{rn}[{ridx}]"));
+                acc = acc.and(self.stored_struct_cmp(&l, &r, su, mode));
+                if acc == PatCmp::Unequal {
+                    break;
+                }
+                continue;
+            }
             let lv = self
                 .get_signal_value_by_name(&format!("{}[{}]", ln, lidx))
                 .unwrap_or(Value::zero(1));
@@ -867,10 +871,13 @@ impl Simulator {
             .p_elem_type(&lb)
             .or_else(|| self.p_elem_type(&rb))
             .and_then(|dt| self.unpacked_struct_of(&dt))
-            .map(|su| self.struct_leaf_suffixes(&su));
+            .map(|su| {
+                let sfx = self.struct_leaf_suffixes(&su);
+                (su, sfx)
+            });
         let mut acc = PatCmp::Equal;
         for (a, b) in ls.iter().zip(rs.iter()) {
-            if let Some(sfx) = &leaves {
+            if let Some((su, sfx)) = &leaves {
                 for s in sfx {
                     let lv = self.struct_leaf_value(&format!("{lb}{a}.{s}"));
                     let rv = self.struct_leaf_value(&format!("{rb}{b}.{s}"));
@@ -879,6 +886,12 @@ impl Simulator {
                         _ => PatCmp::Unequal,
                     });
                 }
+                acc = acc.and(self.stored_colls_cmp(
+                    &format!("{lb}{a}"),
+                    &format!("{rb}{b}"),
+                    su,
+                    mode,
+                ));
                 if acc == PatCmp::Unequal {
                     break;
                 }
@@ -1131,11 +1144,11 @@ impl Simulator {
         let su = self
             .queue_elem_struct(ln)
             .or_else(|| self.queue_elem_struct(rn));
-        let leaves = su.as_ref().map(|su| self.struct_leaf_suffixes(su));
+        let leaves = su.as_ref().map(|su| (su, self.struct_leaf_suffixes(su)));
         let mut acc = PatCmp::Equal;
         for (a, b) in li.iter().zip(ri.iter()) {
             match &leaves {
-                Some(sfx) => {
+                Some((su, sfx)) => {
                     for s in sfx {
                         let lv = self.struct_leaf_value(&format!("{ln}[{a}].{s}"));
                         let rv = self.struct_leaf_value(&format!("{rn}[{b}].{s}"));
@@ -1144,6 +1157,8 @@ impl Simulator {
                             _ => PatCmp::Unequal,
                         });
                     }
+                    let (l, r) = (format!("{ln}[{a}]"), format!("{rn}[{b}]"));
+                    acc = acc.and(self.stored_colls_cmp(&l, &r, su, mode));
                 }
                 None => {
                     let w = ew.unwrap_or(32);
@@ -1364,49 +1379,35 @@ impl Simulator {
         {
             return None;
         }
-        // An ELEMENT of a class-property collection (`q[i] == q[j]`) keeps its
-        // leaves under the instance: compare leaf by leaf through the read path.
-        if let Some(su) = self
-            .struct_elem_type(lhs)
-            .or_else(|| self.struct_elem_type(rhs))
-        {
-            let (mut ll, mut rl) = (Vec::new(), Vec::new());
-            self.unpacked_struct_leaves("X", lhs, &su, 0, &mut ll);
-            self.unpacked_struct_leaves("X", rhs, &su, 0, &mut rl);
-            let mut acc = PatCmp::Equal;
-            for ((_, le, ..), (_, re, ..)) in ll.iter().zip(rl.iter()) {
-                let lv = self.eval_expr(le);
-                let rv = self.eval_expr(re);
-                acc = acc.and(Self::pat_cmp_of(&mode.eq(&lv, &rv)));
-            }
-            return Some(acc);
+        // §11.3.2: a struct computed by an operand (`v == f()`, `(c ? a : b)`)
+        // is held, so that it is computed once and its members can be read.
+        let computed = |e: &Expression| {
+            matches!(e.kind, ExprKind::Call(_) | ExprKind::Conditional { .. })
+        };
+        if computed(lhs) || computed(rhs) {
+            return self.compare_computed_structs(lhs, rhs, mode, computed(lhs), computed(rhs));
         }
-        // If EITHER operand is a class-property unpacked struct (members in
-        // the heap, not the signal namespace), compare member-wise by
-        // appending a member segment and evaluating through the field-read
-        // paths — uniform for class-prop vs class-prop and class-prop vs
-        // signal. (IEEE 1800-2023 §11.4.5, §7.2, §10.6)
-        let l_cp = self.class_prop_struct_of(lhs);
-        let r_cp = self.class_prop_struct_of(rhs);
-        if l_cp.is_some() || r_cp.is_some() {
-            let su = l_cp.or(r_cp)?;
-            let mut acc = PatCmp::Equal;
-            for m in &su.members {
-                for md in &m.declarators {
-                    let lf = Self::append_member_expr(lhs, &md.name.name);
-                    let rf = Self::append_member_expr(rhs, &md.name.name);
-                    let lv = self.eval_expr(&lf);
-                    let rv = self.eval_expr(&rf);
-                    acc = acc.and(Self::struct_leaf_cmp(&lv, &rv, mode));
-                }
-            }
-            return Some(acc);
+        // A struct in an object keeps its members in the heap: compare member
+        // by member through the read paths, which find those of a variable or
+        // a local too. (IEEE 1800-2023 §11.4.5, §7.2, §10.6)
+        if let Some(su) = self
+            .object_struct_type(lhs)
+            .or_else(|| self.object_struct_type(rhs))
+        {
+            return self.compare_struct_members(lhs, rhs, &su, mode);
         }
         // Signal-namespace unpacked structs (members are separate signals):
         // flatten to leaves and compare each, so a nested struct / string
         // member is read by its own leaf signal rather than a whole-struct
         // container that does not exist.
         let (a, b) = (self.flat_member_name(lhs)?, self.flat_member_name(rhs)?);
+        // A whole array of structs is compared as an array.
+        if [&a, &b]
+            .into_iter()
+            .any(|n| self.has_array_entry(n) || self.has_array_2d_or_nd(n) || self.has_assoc_entry(n))
+        {
+            return None;
+        }
         // Only a member-wise struct needs its type owned.
         let su = {
             let dt = self.p_elem_type_ref(&a)?;
@@ -1418,24 +1419,264 @@ impl Simulator {
         if !self.struct_storage_exists(&a, &su) || !self.struct_storage_exists(&b, &su) {
             return None;
         }
+        Some(self.stored_struct_cmp(&a, &b, &su, mode))
+    }
+
+    /// The type of the unpacked struct that `e` names in an object: a
+    /// property, an element of one, or a struct member below it.
+    fn object_struct_type(
+        &mut self,
+        e: &Expression,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        if self.no_class_objects() {
+            return None;
+        }
+        self.struct_elem_type(e)
+            .or_else(|| self.class_prop_struct_of(e))
+            .or_else(|| self.class_nested_struct_read(e))
+            .or_else(|| self.class_member_struct_elem(e).map(|(_, su)| su))
+    }
+
+    /// The type of the unpacked struct that `e` names or computes.
+    fn struct_operand_type(
+        &mut self,
+        e: &Expression,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        match &e.kind {
+            ExprKind::Paren(inner) => return self.struct_operand_type(inner),
+            ExprKind::Conditional { then_expr, else_expr, .. } => {
+                return self
+                    .struct_operand_type(then_expr)
+                    .or_else(|| self.struct_operand_type(else_expr));
+            }
+            ExprKind::Call(_) => {
+                let dt = self.expr_type(e)?;
+                return self.unpacked_struct_of(&dt);
+            }
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. } => {}
+            _ => return None,
+        }
+        if let Some(su) = self.object_struct_type(e) {
+            return Some(su);
+        }
+        let name = self.flat_member_name(e)?;
+        let su = match self.resolve_dt_ref(self.p_elem_type_ref(&name)?) {
+            DataType::Struct(su) if Self::spreads_member_wise(su) => su.clone(),
+            _ => return None,
+        };
+        self.struct_storage_exists(&name, &su).then_some(su)
+    }
+
+    /// `compare_unpacked_structs` with an operand that is a call or a
+    /// conditional: each of those is evaluated once, the left one first, into
+    /// a scratch struct of its own.
+    fn compare_computed_structs(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+        mode: PatternCmpMode,
+        hold_l: bool,
+        hold_r: bool,
+    ) -> Option<PatCmp> {
+        // The operand that only names a struct settles the type cheaply.
+        let (first, second) = if hold_l { (rhs, lhs) } else { (lhs, rhs) };
+        let su = match self.struct_operand_type(first) {
+            Some(su) => su,
+            None if hold_l && hold_r => self.struct_operand_type(second)?,
+            None => return None,
+        };
+        let depth = self.struct_cmp_depth;
+        self.struct_cmp_depth += 1;
+        let l = hold_l.then(|| self.hold_struct_operand(lhs, &su, &format!("__xz_cmp_l{depth}__")));
+        let r = hold_r.then(|| self.hold_struct_operand(rhs, &su, &format!("__xz_cmp_r{depth}__")));
+        let acc = self.compare_struct_members(
+            l.as_ref().unwrap_or(lhs),
+            r.as_ref().unwrap_or(rhs),
+            &su,
+            mode,
+        );
+        self.struct_cmp_depth = depth;
+        acc
+    }
+
+    /// Evaluate `e` into the scratch struct `name` of type `su`, returned as
+    /// an expression.
+    fn hold_struct_operand(
+        &mut self,
+        e: &Expression,
+        su: &crate::ast::types::StructUnionType,
+        name: &str,
+    ) -> Expression {
+        let dt = DataType::Struct(su.clone());
+        // §11.4.11: a conditional is the arm its predicate selects.
+        let selected = self.selected_aggregate_formal_rhs(&dt, &[], e);
+        let e = match &selected {
+            Some(arm)
+                if matches!(
+                    arm.kind,
+                    ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
+                ) =>
+            {
+                return arm.clone();
+            }
+            Some(arm) => arm,
+            None => e,
+        };
+        self.reset_scratch_struct(name, su);
+        self.assign_pattern_or_leaf(name, &dt, e);
+        Self::name_expr(name, e.span)
+    }
+
+    /// §7.2, §11.4.5: two unpacked structs of type `su`, compared member by
+    /// member through the read paths of the expressions that name them.
+    /// `None` when an operand is a whole array of such structs.
+    fn compare_struct_members(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+        su: &crate::ast::types::StructUnionType,
+        mode: PatternCmpMode,
+    ) -> Option<PatCmp> {
+        for e in [lhs, rhs] {
+            if !self.no_class_objects()
+                && Self::receiver_prop_name(e).is_some_and(|p| self.struct_prop_name_possible(p))
+                && let Some((h, prop)) = self.class_prop_receiver(e)
+                && self.whole_class_array_prop(e, h, &prop)
+            {
+                return None;
+            }
+        }
+        let mut acc = self.struct_values_cmp(lhs, rhs, su, mode);
+        if acc == PatCmp::Unequal || !self.struct_colls_possible() {
+            return Some(acc);
+        }
+        for (sfx, _, dt, _) in self.struct_coll_members(su) {
+            let sfx = format!(".{sfx}");
+            let l = self.struct_coll_storage(&Self::append_leaf_path(lhs, &sfx));
+            let r = self.struct_coll_storage(&Self::append_leaf_path(rhs, &sfx));
+            let c = match (l, r) {
+                (Some(l), Some(r)) => {
+                    let elem = self.unpacked_struct_of(&dt);
+                    self.coll_contents_cmp(&l, &r, elem.as_ref(), mode)
+                }
+                (None, None) => PatCmp::Equal,
+                // A member never written has no storage yet: it is empty.
+                (Some(n), None) | (None, Some(n)) => {
+                    let empty = if self.is_associative_array(&n) {
+                        self.assoc_key_strs(&n).is_empty()
+                    } else {
+                        self.get_queue_size(&n) == 0
+                    };
+                    if empty { PatCmp::Equal } else { PatCmp::Unequal }
+                }
+            };
+            acc = acc.and(c);
+            if acc == PatCmp::Unequal {
+                break;
+            }
+        }
+        Some(acc)
+    }
+
+    /// The members of `compare_struct_members` that are not queues, dynamic or
+    /// associative arrays: a nested struct member by member, a fixed array
+    /// element by element (§7.4.3).
+    fn struct_values_cmp(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+        su: &crate::ast::types::StructUnionType,
+        mode: PatternCmpMode,
+    ) -> PatCmp {
         let mut acc = PatCmp::Equal;
-        for sfx in self.struct_leaf_suffixes(&su) {
-            let av = self.get_signal_value_by_name(&format!("{}.{}", a, sfx));
-            let bv = self.get_signal_value_by_name(&format!("{}.{}", b, sfx));
+        for m in &su.members {
+            let inner = self.unpacked_struct_of(&m.data_type);
+            for md in &m.declarators {
+                let dims = self.member_dims(&m.data_type, &md.dimensions);
+                let tuples = if dims.is_empty() {
+                    vec![Vec::new()]
+                } else if let Some(t) = self.member_elem_indices(&dims) {
+                    t
+                } else {
+                    continue;
+                };
+                let lm = Self::append_member_expr(lhs, &md.name.name);
+                let rm = Self::append_member_expr(rhs, &md.name.name);
+                for t in tuples {
+                    let pick = |e: &Expression| {
+                        t.iter()
+                            .fold(None, |a: Option<Expression>, &i| {
+                                Some(Self::append_index_expr(a.as_ref().unwrap_or(e), i))
+                            })
+                    };
+                    let (le, re) = (pick(&lm), pick(&rm));
+                    let (le, re) = (le.as_ref().unwrap_or(&lm), re.as_ref().unwrap_or(&rm));
+                    acc = acc.and(match &inner {
+                        Some(inner) => self.struct_values_cmp(le, re, inner, mode),
+                        None => {
+                            let lv = self.eval_expr(le);
+                            let rv = self.eval_expr(re);
+                            Self::struct_leaf_cmp(&lv, &rv, mode)
+                        }
+                    });
+                    if acc == PatCmp::Unequal {
+                        return acc;
+                    }
+                }
+            }
+        }
+        acc
+    }
+
+    /// §7.2, §11.4.5: the unpacked structs of type `su` stored as `a` and `b`,
+    /// compared leaf by leaf. A dynamic member compares as the collection it
+    /// is: same size (same keys) and equal elements (§7.2.1).
+    pub(super) fn stored_struct_cmp(
+        &mut self,
+        a: &str,
+        b: &str,
+        su: &crate::ast::types::StructUnionType,
+        mode: PatternCmpMode,
+    ) -> PatCmp {
+        let mut acc = PatCmp::Equal;
+        for sfx in self.struct_leaf_suffixes(su) {
+            let av = self.struct_leaf_value(&format!("{a}.{sfx}"));
+            let bv = self.struct_leaf_value(&format!("{b}.{sfx}"));
             acc = acc.and(match (av, bv) {
                 (Some(x), Some(y)) => Self::struct_leaf_cmp(&x, &y, mode),
                 _ if mode == PatternCmpMode::Logical => PatCmp::Unknown,
                 _ => PatCmp::Unequal,
             });
         }
-        // §7.2.1/§11.4.5: a DYNAMIC member compares as the collection it is —
-        // same size (same keys) and equal elements.
-        for sfx in self.struct_coll_suffixes(&su) {
-            let c =
-                self.coll_contents_cmp(&format!("{}.{}", a, sfx), &format!("{}.{}", b, sfx), mode);
-            acc = acc.and(c);
+        acc.and(self.stored_colls_cmp(a, b, su, mode))
+    }
+
+    /// The queue, dynamic and associative array members of the structs of type
+    /// `su` stored as `a` and `b` (`stored_struct_cmp`).
+    fn stored_colls_cmp(
+        &mut self,
+        a: &str,
+        b: &str,
+        su: &crate::ast::types::StructUnionType,
+        mode: PatternCmpMode,
+    ) -> PatCmp {
+        let mut acc = PatCmp::Equal;
+        if !self.struct_colls_possible() {
+            return acc;
         }
-        Some(acc)
+        for (sfx, _, dt, _) in self.struct_coll_members(su) {
+            if acc == PatCmp::Unequal {
+                break;
+            }
+            let elem = self.unpacked_struct_of(&dt);
+            acc = acc.and(self.coll_contents_cmp(
+                &format!("{a}.{sfx}"),
+                &format!("{b}.{sfx}"),
+                elem.as_ref(),
+                mode,
+            ));
+        }
+        acc
     }
 
     /// IEEE 1800-2017 §11.4.5 / §10.9: `==`, `!=`, `===`, `!==` between an
@@ -1531,13 +1772,19 @@ impl Simulator {
     fn materialize_slice_operand(&mut self, x: &Expression) -> Option<(Expression, String)> {
         let tmp = self.materialize_slice_store(x)?;
         let span = x.span;
-        let held = Expression::new(
+        let held = Self::name_expr(&tmp, span);
+        Some((held, tmp))
+    }
+
+    /// An expression naming the store `name`.
+    fn name_expr(name: &str, span: crate::ast::Span) -> Expression {
+        Expression::new(
             ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
-                        name: tmp.clone(),
+                        name: name.to_string(),
                         span,
                     },
                     selects: Vec::new(),
@@ -1549,8 +1796,7 @@ impl Simulator {
                 bound: crate::ast::binding::Bound::UNSET,
             })),
             span,
-        );
-        Some((held, tmp))
+        )
     }
 
     /// Drop a store `materialize_slice_store` made: a slice compared

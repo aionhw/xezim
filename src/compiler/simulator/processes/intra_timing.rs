@@ -1113,7 +1113,11 @@ impl Simulator {
 
     /// Give every member of the scratch struct `name` its default value
     /// (§6.8), so it keeps nothing of the struct it held before.
-    fn reset_scratch_struct(&mut self, name: &str, su: &StructUnionType) {
+    pub(in crate::compiler::simulator) fn reset_scratch_struct(
+        &mut self,
+        name: &str,
+        su: &StructUnionType,
+    ) {
         let mut leaves = Vec::new();
         self.unpacked_struct_leaf_defaults(name, su, 0, &mut leaves);
         for (leaf, value, _) in leaves {

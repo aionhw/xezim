@@ -3056,7 +3056,7 @@ impl Simulator {
     /// §7.2.1: the storage of the queue, dynamic or associative array that
     /// the struct member `e` names, in an object or in a variable or local
     /// (`v.d`), registered on first use.
-    fn struct_coll_storage(&mut self, e: &Expression) -> Option<String> {
+    pub(super) fn struct_coll_storage(&mut self, e: &Expression) -> Option<String> {
         if let Some(name) = self.expr_assoc_name(e) {
             return Some(name);
         }
