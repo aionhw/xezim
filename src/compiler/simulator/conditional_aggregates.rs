@@ -335,8 +335,8 @@ impl Simulator {
         // only scalar struct variables here so a whole-struct conditional
         // does not fall through to a flat packed merge.
         let fnm = self.flat_member_name(e);
-        let _rp = fnm.as_deref().is_some_and(|n0| self.struct_root_possible(n0));
-        if self.struct_storage_of(e).is_some() {
+        let struct_root = fnm.as_deref().is_some_and(|n0| self.struct_root_possible(n0));
+        if struct_root && self.struct_storage_of(e).is_some() {
             return true;
         }
         self.class_prop_struct_of(e).is_some()
