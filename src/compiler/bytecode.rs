@@ -13,6 +13,7 @@ mod collections;
 mod const_eval;
 mod expressions;
 mod vif;
+mod struct_cells;
 mod fallbacks;
 mod inlining;
 mod locals;
@@ -139,6 +140,7 @@ pub(crate) struct MethodAdmission {
     /// property in this map is an unpacked struct; its member leaf names
     /// carry the dotted `<prop>.<member>` cell key. Each cell maps to its
     /// width and signedness.
+    pub struct_shapes: HashMap<String, HashMap<String, StructShape>>,
     pub instance_struct_cell_widths: HashMap<String, HashMap<String, (u32, bool)>>,
     /// Precomputed `ClassLayout` slot index per `(declared_class, field_name)`
     /// for O(1) hinted `LoadClassMember` / `StoreClassMember`.
@@ -1042,6 +1044,13 @@ pub struct BytecodeCompiler<'a> {
     /// type-parameter properties for the compiled method's own class, avoiding
     /// cloning the design-wide `handle_member_types` map.
     handle_member_types_override: Option<(&'a str, &'a HashMap<String, String>)>,
+    // §8.14: only bare receivers resolve through the VM's lexical class.
+    pub(crate) lexical_collections: HashSet<String>,
+    pub(crate) lexical_elements: HashSet<String>,
+    pub(crate) value_parameters: HashSet<String>,
+    pub(crate) member_sequences: HashMap<String, u32>,
+    pub(crate) indexed_fields: HashMap<String, u32>,
+    pub(crate) class_foreach_bounds: HashMap<String, Vec<(i64, i64)>>,
     pub(crate) vif_registers: HashMap<String, String>,
     pub(crate) vif_functions: Option<&'a HashMap<String, FunctionDeclaration>>,
     pub(crate) method_admission: Option<std::rc::Rc<MethodAdmission>>,
@@ -1605,6 +1614,12 @@ impl<'a> BytecodeCompiler<'a> {
             method_class: None,
             handle_member_types: None,
             handle_member_types_override: None,
+            lexical_collections: HashSet::default(),
+            lexical_elements: HashSet::default(),
+            value_parameters: HashSet::default(),
+            member_sequences: HashMap::default(),
+            indexed_fields: HashMap::default(),
+            class_foreach_bounds: HashMap::default(),
             vif_registers: Default::default(),
             vif_functions: None,
             method_admission: None,

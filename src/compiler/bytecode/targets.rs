@@ -3019,6 +3019,33 @@ impl<'a> BytecodeCompiler<'a> {
                 return true;
             }
         }
+        // §11.5.1: read the property after evaluating the RHS, then splice
+        // the selected bits and use the ordinary whole-property store.
+        if self.method_mode
+            && self.inlining_stack.is_empty()
+            && let ExprKind::RangeSelect(rs) = &lhs.kind
+            && rs.kind == RangeKind::Constant
+            && let ExprKind::Ident(h) = &rs.expr.kind
+            && let Some(w) = self.bare_member_width(h)
+            && let Some(dims) = self.class_foreach_bounds.get(&h.path[0].name.name)
+            && dims.as_slice() == [(i64::from(w) - 1, 0)]
+            && let Some(l) = self
+                .eval_const_bound(&rs.left)
+                .and_then(|i| u32::try_from(i).ok())
+            && let Some(r) = self
+                .eval_const_bound(&rs.right)
+                .and_then(|i| u32::try_from(i).ok())
+            && r <= l
+            && l < w
+            && let Some(old) = self.compile_expr(&rs.expr, 0)
+        {
+            let field = self.alloc_reg();
+            self.emit(Insn::Move(field, val_reg));
+            self.emit(Insn::Resize(field, l - r + 1));
+            self.emit(Insn::ClearSigned(field));
+            let result = self.emit_const_splice(old, w, r, l - r + 1, field);
+            return self.compile_blocking_target_unchecked(&rs.expr, result, w);
+        }
         if self.frame_bound_target(lhs)
             && !matches!(&lhs.kind, ExprKind::Ident(h) if h.path[0].selects.is_empty())
         {

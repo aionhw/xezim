@@ -38,6 +38,16 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn infer_lhs_width(&self, lhs: &Expression) -> u32 {
+        if let ExprKind::Index { expr, .. } = &lhs.kind
+            && let Some((_, width)) = self.member_sequence(expr)
+        {
+            return width;
+        }
+        if self.method_mode
+            && let Some(cell) = self.struct_leaf(lhs)
+        {
+            return cell.width;
+        }
         // §7.4.2: an element of a two-dimensional local bank.
         if !self.local_array_regs.is_empty()
             && let Some((bank, _, _)) = self.local_bank2_elem(lhs)
@@ -850,7 +860,7 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// Method mode: the declared width of the bare instance member `hier`
     /// names (not a local or formal), when it is a fixed-width integral.
-    fn bare_member_width(&self, hier: &HierarchicalIdentifier) -> Option<u32> {
+    pub(super) fn bare_member_width(&self, hier: &HierarchicalIdentifier) -> Option<u32> {
         if !self.method_mode
             || hier.root.is_some()
             || hier.path.len() != 1

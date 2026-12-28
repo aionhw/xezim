@@ -182,7 +182,11 @@ impl<'a> BytecodeCompiler<'a> {
         // The iterable must be exactly a member-collection element-access
         // receiver (bare member / `this.member` / `obj.member`), with the
         // same collision exclusions as the 9b element reads.
-        let (coll, bare, base_expr) = self.member_coll_elem_target(array)?;
+        let (coll, bare, base_expr) = self.member_coll_elem_target(array).or_else(|| {
+            let (name, shape) = self.bare_struct_collection(array)?;
+            matches!(shape.storage, CellStorage::Assoc | CellStorage::Sequence)
+                .then_some((name, true, None))
+        })?;
         // Method mode only; module-level foreach keeps its interpreter paths.
         if !self.method_mode {
             return None;
@@ -1012,7 +1016,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// enum receivers) — none of them fires for a class member collection
     /// name, and the funnel's `expr_assoc_name`-gated member dispatch
     /// (`eval_call_inner`) routes the admitted shapes here byte-for-byte.
-    fn coll_call_receiver(func: &Expression) -> Option<(std::borrow::Cow<'_, Expression>, &str)> {
+    pub(super) fn coll_call_receiver(
+        func: &Expression,
+    ) -> Option<(std::borrow::Cow<'_, Expression>, &str)> {
         use std::borrow::Cow;
         match &func.kind {
             ExprKind::MemberAccess(bx_member_access5) => { let (expr, member) = (&bx_member_access5.expr, &bx_member_access5.member); Some((Cow::Borrowed(expr), &member.name)) },
@@ -1091,6 +1097,12 @@ impl<'a> BytecodeCompiler<'a> {
     ) -> Option<(std::borrow::Cow<'e, str>, Option<std::borrow::Cow<'e, Expression>>)> {
         use std::borrow::Cow;
 
+        if let Some((key, _)) = self.member_sequence(recv) {
+            return Some((
+                Cow::Owned(key),
+                Some(Cow::Owned(Expression::new(ExprKind::This, recv.span))),
+            ));
+        }
         let (name, base) = match &recv.kind {
             ExprKind::Ident(h)
                 if h.root.is_none() && h.path.iter().all(|seg| seg.selects.is_empty()) =>
@@ -1136,7 +1148,9 @@ impl<'a> BytecodeCompiler<'a> {
         if self.local_coll_names.contains(name) {
             return Some((Cow::Owned(Self::local_coll_key(name)), None));
         }
-        (self.coll_member_names.contains(name) || self.static_coll_member_names.contains(name))
+        (self.coll_member_names.contains(name)
+            || self.static_coll_member_names.contains(name)
+            || (self.inlining_stack.is_empty() && self.lexical_collections.contains(name)))
             .then_some((Cow::Borrowed(name), None))
     }
 
@@ -1409,6 +1423,9 @@ impl<'a> BytecodeCompiler<'a> {
         &self,
         expr: &crate::ast::expr::Expression,
     ) -> Option<(String, bool, Option<crate::ast::expr::Expression>)> {
+        if let Some((key, _)) = self.member_sequence(expr) {
+            return Some((key, false, Some(Expression::new(ExprKind::This, expr.span))));
+        }
         match &expr.kind {
             crate::ast::expr::ExprKind::Ident(h)
                 if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
@@ -1428,7 +1445,9 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 // BARE element access: the collision-excluded plan set (see
                 // `PreboundCompiledMethod::coll_elem_members`).
-                if !self.coll_elem_member_names.contains(name) {
+                if !self.coll_elem_member_names.contains(name)
+                    && !(self.inlining_stack.is_empty() && self.lexical_elements.contains(name))
+                {
                     return None;
                 }
                 Some((name.to_string(), true, None))

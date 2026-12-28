@@ -182,7 +182,7 @@ pub enum FmtSeg {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FormatWriteData {
     /// The file descriptor or multichannel descriptor operand.
-    pub fd: RegId,
+    pub fd: Option<RegId>,
     /// The literal template, filled from the argument registers.
     pub fmt: FormatData,
     /// `$fdisplay` (a newline after the text) rather than `$fwrite`.
@@ -967,6 +967,13 @@ pub enum Insn {
     FormatWrite(Box<FormatWriteData>),
     /// §25.9: select the signal through the owner's current interface binding.
     LoadVifSignal(Box<VifSignalRead>),
+    AppendStruct(RegId, RegId, Box<Name>),
+    NewSequence(RegId, RegId, Box<Name>),
+    ClassParameter(RegId, Box<Name>),
+    FlushChannels(Option<RegId>),
+    Urandom(RegId),
+    DynamicBits(RegId, Arc<Expression>),
+    InsideEq(RegId, RegId, RegId),
     BitQuery(RegId, RegId, bool), // dest, source, isunknown (otherwise countones)
 }
 
@@ -1969,9 +1976,36 @@ impl EvalExprFallbackData {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CellStorage {
+    Assoc,
+    StaticCollection,
+    FixedNd(usize),
+    IndexedField,
+    Object,
+    Fixed,
+    Sequence,
+    Static(String),
+    StaticFixed(String),
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StructShape {
+    pub storage: CellStorage,
+    pub fields: Vec<(String, u32, bool)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StructCell {
+    pub storage: CellStorage,
+    pub member: String,
+    pub index: Option<RegId>,
+}
+
 /// Class-member field/slot operand for `LoadClassMember`/`StoreClassMember`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClassMemberData {
+    pub cell: Option<Box<StructCell>>,
     /// Positional `reg0`: destination for `LoadClassMember`, handle for
     /// `StoreClassMember`. Positional `reg1`: handle for `LoadClassMember`,
     /// value for `StoreClassMember`. Names are shared between the two
@@ -1983,7 +2017,12 @@ pub struct ClassMemberData {
 impl ClassMemberData {
     #[inline]
     pub fn boxed(reg0: RegId, reg1: RegId, r#ref: ClassMemberRef) -> Box<Self> {
-        Box::new(Self { reg0, reg1, r#ref })
+        Box::new(Self {
+            reg0,
+            reg1,
+            r#ref,
+            cell: None,
+        })
     }
 }
 
@@ -2452,15 +2491,23 @@ impl Insn {
                 d.dest += rb;
                 d.index_reg += rb;
             }
+            NewSequence(..) | AppendStruct(..) | DynamicBits(..) | Urandom(..) | FlushChannels(..)
+            | ClassParameter(..) => return false,
             BitQuery(d, s, _) => {
                 *d += rb;
                 *s += rb;
             }
             LoadClassMember(d) => {
+                if let Some(idx) = d.cell.as_mut().and_then(|c| c.index.as_mut()) {
+                    *idx += rb;
+                }
                 d.reg0 += rb;
                 d.reg1 += rb;
             }
             StoreClassMember(d) => {
+                if let Some(idx) = d.cell.as_mut().and_then(|c| c.index.as_mut()) {
+                    *idx += rb;
+                }
                 d.reg0 += rb;
                 d.reg1 += rb;
             }
@@ -2494,6 +2541,7 @@ impl Insn {
             | Lt(a, b, c)
             | Leq(a, b, c)
             | Gt(a, b, c)
+            | InsideEq(a, b, c)
             | Geq(a, b, c)
             | Shl(a, b, c)
             | Shr(a, b, c)
@@ -2775,6 +2823,13 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::TimeRead(..) => "TimeRead",
         Insn::RealMath(..) => "RealMath",
         Insn::NbaAssignDelayedReg(..) => "NbaDlyReg",
+        Insn::AppendStruct(..) => "AppendStruct",
+        Insn::NewSequence(..) => "NewSequence",
+        Insn::ClassParameter(..) => "ClassParameter",
+        Insn::FlushChannels(..) => "FlushChannels",
+        Insn::Urandom(..) => "Urandom",
+        Insn::DynamicBits(..) => "DynamicBits",
+        Insn::InsideEq(..) => "InsideEq",
         Insn::BitQuery(..) => "BitQuery",
         Insn::LoadVifSignal(..) => "LoadVifSignal",
         Insn::FormatWrite(..) => "FormatWrite",

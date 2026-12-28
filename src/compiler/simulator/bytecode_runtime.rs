@@ -978,6 +978,13 @@ impl Simulator {
                 Insn::RealToInt(reg) => real_to_int_reg(&mut vm_regs[*reg as usize]),
                 // These should never appear in parallel-eligible blocks
                 Insn::StmtFallback(..)
+                | Insn::AppendStruct(..)
+                | Insn::NewSequence(..)
+                | Insn::ClassParameter(..)
+                | Insn::FlushChannels(..)
+                | Insn::Urandom(..)
+                | Insn::DynamicBits(..)
+                | Insn::InsideEq(..)
                 | Insn::BitQuery(..)
                 | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
@@ -1628,6 +1635,13 @@ impl Simulator {
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::BlockingAssignArrayRange(..)
                 | Insn::StmtFallback(..)
+                | Insn::AppendStruct(..)
+                | Insn::NewSequence(..)
+                | Insn::ClassParameter(..)
+                | Insn::FlushChannels(..)
+                | Insn::Urandom(..)
+                | Insn::DynamicBits(..)
+                | Insn::InsideEq(..)
                 | Insn::BitQuery(..)
                 | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
@@ -2534,7 +2548,7 @@ impl Simulator {
                                 self.instance_assoc_member(member)
                                     .or_else(|| Some(member.to_string()))
                             } else {
-                                self.handle_collection_name(handle, member)
+                                self.vm_collection_store(handle, member)
                             };
                         resolved_store.as_deref().and_then(|store| {
                             self.try_exec_coll_method_values(store, method, base, n)
@@ -2595,7 +2609,7 @@ impl Simulator {
                         }
                     } else {
                         let m: &str = &method;
-                        match self.handle_collection_name(handle, member) {
+                        match self.vm_collection_store(handle, member) {
                             Some(scoped) => match self.eval_builtin_method(&scoped, m, &args) {
                                 Some(v) => v,
                                 None => self.exec_method_call(handle, m, &args),
@@ -2623,7 +2637,9 @@ impl Simulator {
             // so dollar_bound is irrelevant).
             Insn::LoadCollElem(b_load_coll_elem) => {let (dest, handle_reg, member, idx_reg) = (&b_load_coll_elem.dest, &b_load_coll_elem.handle_reg, &b_load_coll_elem.member, &b_load_coll_elem.index_reg);
                 let idx_val = self.vm_regs[*idx_reg as usize].clone();
-                let store: Option<String> = if let Some(bare_name) =
+                let store: Option<String> = if let Some(name) = member.strip_prefix("\0pkg:") {
+                    Some(name.to_owned())
+                }else if let Some(bare_name) =
                     Self::split_local_coll_marker(member)
                 {
                     // Row 3: local collection — the interpreter's
@@ -2645,7 +2661,7 @@ impl Simulator {
                     if handle == 0 {
                         None
                     } else {
-                        self.handle_collection_name(handle, member)
+                        self.vm_collection_store(handle, member)
                     }
                 };
                 let value = match store {
@@ -2722,7 +2738,9 @@ impl Simulator {
                     }
                     val = merged;
                 }
-                let store: Option<String> = if let Some(bare_name) =
+                let store: Option<String> = if let Some(name) = member.strip_prefix("\0pkg:") {
+                    Some(name.to_owned())
+                }else if let Some(bare_name) =
                     Self::split_local_coll_marker(member)
                 {
                     // Row 3: local collection — the interpreter's
@@ -2738,7 +2756,7 @@ impl Simulator {
                         // resolves no store and drops silently.
                         None
                     } else {
-                        self.handle_collection_name(handle, member)
+                        self.vm_collection_store(handle, member)
                     }
                 };
                 if let Some(an) = store {
@@ -3091,12 +3109,17 @@ impl Simulator {
                         // expr_assoc_name fall-through.
                         None
                     } else {
-                        self.handle_collection_name(handle, member)
+                        self.vm_collection_store(handle, member)
                     }
                 };
                 let (keys, is_str, kw, ks_sign) = match store {
                     Some(an) => {
-                        let (ks, is_str) = self.array_iter_keys(&an);
+                        let (mut ks, is_str) = self.array_iter_keys(&an);
+                        // §12.7.3: fixed slots are enumerated numerically.
+                        // A descending declaration visits its left bound first.
+                        if self.is_descending_array(&an) && !self.is_associative_array(&an) {
+                            ks.reverse();
+                        }
                         let (kw, ks_sign) = self.foreach_key_type(&an);
                         (ks, is_str, kw, ks_sign)
                     }
@@ -3442,6 +3465,66 @@ impl Simulator {
                         frame.make_mut().insert(d.name.to_string(), value);
                     }
                 }
+                Insn::InsideEq(d, a, b) => {
+                    self.vm_regs[*d as usize] = Self::inside_values_equal(
+                        &self.vm_regs[*a as usize],
+                        &self.vm_regs[*b as usize],
+                    );
+                }
+                Insn::ClassParameter(dest, name) => {
+                    self.vm_regs[*dest as usize] = self
+                        .scoped_param_value(&name.0)
+                        .unwrap_or_else(|| Value::new(32));
+                }
+                Insn::FlushChannels(fd) => {
+                    let raw = fd.and_then(|r| self.vm_regs[r as usize].to_i64()).unwrap_or(0);
+                    self.flush_channels(raw as i32);
+                }
+                Insn::Urandom(dest) => {
+                    let sample = self.rng_u32();
+                    self.vm_regs[*dest as usize] = Value::from_u64(u64::from(sample), 32);
+                }
+                Insn::DynamicBits(dest, expr) => {
+                    let ExprKind::SystemCall(call) = &expr.kind else {
+                        unreachable!()
+                    };
+                    let mut v = if let Some(bits) = self.special_bits_operand(&call.args[0], false)
+                    {
+                        Value::from_u64(bits, 32)
+                    } else {
+                        self.prof_fallback_insns += 1;
+                        self.eval_expr(expr)
+                    };
+                    v.is_signed = true;
+                    self.vm_regs[*dest as usize] = v;
+                }
+                Insn::AppendStruct(h, n, prop) => {
+                    let handle = self.vm_regs[*h as usize].to_u64().unwrap_or(0) as usize;
+                    let mut idx = u64::MAX;
+                    if let Some(store) = self.vm_collection_store(handle, &prop.0) {
+                        let size = self.get_queue_size(&store);
+                        if self
+                            .queue_max_size_for(&store)
+                            .is_none_or(|max| size < u64::from(max))
+                        {
+                            self.set_queue_size(&store, size + 1);
+                            self.touch_queue(&store);
+                            idx = size;
+                        }
+                    }
+                    self.vm_regs[*n as usize] = Value::from_u64(idx, 64);
+                }
+                Insn::NewSequence(h, n, prop) => {
+                    let handle = self.vm_regs[*h as usize].to_u64().unwrap_or(0) as usize;
+                    if let Some(store) = self
+                        .instance_assoc_member(&prop.0)
+                        .or_else(|| self.vm_collection_store(handle, &prop.0))
+                    {
+                        let size = self.vm_regs[*n as usize].clone();
+                        self.fill_sized_new_value(&store, size, None);
+                        self.settle_after_proc_write();
+                    }
+                }
                 Insn::BitQuery(dest, src, unknown) => {
                     let value = &self.vm_regs[*src as usize];
                     if *unknown {
@@ -3500,8 +3583,11 @@ impl Simulator {
                         self.vm_regs[*dest as usize] = Value::new(32);
                         break;
                     }
-                    let value =
-                        if let Some(w) = mref.agg_width {
+                    let value = if let Some(cell) = &b_load_class_member.cell {
+                        self.vm_struct_cell(h, mref, cell, false)
+                            .map(|r| self.read_class_agg(&r))
+                            .unwrap_or_else(|| Value::new(mref.agg_width.unwrap_or(1)))
+                    } else if let Some(w) = mref.agg_width {
                             // An UNPACKED-STRUCT instance-property member
                             // cell (`p.<member>` in the unslotted side map).
                             // Mirrors the interpreter's
@@ -3547,6 +3633,19 @@ impl Simulator {
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0) as usize;
                     if h == 0 && self.null_this_property_fault(0, mref.field.as_ref()) {
                         break;
+                    }
+                    if let Some(cell) = &b_store_class_member.cell {
+                        if let Some(r) = self.vm_struct_cell(h, mref, cell, true) {
+                            let val = self.vm_regs[*value as usize].clone();
+                            self.write_class_agg(&r, &val);
+                            if !self.condition_waiters.is_empty()
+                                || !self.cg_member_waiters.is_empty()
+                            {
+                                self.check_condition_waiters_for_member_write(&mref.field);
+                            }
+                        }
+                        pc += 1;
+                        continue;
                     }
                     // A shadowed member of the method's lexical class
                     // resolves at runtime against the object's leaf class,
@@ -4314,12 +4413,17 @@ impl Simulator {
                 }
                 // §21.3.1: `write_file_handle_named` on register values.
                 Insn::FormatWrite(d) => {
-                    let raw = self.vm_regs[d.fd as usize].to_i64().unwrap_or(0) as i32;
                     let mut text = Self::exec_format_text(&d.fmt, self.vm_regs.as_slice());
-                    if d.newline {
-                        text.push('\n');
+                    if let Some(fd) = d.fd {
+                        let raw = self.vm_regs[fd as usize].to_i64().unwrap_or(0) as i32;
+                        if d.newline {
+                            text.push('\n');
+                        }
+                        self.write_channels(raw, &text);
+                    } else {
+                        self.record_output(text.clone());
+                        if d.newline { self.stdout_writeln(&text); } else { self.stdout_write(&text); }
                     }
-                    self.write_channels(raw, &text);
                 }
                 Insn::StrOp(b_str_op1) => {let (dst, kind, args) = (&b_str_op1.dest, &b_str_op1.kind, &b_str_op1.args);
                     self.vm_regs[*dst as usize] =
@@ -5922,5 +6026,15 @@ impl Simulator {
         let idx_val = self.vm_regs[idx_reg as usize].clone();
         let store = self.spec_static_coll_key(&op.name).into_owned();
         self.coll_elem_read(&op.name, &store, idx_val, op.ctx_width)
+    }
+}
+
+impl Simulator {
+    fn vm_collection_store(&mut self, handle: usize, member: &str) -> Option<String> {
+        if member.contains('.') && handle != 0 {
+            let name = format!("{handle}#{member}");
+            return self.ensure_struct_member_coll(&name).then_some(name);
+        }
+        self.handle_collection_name(handle, member)
     }
 }

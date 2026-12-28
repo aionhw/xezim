@@ -167,11 +167,20 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::Format(_, fs) => fs.args.iter().for_each(|&a| f(a)),
             // §21.3.1: the descriptor, then the template's arguments.
             Insn::FormatWrite(d) => {
-                f(d.fd);
+                if let Some(fd) = d.fd { f(fd); }
                 d.fmt.args.iter().for_each(|&a| f(a));
             }
             Insn::StrOp(b_str_op) => { let (_, _, args) = (&b_str_op.dest, &b_str_op.kind, &b_str_op.args); args.iter().for_each(|&a| f(a))},
             Insn::BlockingAssignString(_, v) => f(*v),
+            Insn::AppendStruct(h, _, _) => {f(*h);}
+            Insn::NewSequence(h, n, _) => {f(*h); f(*n);}
+            Insn::InsideEq(_, a, b) => { f(*a); f(*b); }
+            Insn::ClassParameter(..) => {}
+            Insn::FlushChannels(fd) => {
+                if let Some(r) = fd { f(*r); }
+            }
+            Insn::Urandom(..) => {}
+            Insn::DynamicBits(..) => {}
             Insn::BitQuery(_, s, _) => f(*s),
             Insn::LoadProcessStatus(_d, h) => {
                 f(*h);
@@ -199,10 +208,14 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::Resize(a, _) => f(*a), Insn::SetSigned(a) => f(*a), Insn::ClearSigned(a) => f(*a), Insn::DropXz(a) => f(*a), Insn::RealToInt(a) => f(*a),
             // Class-member access: Load reads the handle; Store reads the
             // handle AND the stored value register.
-            Insn::LoadClassMember(b_load_class_member) => { let (_, h, _) = (&b_load_class_member.reg0, &b_load_class_member.reg1, &b_load_class_member.r#ref); f(*h)},
-            Insn::StoreClassMember(b_store_class_member) => {let (h, v, _) = (&b_store_class_member.reg0, &b_store_class_member.reg1, &b_store_class_member.r#ref);
-                f(*h);
-                f(*v);
+            Insn::LoadClassMember(d) | Insn::StoreClassMember(d) => {
+                if let Some(idx) = d.cell.as_ref().and_then(|c| c.index) {
+                    f(idx);
+                }
+                if matches!(insn, Insn::StoreClassMember(_)) {
+                    f(d.reg0);
+                }
+                f(d.reg1);
             }
             Insn::CallMethod(d) => {
                 f(d.handle_reg);
@@ -4244,6 +4257,13 @@ impl<'a> BytecodeCompiler<'a> {
                     store(&mut rw, *d, f);
                 }
                 Insn::LoadProcessLocal(d) => store(&mut rw, d.dest, None),
+                Insn::AppendStruct(_, d, _) => store(&mut rw, *d, Some((64, false))),
+                Insn::NewSequence(..) => {}
+                Insn::InsideEq(d, ..) => store(&mut rw, *d, Some((1, false))),
+                Insn::ClassParameter(d, _) => store(&mut rw, *d, None),
+                Insn::FlushChannels(..) => {}
+                Insn::Urandom(d) => store(&mut rw, *d, Some((32, false))),
+                Insn::DynamicBits(d, _) => store(&mut rw, *d, Some((32, true))),
                 Insn::BitQuery(d, _, unknown) => store(
                     &mut rw,
                     *d,

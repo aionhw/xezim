@@ -830,3 +830,74 @@ impl<'a> BytecodeCompiler<'a> {
         Some(v)
     }
 }
+
+impl BytecodeCompiler<'_> {
+    // §12.5.4: evaluate the selector once and stop on the first match.
+    // Match real operands numerically, and treat x/z in integral items as wildcards.
+    pub(super) fn compile_scalar_inside_case(
+        &mut self,
+        expr: &Expression,
+        items: &[crate::ast::stmt::CaseItem],
+    ) -> Option<()> {
+        let sel = self.compile_expr(expr, 0)?;
+        let mut ends = Vec::new();
+        let mut default = None;
+        for item in items {
+            if item.patterns.is_empty() {
+                default = Some(&item.stmt);
+                continue;
+            }
+            let mut hits = Vec::new();
+            for p in &item.patterns {
+                let cmp = self.alloc_reg();
+                if let ExprKind::Range(lo, hi) = &p.kind {
+                    if matches!(lo.kind, ExprKind::Dollar)
+                        || matches!(hi.kind, ExprKind::Dollar)
+                        || Self::expr_has_write(lo)
+                        || Self::expr_has_write(hi)
+                    {
+                        return None;
+                    }
+                    let low = self.compile_expr(lo, 0)?;
+                    let high = self.compile_expr(hi, 0)?;
+                    let a = self.alloc_reg();
+                    let b = self.alloc_reg();
+                    self.emit(Insn::Geq(a, sel, low));
+                    self.emit(Insn::Leq(b, sel, high));
+                    self.emit(Insn::LogAnd(cmp, a, b));
+                } else {
+                    if Self::expr_has_write(p) {
+                        return None;
+                    }
+                    if !matches!(p.kind, ExprKind::Number(_) | ExprKind::Unary { .. })
+                        && !self.expr_is_real_static(p)
+                        && self.fold_const(p).is_none()
+                    {
+                        return None;
+                    }
+                    let reg = self.compile_expr(p, 0)?;
+                    self.emit(Insn::InsideEq(cmp, sel, reg));
+                }
+                hits.push((self.insns.len(), cmp));
+                self.emit(Insn::BranchIfFalse(cmp, self.insns.len() as u32 + 2));
+                self.emit(Insn::Jump(0));
+            }
+            let skip = self.insns.len();
+            self.emit(Insn::Jump(0));
+            for (hit, _) in hits {
+                self.insns[hit + 1] = Insn::Jump(self.insns.len() as u32);
+            }
+            self.compile_stmt(&item.stmt).then_some(())?;
+            ends.push(self.insns.len());
+            self.emit(Insn::Jump(0));
+            self.insns[skip] = Insn::Jump(self.insns.len() as u32);
+        }
+        if let Some(body) = default {
+            self.compile_stmt(body).then_some(())?;
+        }
+        for j in ends {
+            self.insns[j] = Insn::Jump(self.insns.len() as u32);
+        }
+        Some(())
+    }
+}

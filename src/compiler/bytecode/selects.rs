@@ -996,7 +996,38 @@ impl<'a> BytecodeCompiler<'a> {
         Some(dest)
     }
 
+    pub(super) fn class_packed_element(
+        &self,
+        h: &HierarchicalIdentifier,
+    ) -> Option<(u32, (i64, i64))> {
+        if !self.method_mode
+            || !self.inlining_stack.is_empty()
+            || h.root.is_some()
+            || h.module_scoped
+            || h.path.len() != 1
+            || !h.path[0].selects.is_empty()
+        {
+            return None;
+        }
+        let n = &h.path[0].name.name;
+        if self.local_var_regs.contains_key(n)
+            || self.local_array_regs.contains_key(n)
+            || self.local_var_array.contains_key(n)
+            || self.local_coll_names.contains(n)
+            || self.method_frame_formal_names.contains(n)
+        {
+            return None;
+        }
+        Some((
+            *self.indexed_fields.get(n)?,
+            *self.class_foreach_bounds.get(n)?.first()?,
+        ))
+    }
+
     pub(super) fn packed_elem_width_of(&self, hier: &HierarchicalIdentifier) -> Option<u32> {
+        if let Some((ew, _)) = self.class_packed_element(hier) {
+            return Some(ew);
+        }
         if self.names_inlined_local(hier) {
             return None;
         }

@@ -319,6 +319,11 @@ impl<'a> BytecodeCompiler<'a> {
             return Some(dest);
         }
         if self.method_mode
+            && let Some(cell) = self.struct_leaf(expr)
+        {
+            return self.compile_struct_leaf(cell, None);
+        }
+        if self.method_mode
             && let Some(plan) = self.vif_expr_plan(expr)
         {
             return self.compile_vif_read(expr, plan, ctx_width);
@@ -491,6 +496,17 @@ impl<'a> BytecodeCompiler<'a> {
                         // through class_static_get starting at the lexical
                         // class; the executor does exactly that with the
                         // baked defining class.
+                        if self.inlining_stack.is_empty()
+                            && self.value_parameters.contains(bare)
+                            && hier.path[0].selects.is_empty()
+                        {
+                            let dest = self.alloc_reg();
+                            self.emit(Insn::ClassParameter(
+                                dest,
+                                Box::new(Name(bare.to_string().into_boxed_str())),
+                            ));
+                            return Some(dest);
+                        }
                         if self.static_member_names.contains(bare)
                             || self.class_const_names.contains(bare)
                         {
@@ -1506,6 +1522,17 @@ impl<'a> BytecodeCompiler<'a> {
                 if matches!(&expr.kind, ExprKind::Index { .. }) && chain_has_call_base(expr) {
                     self.bail("call_member_index_chain");
                     return None;
+                }
+                if let Some(k) = self.own_package_var(expr, true) {
+                    let idx = self.compile_expr(index, 0)?;
+                    let d = self.alloc_reg();
+                    self.emit(Insn::LoadCollElem(LoadCollElemData::boxed(
+                        d,
+                        0,
+                        format!("\0pkg:{k}").into_boxed_str(),
+                        idx,
+                    )));
+                    return Some(d);
                 }
                 // A fixed matrix of associative arrays stores each row
                 // separately. The next select is a key, not a packed bit.
@@ -2671,6 +2698,57 @@ impl<'a> BytecodeCompiler<'a> {
             // `{<<8{x}}` ran ~32% slower than the same swap written out by
             // hand).
             ExprKind::StreamOp(bx_stream_op) => {let (left_to_right, slice_size, exprs) = (&bx_stream_op.left_to_right, &bx_stream_op.slice_size, &bx_stream_op.exprs);
+                // §11.4.14.4: capture a variable start once. A fixed count
+                // permits a bounded series of ordinary element loads.
+                if !*left_to_right
+                    && !self.method_mode
+                    && exprs.len() == 1
+                    && let ExprKind::RangeSelect(sel) = &exprs[0].kind
+                    && matches!(sel.kind, RangeKind::IndexedUp | RangeKind::IndexedDown)
+                    && let ExprKind::Ident(h) = &sel.expr.kind
+                    && let Some(name) = self.lookup_array_name(h)
+                    && let Some(count @ 1..=32) = self.eval_const_bound(&sel.right)
+                    && let Some((id, _, _)) = self
+                        .array_first_id
+                        .and_then(|m| m.get(name.as_str()))
+                        .copied()
+                    && self.array_elem_two_state(&name, id)
+                    && let Some(dims) = self.unpacked_decl_dims.and_then(|m| m.get(name.as_str()))
+                    && dims.len() == 1
+                    && !Self::expr_has_write(&sel.left)
+                {
+                    let desc = dims[0].0 > dims[0].1;
+                    let start = self.compile_expr(&sel.left, 0)?;
+                    let wide = self.alloc_reg();
+                    self.emit(Insn::MoveResize(wide, start, 64));
+                    let mut parts = Vec::new();
+                    for i in 0..count {
+                        let offset = if sel.kind == RangeKind::IndexedUp {
+                            i
+                        } else {
+                            i - count + 1
+                        };
+                        let delta = self.alloc_reg();
+                        self.emit(Insn::LoadConst(
+                            delta,
+                            Box::new(Value::from_u64(offset as u64, 64)),
+                        ));
+                        let idx = self.alloc_reg();
+                        self.emit(Insn::Add(idx, wide, delta));
+                        let (array, index) = self.array_operand_index(name.clone(), None, idx)?;
+                        let part = self.alloc_reg();
+                        self.emit(Insn::LoadArrayElem(LoadArrayElemData::boxed(
+                            part, array, index,
+                        )));
+                        parts.push(part);
+                    }
+                    if desc {
+                        parts.reverse();
+                    }
+                    let dst = self.alloc_reg();
+                    self.emit(Insn::Concat(dst, Box::new(parts)));
+                    return Some(dst);
+                }
                 // Widths must be known to place the slices; a part whose width
                 // the compiler cannot size keeps the AST path.
                 // The LRM self-determined width, cross-checked against
@@ -2883,6 +2961,11 @@ impl<'a> BytecodeCompiler<'a> {
                 // native filler covers exactly — parsed once here, filled
                 // from register Values at exec. Anything else (non-literal
                 // fmt, %t/%p/%m/…, arg-count mismatch) keeps the AST path.
+                "$urandom" if self.method_mode && args.is_empty() => {
+                    let dest = self.alloc_reg();
+                    self.emit(Insn::Urandom(dest));
+                    Some(dest)
+                }
                 "$sformatf" | "$psprintf" => {
                     let mut native: Option<(Vec<FmtSeg>, Vec<RegId>)> = None;
                     if let Some(ExprKind::StringLiteral(fmt)) = args.first().map(|a| &a.kind) {
@@ -3039,6 +3122,17 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::LoadConst(r, Box::new(c)));
                         Some(r)
                     } else {
+                        // §20.6.2: the current size of a class handle or collection.
+                        if !self.method_mode && self.inlining_stack.is_empty()
+                            && let [arg] = args.as_slice()
+                            && let ExprKind::Ident(h) = &arg.kind
+                            && h.path.len() == 1 && h.path[0].selects.is_empty()
+                            && !self.local_var_regs.contains_key(&h.path[0].name.name)
+                        {
+                            let dest = self.alloc_reg();
+                            self.emit(Insn::DynamicBits(dest, Arc::new(expr.clone())));
+                            return Some(dest);
+                        }
                         if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "SystemCall_bits")
                         {
                             return Some(r);
@@ -3347,6 +3441,12 @@ impl<'a> BytecodeCompiler<'a> {
                     if let Some(v) = self.class_scoped_enum(base, &member.name) {
                         let dest = self.alloc_reg();
                         self.emit(Insn::LoadConst(dest, Box::new(v)));
+                        return Some(dest);
+                    }
+                    if let Some(k) = self.own_package_var(expr, false) {
+                        let id = self.lookup_signal_id_by_name(&k)?;
+                        let dest = self.alloc_reg();
+                        self.emit(Insn::LoadSignal(dest, as_sig_id(id)));
                         return Some(dest);
                     }
                     self.bail("scoped_member_read");

@@ -13,6 +13,13 @@ pub enum Opcode {
     LoadSignal,
     LoadSignalSigned,
     LoadProcessLocal,
+    AppendStruct,
+    NewSequence,
+    ClassParameter,
+    FlushChannels,
+    Urandom,
+    DynamicBits,
+    InsideEq,
     BitQuery,
     LoadVifSignal,
     LoadProcessStatus,
@@ -131,6 +138,13 @@ impl Opcode {
             Insn::LoadSignal(_, _) => Self::LoadSignal,
             Insn::LoadSignalSigned(_, _) => Self::LoadSignalSigned,
             Insn::LoadProcessLocal(..) => Self::LoadProcessLocal,
+            Insn::AppendStruct(..) => Self::AppendStruct,
+            Insn::NewSequence(..) => Self::NewSequence,
+            Insn::ClassParameter(..) => Self::ClassParameter,
+            Insn::FlushChannels(..) => Self::FlushChannels,
+            Insn::Urandom(..) => Self::Urandom,
+            Insn::DynamicBits(..) => Self::DynamicBits,
+            Insn::InsideEq(..) => Self::InsideEq,
             Insn::BitQuery(..) => Self::BitQuery,
             Insn::LoadVifSignal(..) => Self::LoadVifSignal,
             Insn::LoadProcessStatus(_, _) => Self::LoadProcessStatus,
@@ -278,7 +292,7 @@ impl Opcode {
     }
 }
 
-pub const NUM_OPCODES: usize = 112;
+pub const NUM_OPCODES: usize = 119;
 
 /// Sizes the opcode-census arrays, which are indexed by `Opcode as usize`. A
 /// stale value panics at run time under `XEZIM_OPCODE_CENSUS=1`, so pin it to

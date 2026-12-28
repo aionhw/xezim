@@ -218,6 +218,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// expression for each leaf. Returns `None` on unsupported keys (`Typed`,
     /// `Keyed`, sub-struct non-pattern expressions, missing/duplicate keys).
     fn match_unpacked_pattern_leaves<'e>(
+        &self,
         leaves: &[(&str, usize)],
         items: &'e [crate::ast::expr::AssignmentPatternItem],
     ) -> Option<Vec<(usize, &'e Expression)>> {
@@ -245,7 +246,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let mut group_exprs: Vec<&'e Expression> = Vec::with_capacity(groups.len());
         if let Some(parts) =
-            crate::compiler::elaborate::struct_pattern_replication(items, groups.len())
+            crate::compiler::elaborate::struct_pattern_replication_with(items, groups.len(), &mut |count|self.eval_const_bound(count))
         {
             group_exprs.extend(parts);
         } else if items.iter().all(|it| matches!(it, API::Ordered(_))) {
@@ -294,7 +295,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let ExprKind::AssignmentPattern(sub_items) = &inner.kind else {
                         return None;
                     };
-                    out.extend(Self::match_unpacked_pattern_leaves(&sub_leaves, sub_items)?);
+                    out.extend(self.match_unpacked_pattern_leaves(&sub_leaves, sub_items)?);
                 }
             }
         }
@@ -502,7 +503,7 @@ impl<'a> BytecodeCompiler<'a> {
                 .enumerate()
                 .map(|(i, (m, ..))| (*m, i))
                 .collect();
-            let Some(matched) = Self::match_unpacked_pattern_leaves(&indexed_paths, items) else {
+            let Some(matched) = self.match_unpacked_pattern_leaves(&indexed_paths, items) else {
                 return Some(false);
             };
             if matched.len() != leaf_meta.len() {
@@ -1121,6 +1122,96 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("blocking_intra_timing");
                     return self.emit_fallback(stmt);
                 }
+                if let ExprKind::Index { expr, index } = &lvalue.kind
+                    && let Some(k) = self.own_package_var(expr, true)
+                {
+                    let width = self
+                        .assoc_elem_widths
+                        .and_then(|m| m.get(&k))
+                        .copied()
+                        .unwrap_or(0);
+                    let start = self.insns.len();
+                    let reg = self.next_reg;
+                    if let Some(v) = self.compile_expr(rvalue, width)
+                        && let Some(idx) = self.compile_expr(index, 0)
+                    {
+                        self.emit(Insn::StoreCollElem(StoreCollElemData::boxed(
+                            0,
+                            format!("\0pkg:{k}").into_boxed_str(),
+                            idx,
+                            v,
+                        )));
+                        return true;
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = reg;
+                }
+                if let Some((name, _)) = self.member_sequence(lvalue)
+                    && let ExprKind::Call(c) = &rvalue.kind
+                    && let ExprKind::Ident(h) = &c.func.kind
+                    && h.path.len() == 1
+                    && h.path[0].name.name == "new"
+                    && let [size] = c.args.as_slice()
+                    && let Some(receiver) = self.method_this_reg
+                {
+                    let start = self.insns.len();
+                    let reg = self.next_reg;
+                    if let Some(count) = self.compile_expr(size, 0) {
+                        self.emit(Insn::NewSequence(
+                            receiver,
+                            count,
+                            Box::new(Name(name.into_boxed_str())),
+                        ));
+                        return true;
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = reg;
+                }
+                // §7.5.1: the size is a bytecode operand. A constructor with
+                // a source collection still needs a snapshot before resizing.
+                if self.method_mode
+                    && self.inlining_stack.is_empty()
+                    && let ExprKind::Call(call) = &rvalue.kind
+                    && let ExprKind::Ident(h) = &call.func.kind
+                    && h.path.len() == 1
+                    && h.path[0].name.name == "new"
+                    && let [size] = call.args.as_slice()
+                    && let ExprKind::Ident(lhs) = &lvalue.kind
+                    && lhs.path.len() == 1
+                    && lhs.path[0].selects.is_empty()
+                    && let name = &lhs.path[0].name.name
+                    && (self.coll_member_names.contains(name)
+                        || self.static_coll_member_names.contains(name)
+                        || self.lexical_collections.contains(name))
+                    && !self.local_var_regs.contains_key(name)
+                    && !self.local_coll_names.contains(name)
+                    && !self.method_frame_formal_names.contains(name)
+                    && (self.static_coll_member_names.contains(name)
+                        || self
+                            .method_admission
+                            .as_ref()
+                            .and_then(|m| m.instance_colls.get(self.method_class.as_ref()?))
+                            .is_some_and(|f| f.dense.contains(name)))
+                    && let Some(receiver) = self.method_this_reg
+                {
+                    let start = self.insns.len();
+                    let reg = self.next_reg;
+                    if let Some(count) = self.compile_expr(size, 0) {
+                        self.emit(Insn::NewSequence(
+                            receiver,
+                            count,
+                            Box::new(Name(name.as_str().into())),
+                        ));
+                        return true;
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = reg;
+                }
+                if self.method_mode
+                    && let Some(ok) = self.compile_struct_assignment(lvalue, rvalue)
+                {
+                    return ok;
+                }
                 if self.method_mode
                     && let Some(ok) = self.compile_vif_copy(lvalue, rvalue)
                 {
@@ -1572,6 +1663,15 @@ impl<'a> BytecodeCompiler<'a> {
                     None
                 };
                 if inside_kind && !self.case_inside_matches_by_case_eq(expr, items, wild_sel_w) {
+                    if qual.is_none() && items.iter().all(|i| i.pattern.is_none()) {
+                        let start = self.insns.len();
+                        let reg = self.next_reg;
+                        if self.compile_scalar_inside_case(expr, items).is_some() {
+                            return true;
+                        }
+                        self.truncate_insns(start);
+                        self.next_reg = reg;
+                    }
                     self.bail("Stmt_CaseInside");
                     return self.emit_fallback(stmt);
                 }
@@ -2003,6 +2103,31 @@ impl<'a> BytecodeCompiler<'a> {
                 while let ExprKind::Paren(inner) = &e.kind {
                     e = inner;
                 }
+                // §21.3.3: format into a temporary before assigning the string.
+                if self.method_mode
+                    && let ExprKind::SystemCall(call) = &e.kind
+                    && call.name == "$sformat"
+                    && call.args.len() >= 2
+                    && self.expr_is_string_static(&call.args[0])
+                    && matches!(call.args[1].kind, ExprKind::StringLiteral(_))
+                {
+                    let mut fmt = call.clone();
+                    fmt.name = "$sformatf".into();
+                    let lvalue = fmt.args.remove(0);
+                    let rvalue = Expression::new(ExprKind::SystemCall(fmt), e.span);
+                    return self.compile_stmt_strict(&Statement::new(
+                        StatementKind::BlockingAssign { lvalue, rvalue },
+                        e.span,
+                    ));
+                }
+                if self.method_mode
+                    && let ExprKind::Call(c) = &e.kind
+                    && let [arg] = c.args.as_slice()
+                    && let Some((recv, "push_back")) = Self::coll_call_receiver(&c.func)
+                    && self.compile_struct_push(&recv, arg)
+                {
+                    return true;
+                }
                 match &e.kind {
                     // Bare identifier as statement: side-effect-free read, compile as no-op
                     // — BUT only if it actually resolves to a signal. A bare ident that
@@ -2273,6 +2398,17 @@ impl<'a> BytecodeCompiler<'a> {
                         self.bail("Expr_Call_stmt");
                         return self.emit_fallback(stmt);
                     }
+                    // §21.3: no descriptor flushes all open channels.
+                    ExprKind::SystemCall(call) if self.method_mode && call.name == "$fflush" && call.args.len() <= 1 => {
+                        let fd = if let Some(arg) = call.args.first() {
+                            let Some(reg) = self.compile_expr(arg, 0) else { return false; };
+                            Some(reg)
+                        } else {
+                            None
+                        };
+                        self.emit(Insn::FlushChannels(fd));
+                        return true;
+                    }
                     // class-perf Step 9c: `$cast(dest, src);` in statement
                     // position — the §8.16 task form (failure prints a
                     // runtime error, unlike the silent function form). Same
@@ -2299,7 +2435,10 @@ impl<'a> BytecodeCompiler<'a> {
                         bx_system_call2.name.as_str(),
                         "$display" | "$write" | "$strobe" | "$monitor" | "$finish" | "$stop"
                     )
-                {let _name = &bx_system_call2.name;
+                {
+                    if self.compile_console_write(&bx_system_call2.name, &bx_system_call2.args) {
+                        return true;
+                    }
                     let locals = if self.fb_live() {
                         match self.fb_stmt_locals(stmt) {
                             Ok(l) => l,
@@ -3324,7 +3463,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// (§20.12: an assertion turned off is not evaluated at all, so a
     /// compiled pre-computation would run the write even inside an off
     /// window).
-    fn expr_has_write(e: &Expression) -> bool {
+    pub(super) fn expr_has_write(e: &Expression) -> bool {
         match &e.kind {
             ExprKind::Unary {
                 op: UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr,
@@ -3587,6 +3726,39 @@ impl<'a> BytecodeCompiler<'a> {
     /// Resolve declared `(left, right)` bounds for each dimension of a fixed-size
     /// local array, module 1-D/2-D/N-D unpacked array, or packed vector.
     pub(super) fn fixed_foreach_dims(&self, array: &Expression) -> Option<Vec<(i64, i64)>> {
+        if self.method_mode && self.inlining_stack.is_empty() {
+            let name = match &array.kind {
+                ExprKind::Ident(h)
+                    if h.root.is_none()
+                        && h.path.len() == 1
+                        && h.path[0].selects.is_empty()
+                        && !self.local_var_regs.contains_key(&h.path[0].name.name)
+                        && !self.local_var_array.contains_key(&h.path[0].name.name)
+                        && !self.local_array_regs.contains_key(&h.path[0].name.name)
+                        && !self.local_coll_names.contains(&h.path[0].name.name)
+                        && !self
+                            .method_frame_formal_names
+                            .contains(&h.path[0].name.name) =>
+                {
+                    Some(&h.path[0].name.name)
+                }
+                ExprKind::Ident(h)
+                    if h.root.is_none()
+                        && h.path.len() == 2
+                        && h.path[0].name.name == "this"
+                        && h.path.iter().all(|s| s.selects.is_empty()) =>
+                {
+                    Some(&h.path[1].name.name)
+                }
+                ExprKind::MemberAccess(m) if !m.scoped && matches!(m.expr.kind, ExprKind::This) => {
+                    Some(&m.member.name)
+                }
+                _ => None,
+            };
+            if let Some(dims) = name.and_then(|n| self.class_foreach_bounds.get(n)) {
+                return Some(dims.clone());
+            }
+        }
         let ExprKind::Ident(h) = &array.kind else {
             return None;
         };

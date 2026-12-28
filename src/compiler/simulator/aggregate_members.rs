@@ -5760,8 +5760,19 @@ impl Simulator {
             return None;
         }
         let (handle, prop) = self.class_prop_receiver(base)?;
-        let (elem_w, total, left, right) = self.class_prop_packed_shape(handle, &prop)?;
+        let shape = self.class_prop_packed_shape(handle, &prop)?;
         let idx = self.eval_expr(index).to_index()?;
+        self.packed_element_at(handle, prop, shape, idx)
+    }
+
+    fn packed_element_at(
+        &self,
+        handle: usize,
+        prop: String,
+        shape: (u32, u32, i64, i64),
+        idx: i64,
+    ) -> Option<ClassAggRef> {
+        let (elem_w, total, left, right) = shape;
         if idx < left.min(right) || idx > left.max(right) {
             return None;
         }
@@ -8373,5 +8384,108 @@ impl Simulator {
             return None;
         }
         Some(v)
+    }
+}
+
+impl Simulator {
+    fn vm_struct_cell_inner(&self, idx: super::bytecode::RegId) -> Option<i64> {
+        self.vm_regs[idx as usize].to_index()
+    }
+    pub(super) fn vm_struct_cell(
+        &mut self,
+        handle: usize,
+        member: &super::bytecode::ClassMemberRef,
+        cell: &super::bytecode::StructCell,
+        write: bool,
+    ) -> Option<ClassAggRef> {
+        use super::bytecode::CellStorage;
+        let prop = &*member.field;
+        let w = match member.agg_width? {
+            0 => super::string_members::STRING_CELL_WIDTH,
+            width => width,
+        };
+        let field = &cell.member;
+        let (handle, key) = match &cell.storage {
+            CellStorage::Object => (handle, format!("{prop}.{field}")),
+            CellStorage::Static(c) => (
+                self.static_struct_holder(c, prop)?,
+                format!("{prop}.{field}"),
+            ),
+            CellStorage::IndexedField => {
+                let idx = self.vm_struct_cell_inner(cell.index?)?;
+                if field.is_empty() {
+                    let shape = self.class_prop_packed_shape(handle, prop)?;
+                    return self.packed_element_at(handle, prop.to_string(), shape, idx);
+                }
+                let su = self.class_prop_struct(handle, prop)?;
+                let mut sels: Vec<_> = field
+                    .split('.')
+                    .map(|s| MemberSel::Member(s.to_owned()))
+                    .collect();
+                sels.push(MemberSel::Index(idx));
+                return if Self::spreads_member_wise(&su) {
+                    self.unpacked_member_select(handle, prop, &su, &sels)
+                } else {
+                    self.packed_member_select(handle, prop, &su, &sels)
+                };
+            }
+            CellStorage::FixedNd(_) => {
+                let i = self.vm_struct_cell_inner(cell.index?)?;
+                return Some(ClassAggRef::Flat {
+                    handle,
+                    key: format!("{handle}#{prop}[{i}].{field}"),
+                    w,
+                });
+            }
+            CellStorage::Fixed => {
+                let i = self.vm_struct_cell_inner(cell.index?)?;
+                (handle, format!("{prop}[{i}].{field}"))
+            }
+            CellStorage::Assoc | CellStorage::StaticCollection => {
+                let base = if matches!(cell.storage, CellStorage::StaticCollection) {
+                    self.instance_assoc_member(prop)?
+                } else {
+                    self.handle_collection_name(handle, prop)?
+                };
+                let index = &self.vm_regs[cell.index? as usize];
+                let k = if self.is_associative_array(&base) {
+                    let ak = self.assoc_key_from_val(&base, index)?;
+                    let text = ak.to_canon_string();
+                    if write {
+                        self.assoc_mark_compound(&base, ak, format!("{base}[{text}]"));
+                    }
+                    text
+                } else {
+                    let i = index.to_index()?;
+                    if i < 0 || i as u64 >= self.get_queue_size(&base) {
+                        return None;
+                    }
+                    i.to_string()
+                };
+                return Some(ClassAggRef::Flat {
+                    handle,
+                    key: format!("{base}[{k}].{field}"),
+                    w,
+                });
+            }
+            CellStorage::Sequence | CellStorage::StaticFixed(_) => {
+                let i = self.vm_struct_cell_inner(cell.index?)?;
+                let base = if let CellStorage::StaticFixed(c) = &cell.storage {
+                    self.static_fixed_key_in(c, prop)?
+                } else {
+                    let base = self.handle_collection_name(handle, prop)?;
+                    if i < 0 || i as u64 >= self.get_queue_size(&base) {
+                        return None;
+                    }
+                    base
+                };
+                return Some(ClassAggRef::Flat {
+                    handle,
+                    key: format!("{base}[{i}].{field}"),
+                    w,
+                });
+            }
+        };
+        Some(ClassAggRef::Unpacked { handle, key, w })
     }
 }

@@ -30,6 +30,9 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn expr_is_string_static(&self, e: &Expression) -> bool {
+        if self.method_mode && self.struct_leaf(e).is_some_and(|cell| cell.width == 0) {
+            return true;
+        }
         match &e.kind {
             ExprKind::StringLiteral(_) => true,
             // §7.10 / §6.16: an element of a string queue / dynamic array
@@ -257,7 +260,11 @@ impl<'a> BytecodeCompiler<'a> {
                 // `p.q[i].name`) is a string receiver too.
                 if let ExprKind::MemberAccess(bx_member_access5) = &recv_expr.kind
                 {let (base, field) = (&bx_member_access5.expr, &bx_member_access5.member);
-                    if !self.dotted_string_member(base, &field.name) {
+                    if !self.dotted_string_member(base, &field.name)
+                        && !self
+                            .struct_leaf(&recv_expr)
+                            .is_some_and(|leaf| leaf.width == 0)
+                    {
                         return None;
                     }
                     return Some((recv_expr, member.name.as_str()));
@@ -507,7 +514,7 @@ impl<'a> BytecodeCompiler<'a> {
             return false;
         };
         self.emit(Insn::FormatWrite(Box::new(FormatWriteData {
-            fd,
+            fd: Some(fd),
             fmt: FormatData {
                 segs,
                 args: arg_regs,
@@ -977,5 +984,56 @@ impl<'a> BytecodeCompiler<'a> {
                         .is_some_and(|colls| colls.contains(member))
                 })
             })
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    // §21.2.1: only immediate tasks with a literal, fully supported template.
+    pub(super) fn compile_console_write(&mut self, name: &str, args: &[Expression]) -> bool {
+        let newline = match name {
+            "$display" => true,
+            "$write" => false,
+            _ => return false,
+        };
+        let Some(ExprKind::StringLiteral(fmt)) = args.first().map(|e| &e.kind) else {
+            return false;
+        };
+        let Some((mut segs, nargs)) = Self::parse_format_template(fmt) else {
+            return false;
+        };
+        if nargs != args.len() - 1 || args.iter().any(|e| matches!(e.kind, ExprKind::Empty)) {
+            return false;
+        }
+        let mut i = 1;
+        for seg in &mut segs {
+            if let FmtSeg::Spec {
+                spec, str_valued, ..
+            } = seg
+            {
+                if *spec == 's' {
+                    *str_valued = self.expr_is_string_static(&args[i]);
+                }
+                i += 1;
+            }
+        }
+        let start = self.insns.len();
+        let reg = self.next_reg;
+        let bail = self.bail_reason;
+        let mut regs = Vec::with_capacity(nargs);
+        for arg in &args[1..] {
+            let Some(r) = self.compile_expr(arg, 0) else {
+                self.truncate_insns(start);
+                self.next_reg = reg;
+                self.bail_reason = bail;
+                return false;
+            };
+            regs.push(r);
+        }
+        self.emit(Insn::FormatWrite(Box::new(FormatWriteData {
+            fd: None,
+            fmt: FormatData { segs, args: regs },
+            newline,
+        })));
+        true
     }
 }
