@@ -978,7 +978,7 @@ impl Simulator {
                 Insn::RealToInt(reg) => real_to_int_reg(&mut vm_regs[*reg as usize]),
                 // These should never appear in parallel-eligible blocks
                 Insn::StmtFallback(..)
-                | Insn::CountOnes(..)
+                | Insn::BitQuery(..)
                 | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::TimeRead(..)
@@ -1628,7 +1628,7 @@ impl Simulator {
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::BlockingAssignArrayRange(..)
                 | Insn::StmtFallback(..)
-                | Insn::CountOnes(..)
+                | Insn::BitQuery(..)
                 | Insn::LoadVifSignal(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::TimeRead(..)
@@ -2700,7 +2700,28 @@ impl Simulator {
             // one because the name collectors never inspect indexes).
             Insn::StoreCollElem(b_store_coll_elem) => {let (handle_reg, member, idx_reg, val_reg) = (&b_store_coll_elem.handle_reg, &b_store_coll_elem.member, &b_store_coll_elem.index_reg, &b_store_coll_elem.value_reg);
                 let idx_val = self.vm_regs[*idx_reg as usize].clone();
-                let val = self.vm_regs[*val_reg as usize].clone();
+                let mut val = self.vm_regs[*val_reg as usize].clone();
+                if let Some(p) = &b_store_coll_elem.packed {
+                    // §11.5.1: an unknown select never writes the element.
+                    let Some(k) = self.vm_regs[p.select as usize].to_index() else { return 1 };
+                    let mut merged = self.vm_regs[p.original as usize].clone();
+                    let bits = p.stride as usize;
+                    let rhs = val.resize_for_assign(p.stride * p.count);
+                    let mut changed = false;
+                    for i in 0..p.count as i64 {
+                        let step = if p.left >= p.right { i } else { p.count as i64 - 1 - i };
+                        let delta = if p.down { step - (p.count as i64 - 1) } else { step };
+                        let Some(label) = k.checked_add(delta) else { continue };
+                        if label < p.left.min(p.right) || label > p.left.max(p.right) { continue; }
+                        let offset = label.abs_diff(p.right) as usize * bits;
+                        merged.copy_bits_from(offset, &rhs, i as usize * bits, bits);
+                        changed = true;
+                    }
+                    if !changed {
+                        return 1;
+                    }
+                    val = merged;
+                }
                 let store: Option<String> = if let Some(bare_name) =
                     Self::split_local_coll_marker(member)
                 {
@@ -3421,26 +3442,30 @@ impl Simulator {
                         frame.make_mut().insert(d.name.to_string(), value);
                     }
                 }
-                Insn::CountOnes(dest, src) => {
+                Insn::BitQuery(dest, src, unknown) => {
                     let value = &self.vm_regs[*src as usize];
-                    let count = (0..value.width as usize)
-                        .filter(|&i| value.get_bit(i) == super::value::LogicBit::One)
-                        .count();
-                    let mut value = Value::from_u64(count as u64, 32);
-                    value.is_signed = true;
-                    self.vm_regs[*dest as usize] = value;
+                    if *unknown {
+                        self.vm_regs[*dest as usize] = Value::from_u64(value.has_xz() as u64, 1);
+                    } else {
+                        let count = (0..value.width as usize)
+                            .filter(|&i| value.get_bit(i) == super::value::LogicBit::One)
+                            .count();
+                        let mut value = Value::from_u64(count as u64, 32);
+                        value.is_signed = true;
+                        self.vm_regs[*dest as usize] = value;
+                    }
                 }
                 Insn::LoadVifSignal(read) => {
                     let owner = self.vm_regs[read.owner as usize].to_u64().unwrap_or(0) as usize;
-                    let value = if let Some(value) = self.vm_vif_read(owner,read) {
+                    let value = if let Some(value) = self.vm_vif_read(owner, read) {
                         value
                     } else {
                         self.prof_fallback_insns += 1;
-                        if let super::bytecode::VifAccess::Store(src,_)=read.access {
-                            let val=self.vm_regs[src as usize].clone();
-                            let at=self.fb_frame_push(&read.locals);
-                            self.assign_value(&read.expr,&val);
-                            self.fb_frame_pop(&read.locals,at);
+                        if let super::bytecode::VifAccess::Store(src, _) = read.access {
+                            let val = self.vm_regs[src as usize].clone();
+                            let at = self.fb_frame_push(&read.locals);
+                            self.assign_value(&read.expr, &val);
+                            self.fb_frame_pop(&read.locals, at);
                             Value::zero(1)
                         } else if read.locals.is_empty() {
                             self.eval_expr_ctx(&read.expr, read.width)

@@ -170,7 +170,11 @@ impl BytecodeCompiler<'_> {
                     return None;
                 }
                 access = VifAccess::Function;
-                (self.decl_width(&fd.return_type), false, 0)
+                (
+                    self.decl_width(&fd.return_type),
+                    self.decl_signedness(&fd.return_type, Some(&name))?,
+                    0,
+                )
             } else if memory.is_some() {
                 let &(lo, _, w) = self.arrays.get(&name)?;
                 let id = *self.signal_name_to_id.get(&format!("{name}[{lo}]")[..])?;
@@ -211,6 +215,36 @@ impl BytecodeCompiler<'_> {
             width,
             signed,
         })
+    }
+
+    /// §25.9: copy the binding itself, including null. A handle's numeric
+    /// heap slot alone does not describe the virtual interface.
+    pub(super) fn compile_vif_copy(&mut self, lhs: &Expression, rhs: &Expression) -> Option<bool> {
+        let property = simple_name(lhs)?;
+        if self.local_var_regs.contains_key(property)
+            || self.local_const_vars.contains_key(property)
+            || !matches!(rhs.kind, ExprKind::MemberAccess(_))
+        {
+            return None;
+        }
+        let class = self.method_class.as_ref()?;
+        self.method_admission
+            .as_ref()?
+            .vif_types
+            .get(class)?
+            .get(property)?;
+        let cd = self.classes?.get(class)?;
+        let (_, modport) = cd.virtual_iface_properties.get(property)?;
+        let mut plan = self.vif_read_plan(rhs, "")?;
+        if !matches!(plan.access, VifAccess::Token) || plan.owner.is_none() {
+            return None;
+        }
+        plan.access = VifAccess::CopyTo {
+            receiver: self.method_this_reg?,
+            property: property.to_owned(),
+            modport: modport.clone(),
+        };
+        Some(self.compile_vif_read(rhs, plan, 0).is_some())
     }
 
     pub(super) fn compile_vif_store(&mut self, lhs: &Expression, src: RegId) -> Option<bool> {

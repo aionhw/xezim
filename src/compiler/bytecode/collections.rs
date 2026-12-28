@@ -1471,7 +1471,8 @@ impl<'a> BytecodeCompiler<'a> {
         }
         match self.foreign_colls(base) {
             Some(colls) => {
-                colls.members.contains(m) || colls.fixed_elements.contains(m)
+                colls.members.contains(m)
+                    || colls.fixed_elements.contains(m)
                     || self
                         .method_admission
                         .as_ref()
@@ -1808,6 +1809,180 @@ impl<'a> BytecodeCompiler<'a> {
             .elem_widths
             .get(&coll)
             .copied()
+    }
+
+    // §7.4.1: the outer select on arr[i][k] addresses an entire packed
+    // subelement. Capture both indices once, then use the ordinary storage
+    // path so the declared element type and notifications are preserved.
+    pub(super) fn compile_packed_element_update(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+    ) -> Option<()> {
+        let (elem, select, count, down) = match &lhs.kind {
+            ExprKind::Index { expr, index } => (expr, index, 1, false),
+            ExprKind::RangeSelect(r) => match r.kind {
+                RangeKind::Constant => {
+                    let l = self.fold_select_i64(&r.left)?;
+                    let rgt = self.fold_select_i64(&r.right)?;
+                    (
+                        &r.expr,
+                        &r.right,
+                        u32::try_from(l.abs_diff(rgt)).ok()?.checked_add(1)?,
+                        l < rgt,
+                    )
+                }
+                _ => (
+                    &r.expr,
+                    &r.left,
+                    u32::try_from(self.fold_select_i64(&r.right)?).ok()?,
+                    r.kind == RangeKind::IndexedDown,
+                ),
+            },
+            _ => return None,
+        };
+        let ExprKind::Index { expr, index } = &elem.kind else {
+            return None;
+        };
+        let (coll, _, recv) = self.member_coll_elem_target(expr)?;
+        if recv.is_some_and(|r| !matches!(r.kind, ExprKind::This))
+            || self.coll_member_names.contains(&coll)
+            || self.static_coll_member_names.contains(&coll)
+        {
+            return None;
+        }
+        let dims = self.coll_elem_packed_dims.get(&coll)?;
+        if dims.len() != 2
+            || count == 0
+            || u64::from(count) > dims[0].0.abs_diff(dims[0].1).checked_add(1)?
+        {
+            return None;
+        }
+        let (left, right) = dims[0];
+        let stride = u32::try_from(dims[1].0.abs_diff(dims[1].1))
+            .ok()?
+            .checked_add(1)?;
+        let val = self.compile_expr(rhs, stride.checked_mul(count)?)?;
+        let idx = self.compile_expr(index, 0)?;
+        let select = self.compile_expr(select, 0)?;
+        let original = self.alloc_reg();
+        let receiver = self.method_this_reg?;
+        self.emit(Insn::LoadCollElem(LoadCollElemData::boxed(
+            original,
+            receiver,
+            coll.clone().into_boxed_str(),
+            idx,
+        )));
+        let mut store = StoreCollElemData::boxed(receiver, coll.into_boxed_str(), idx, val);
+        store.packed = Some(PackedElemUpdate {
+            original,
+            select,
+            left,
+            right,
+            stride,
+            count,
+            down,
+        });
+        self.emit(Insn::StoreCollElem(store));
+        Some(())
+    }
+
+    // §10.9.1: positional literal items have no dependencies on earlier
+    // stores. Walk the written labels, including a descending fixed slice.
+    pub(super) fn compile_literal_slice(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+    ) -> Option<()> {
+        let ExprKind::RangeSelect(r) = &lhs.kind else {
+            return None;
+        };
+        let ExprKind::AssignmentPattern(items) = &rhs.kind else {
+            return None;
+        };
+        if r.kind != RangeKind::Constant {
+            return None;
+        }
+        // A module array may have the same name as an instance member.
+        // Resolve the store through this, after excluding local shadows.
+        let coll = match &r.expr.kind {
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && !h.module_scoped =>
+            {
+                let name = h.path[0].name.name.as_str();
+                if self.local_var_regs.contains_key(name)
+                    || self.local_coll_names.contains(name)
+                    || self.local_var_array.contains_key(name)
+                    || self.method_frame_formal_names.contains(name)
+                {
+                    return None;
+                }
+                name
+            }
+            ExprKind::MemberAccess(m) if !m.scoped && matches!(m.expr.kind, ExprKind::This) => {
+                m.member.name.as_str()
+            }
+            _ => return None,
+        };
+        if self.coll_elem_packed_dims.contains_key(coll)
+            || self.static_coll_member_names.contains(coll)
+            || self.member_coll_strings.contains(coll)
+        {
+            return None;
+        }
+        let facts = self
+            .method_admission
+            .as_ref()?
+            .instance_colls
+            .get(self.method_class.as_ref()?)?;
+        if !(self.coll_member_names.contains(coll) && facts.dense.contains(coll)
+            || self.coll_elem_member_names.contains(coll) && facts.fixed_elements.contains(coll))
+        {
+            return None;
+        }
+        let width = self
+            .coll_elem_widths
+            .get(coll)
+            .copied()
+            .filter(|w| *w > 0)?;
+        let receiver = self.method_this_reg?;
+        let left = self.fold_select_i64(&r.left)?;
+        let right = self.fold_select_i64(&r.right)?;
+        if left.abs_diff(right).checked_add(1)? != items.len() as u64
+            || left.min(right) < 0
+            || left.max(right) > i32::MAX as i64
+        {
+            return None;
+        }
+        for (i, item) in items.iter().enumerate() {
+            let crate::ast::expr::AssignmentPatternItem::Ordered(e) = item else {
+                return None;
+            };
+            if !matches!(e.kind, ExprKind::Number(_)) {
+                return None;
+            }
+            let label = if left <= right {
+                left + i as i64
+            } else {
+                left - i as i64
+            };
+            let val = self.compile_expr(e, width)?;
+            let idx = self.alloc_reg();
+            self.emit(Insn::LoadConst(
+                idx,
+                Box::new(Value::from_u64(label as u64, 32)),
+            ));
+            self.emit(Insn::StoreCollElem(StoreCollElemData::boxed(
+                receiver,
+                coll.into(),
+                idx,
+                val,
+            )));
+        }
+        Some(())
     }
 
     /// Element WRITE counterpart (`q[i] = v`, `aa[k] = v`, dotted forms).

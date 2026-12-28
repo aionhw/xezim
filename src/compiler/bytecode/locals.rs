@@ -357,7 +357,9 @@ impl<'a> BytecodeCompiler<'a> {
                 && unkinded;
             // A carried handle is the base of its member accesses: the
             // interpreter reads it from the carried frame.
-            if flags & NBA != 0 || (flags & HIER != 0 && !handle_local && !self.vif_registers.contains_key(name)) {
+            if flags & NBA != 0
+                || (flags & HIER != 0 && !handle_local && !self.vif_registers.contains_key(name))
+            {
                 return Err("fb_local_by_path");
             }
             if flags & DEFER != 0 {

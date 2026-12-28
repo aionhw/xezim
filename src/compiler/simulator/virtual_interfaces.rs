@@ -6133,6 +6133,29 @@ impl Simulator {
     ) -> Option<Value> {
         use super::bytecode::{VifAccess, VifSource};
         let owned;
+        if let VifAccess::CopyTo {
+            receiver,
+            property,
+            modport,
+        } = &read.access
+        {
+            let target = self.vm_regs[*receiver as usize].to_u64().unwrap_or(0) as usize;
+            if owner == 0 && self.null_this_property_fault(owner, &read.property) {
+                return Some(Value::zero(1));
+            }
+            note_store_write(name_key(property));
+            let slot = (target, property.clone());
+            match self.virtual_iface_binding_get(owner, &read.property) {
+                Some((path, _)) => {
+                    let binding = (path.clone(), modport.clone());
+                    self.virtual_iface_bindings.insert(slot, binding);
+                }
+                None => {
+                    self.virtual_iface_bindings.remove(&slot);
+                }
+            }
+            return Some(Value::zero(1));
+        }
         if matches!(read.access, VifAccess::Token) && matches!(read.source, VifSource::Instance) {
             let token = self
                 .virtual_iface_binding_get(owner, &read.property)
@@ -6189,8 +6212,12 @@ impl Simulator {
             if self.forced_signals.contains_key(&id) {
                 return None;
             }
-            if part.is_some() && self.module.packed_full_dims.get(self.id_to_name[id].as_str())
-                .is_some_and(|dims| dims.len() != 1 || dims[0].1 != 0 || dims[0].0 < 0)
+            if part.is_some()
+                && self
+                    .module
+                    .packed_full_dims
+                    .get(self.id_to_name.get(id)?.as_ref())
+                    .is_some_and(|dims| dims.len() != 1 || dims[0].1 != 0 || dims[0].0 < 0)
             {
                 return None;
             }

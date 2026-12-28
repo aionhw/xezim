@@ -967,7 +967,7 @@ pub enum Insn {
     FormatWrite(Box<FormatWriteData>),
     /// §25.9: select the signal through the owner's current interface binding.
     LoadVifSignal(Box<VifSignalRead>),
-    CountOnes(RegId, RegId),
+    BitQuery(RegId, RegId, bool), // dest, source, isunknown (otherwise countones)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -980,8 +980,13 @@ pub enum VifSource {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum VifAccess {
+    CopyTo {
+        receiver: RegId,
+        property: String,
+        modport: Option<String>,
+    },
     Token,
-    Store(RegId, Option<(u32,u32)>),
+    Store(RegId, Option<(u32, u32)>),
     Signal,
     Packed(u32, u32),
     Memory(RegId),
@@ -1622,7 +1627,19 @@ impl LoadCollElemData {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PackedElemUpdate {
+    pub original: RegId,
+    pub select: RegId,
+    pub left: i64,
+    pub right: i64,
+    pub stride: u32,
+    pub count: u32,
+    pub down: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StoreCollElemData {
+    pub packed: Option<PackedElemUpdate>,
     pub handle_reg: RegId,
     pub member: Box<str>,
     pub index_reg: RegId,
@@ -1641,6 +1658,7 @@ impl StoreCollElemData {
             member,
             index_reg,
             value_reg,
+            packed: None,
         })
     }
 }
@@ -2434,7 +2452,10 @@ impl Insn {
                 d.dest += rb;
                 d.index_reg += rb;
             }
-            CountOnes(d,s) => { *d += rb; *s += rb; }
+            BitQuery(d, s, _) => {
+                *d += rb;
+                *s += rb;
+            }
             LoadClassMember(d) => {
                 d.reg0 += rb;
                 d.reg1 += rb;
@@ -2754,7 +2775,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::TimeRead(..) => "TimeRead",
         Insn::RealMath(..) => "RealMath",
         Insn::NbaAssignDelayedReg(..) => "NbaDlyReg",
-        Insn::CountOnes(..) => "CountOnes",
+        Insn::BitQuery(..) => "BitQuery",
         Insn::LoadVifSignal(..) => "LoadVifSignal",
         Insn::FormatWrite(..) => "FormatWrite",
     }

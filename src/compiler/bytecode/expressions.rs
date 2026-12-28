@@ -308,15 +308,19 @@ impl<'a> BytecodeCompiler<'a> {
             }
             return Some(dest);
         }
-        if self.method_mode && let ExprKind::SystemCall(call) = &expr.kind
-            && call.name == "$countones" && call.args.len() == 1
+        if self.method_mode
+            && let ExprKind::SystemCall(call) = &expr.kind
+            && matches!(call.name.as_str(), "$countones" | "$isunknown")
+            && call.args.len() == 1
         {
             let src = self.compile_expr(&call.args[0], 0)?;
             let dest = self.alloc_reg();
-            self.emit(Insn::CountOnes(dest, src));
+            self.emit(Insn::BitQuery(dest, src, call.name == "$isunknown"));
             return Some(dest);
         }
-        if self.method_mode && let Some(plan) = self.vif_expr_plan(expr) {
+        if self.method_mode
+            && let Some(plan) = self.vif_expr_plan(expr)
+        {
             return self.compile_vif_read(expr, plan, ctx_width);
         }
         let whole = expr;
@@ -515,7 +519,9 @@ impl<'a> BytecodeCompiler<'a> {
                             // subclass that re-declares it (§8.14). This
                             // replaces the per-statement AST fallback for the
                             // dominant hot case D.5 measured.
-                            if self.member_safe_names.contains(bare) {
+                            if self.member_safe_names.contains(bare)
+                                || self.bare_real_property(bare)
+                            {
                                 let dest = self.alloc_reg();
                                 let hint =
                                     self.member_slot_hint(self.method_class.as_deref(), bare);
@@ -4166,9 +4172,13 @@ impl<'a> BytecodeCompiler<'a> {
                     && let ExprKind::Ident(h) = &func.kind
                     && h.path.len() == 1
                     && h.path[0].selects.is_empty()
-                    && self
+                    && (self
                         .class_method_names
                         .contains(h.path[0].name.name.as_str())
+                        || (h.path[0].name.name == "randomize"
+                            && args.is_empty()
+                            && self.method_this_reg.is_some()
+                            && self.inlining_stack.is_empty()))
                 {
                     let this_reg = if let Some(tr) = self.method_this_reg {
                         tr

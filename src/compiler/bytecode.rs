@@ -1042,7 +1042,7 @@ pub struct BytecodeCompiler<'a> {
     /// type-parameter properties for the compiled method's own class, avoiding
     /// cloning the design-wide `handle_member_types` map.
     handle_member_types_override: Option<(&'a str, &'a HashMap<String, String>)>,
-    pub(crate) vif_registers: HashMap<String,String>,
+    pub(crate) vif_registers: HashMap<String, String>,
     pub(crate) vif_functions: Option<&'a HashMap<String, FunctionDeclaration>>,
     pub(crate) method_admission: Option<std::rc::Rc<MethodAdmission>>,
     /// Per-specialization instance field widths and signedness for `this` when

@@ -2310,9 +2310,13 @@ impl Simulator {
 
     fn compiled_vif_name<'a>(&self, dt: &'a DataType) -> Option<&'a str> {
         match dt {
-            DataType::Interface {name,..} => Some(&name.name),
-            DataType::TypeReference {name,..} if !name.has_scope()
-                && self.module.interfaces.contains(name.name.name.as_str()) => Some(&name.name.name),
+            DataType::Interface { name, .. } => Some(&name.name),
+            DataType::TypeReference { name, .. }
+                if !name.has_scope()
+                    && self.module.interfaces.contains(name.name.name.as_str()) =>
+            {
+                Some(&name.name.name)
+            }
             _ => None,
         }
     }
@@ -2323,18 +2327,27 @@ impl Simulator {
         use crate::ast::stmt::StatementKind as S;
         fn ok(s: &Statement) -> bool {
             match &s.kind {
-                S::BlockingAssign {lvalue,rvalue} => matches!(lvalue.kind,ExprKind::Ident(_))
-                    && matches!(rvalue.kind,ExprKind::MemberAccess(_)),
-                S::Repeat {body,..} => ok(body),
-                S::SeqBlock {stmts,..} => stmts.iter().all(ok),
+                S::BlockingAssign { lvalue, rvalue } => {
+                    matches!(lvalue.kind, ExprKind::Ident(_))
+                        && matches!(rvalue.kind, ExprKind::MemberAccess(_))
+                }
+                S::Repeat { body, .. } => ok(body),
+                S::SeqBlock { stmts, .. } => stmts.iter().all(ok),
                 _ => false,
             }
         }
-        body.iter().all(|s|match &s.kind {
-            S::VarDecl{data_type: DataType::Interface{..},declarators,lifetime} =>
-                !matches!(lifetime,Some(crate::ast::types::Lifetime::Static))
-                && declarators.iter().all(|d|d.dimensions.is_empty() && d.init.is_none()),
-            _=>ok(s)
+        body.iter().all(|s| match &s.kind {
+            S::VarDecl {
+                data_type: DataType::Interface { .. },
+                declarators,
+                lifetime,
+            } => {
+                !matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                    && declarators
+                        .iter()
+                        .all(|d| d.dimensions.is_empty() && d.init.is_none())
+            }
+            _ => ok(s),
         })
     }
 
@@ -2968,7 +2981,8 @@ impl Simulator {
                         }
                     }
                     if self.compiled_vif_name(&port.data_type).is_some()
-                        && port.direction == PortDirection::Input && Self::simple_vif_body(body)
+                        && port.direction == PortDirection::Input
+                        && Self::simple_vif_body(body)
                     {
                         formals.push((port.name.name.clone(), 32));
                         continue;
@@ -4479,7 +4493,9 @@ impl Simulator {
                     compiler.set_string_signals(&self.module.string_signals);
                     for port in ports {
                         if let Some(name) = self.compiled_vif_name(&port.data_type) {
-                            compiler.vif_registers.insert(port.name.name.clone(),name.to_owned());
+                            compiler
+                                .vif_registers
+                                .insert(port.name.name.clone(), name.to_owned());
                         }
                     }
                     compiler.vif_functions = Some(self.module.functions.as_map());
@@ -4609,7 +4625,7 @@ impl Simulator {
                     // Interface tokens have no AST-local alias table. Decline
                     // the whole activation if any statement still requires it.
                     compiler_outcome.filter(|(block, ..)| compiler.vif_registers.is_empty()
-                        || !block.insns.iter().any(|i| matches!(i,
+                        || !block.instructions.iter().any(|i| matches!(i,
                             super::bytecode::Insn::StmtFallback(..) |
                             super::bytecode::Insn::EvalExprFallback(..))))
                 };
@@ -4639,7 +4655,8 @@ impl Simulator {
                 let uses_this = |i: &super::bytecode::Insn| {
                     use super::bytecode::Insn as I;
                     match i {
-                        I::LoadVifSignal(read) => read.owner == this_reg,
+                        I::LoadVifSignal(read) => read.owner == this_reg
+                            || matches!(read.access, super::bytecode::VifAccess::CopyTo {..}),
                         I::CallScopedMethod(b_call_scoped_method) => { let (_, t, _, _, _) = (&b_call_scoped_method.dest, &b_call_scoped_method.this_reg, &b_call_scoped_method.target, &b_call_scoped_method.arg_start, &b_call_scoped_method.n_args); *t as usize == this_reg as usize},
                         I::CallMethod(b_call_method) => { let (_, h, _, _, _) = (&b_call_method.dest, &b_call_method.handle_reg, &b_call_method.target, &b_call_method.arg_start, &b_call_method.n_args); *h as usize == this_reg as usize }, I::CallCollMethod(b_call_coll_method) => { let (_, h, _, _, _, _) = (&b_call_coll_method.dest, &b_call_coll_method.handle_reg, &b_call_coll_method.target, &b_call_coll_method.arg_start, &b_call_coll_method.n_args, &b_call_coll_method.bare); *h as usize == this_reg as usize }, I::LoadClassMember(b_load_class_member) => { let (_, h, _) = (&b_load_class_member.reg0, &b_load_class_member.reg1, &b_load_class_member.r#ref); *h as usize == this_reg as usize }, I::StoreClassMember(b_store_class_member) => { let (h, _, _) = (&b_store_class_member.reg0, &b_store_class_member.reg1, &b_store_class_member.r#ref); *h as usize == this_reg as usize }, I::LoadCollElem(b_load_coll_elem) => { let (_, h, _, _) = (&b_load_coll_elem.dest, &b_load_coll_elem.handle_reg, &b_load_coll_elem.member, &b_load_coll_elem.index_reg); *h as usize == this_reg as usize }, I::StoreCollElem(b_store_coll_elem) => { let (h, _, _, _) = (&b_store_coll_elem.handle_reg, &b_store_coll_elem.member, &b_store_coll_elem.index_reg, &b_store_coll_elem.value_reg); *h as usize == this_reg as usize },
                         _ => false,
@@ -4656,7 +4673,8 @@ impl Simulator {
                 // only by its run-once initializer, so it cannot go stale.
                 let calls_out = |i: &super::bytecode::Insn| {
                     use super::bytecode::Insn as I;
-                    matches!(
+                    matches!(i, I::LoadVifSignal(read) if matches!(read.access, super::bytecode::VifAccess::Function))
+                    || matches!(
                         i,
                         I::CallMethod(..)
                             | I::CallScopedMethod(..)

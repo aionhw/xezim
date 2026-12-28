@@ -375,7 +375,7 @@ thread_local! {}
 // (§20.5).
 // 5f7b: widen signed int bases before computing indexed store bounds.
 // 5f7c: compiled virtual interface signal reads.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f7e;
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f7f;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

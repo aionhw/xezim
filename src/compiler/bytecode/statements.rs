@@ -50,8 +50,14 @@ impl<'a> BytecodeCompiler<'a> {
         // names; a local that fails to bind fails the inline. The caller's
         // process locals are not visible in it either.
         if self.inlining_stack.is_empty()
-            && !(self.method_mode && matches!(&stmt.kind,
-                StatementKind::VarDecl {data_type: crate::ast::types::DataType::Interface {..}, ..}))
+            && !(self.method_mode
+                && matches!(
+                    &stmt.kind,
+                    StatementKind::VarDecl {
+                        data_type: crate::ast::types::DataType::Interface { .. },
+                        ..
+                    }
+                ))
             && let StatementKind::VarDecl { declarators, .. }
             | StatementKind::ParamDecl { declarators, .. } = &stmt.kind
         {
@@ -1115,6 +1121,27 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("blocking_intra_timing");
                     return self.emit_fallback(stmt);
                 }
+                if self.method_mode
+                    && let Some(ok) = self.compile_vif_copy(lvalue, rvalue)
+                {
+                    return ok;
+                }
+                if self.method_mode
+                    && matches!(
+                        lvalue.kind,
+                        ExprKind::Index { .. } | ExprKind::RangeSelect(_)
+                    )
+                {
+                    let start = self.insns.len();
+                    let reg = self.next_reg;
+                    if self.compile_packed_element_update(lvalue, rvalue).is_some()
+                        || self.compile_literal_slice(lvalue, rvalue).is_some()
+                    {
+                        return true;
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = reg;
+                }
                 // class-perf Step 9b-ii: member-collection ELEMENT store
                 // (`q[i] = v`, `aa[k] = v`, dotted forms). Must hook BEFORE
                 // the `infer_lhs_width` Resize below: its Index arm guesses
@@ -1248,7 +1275,15 @@ impl<'a> BytecodeCompiler<'a> {
                         return true;
                     }
                     let lhs_is_str = self.lvalue_is_string_target_static(lvalue);
-                    let store_reg = if lhs_is_str {
+                    let store_reg = if matches!(&lvalue.kind, ExprKind::Ident(h)
+                        if h.path.len()==1 && h.path[0].selects.is_empty()
+                        && self.bare_real_property(&h.path[0].name.name))
+                    {
+                        // A real property has no packed width. Resizing to the
+                        // inferred integral width would round every update.
+                        self.emit_real_target_fit(val_reg, rvalue);
+                        val_reg
+                    } else if lhs_is_str {
                         if !self.expr_has_string_type_static(rvalue) {
                             let tr = self.alloc_reg();
                             self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![val_reg]))));

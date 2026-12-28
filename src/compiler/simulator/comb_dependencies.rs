@@ -400,7 +400,7 @@ fn instruction<const COUNT: bool>(
         LoadProcessLocal(..)
         | LoadStaticLocal(..)
         | StoreStaticLocal(..)
-        | CountOnes(..)
+        | BitQuery(..)
         | LoadVifSignal(..)
         | LoadProcessStatus(..)
         | Format(..)

@@ -2671,7 +2671,9 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
-        if self.method_mode && let Some(ok)=self.compile_vif_store(lhs,val_reg) {
+        if self.method_mode
+            && let Some(ok) = self.compile_vif_store(lhs, val_reg)
+        {
             return ok;
         }
         // §13.5.2: a frame formal lives in the activation frame only.
@@ -3137,7 +3139,7 @@ impl<'a> BytecodeCompiler<'a> {
                     if !self.local_var_regs.contains_key(bare)
                         && self.class_shadow_names.contains(bare)
                     {
-                        if self.member_safe_names.contains(bare) {
+                        if self.member_safe_names.contains(bare) || self.bare_real_property(bare) {
                             self.emit(Insn::StoreClassMember(ClassMemberData::boxed(
                                 self.method_this_reg.expect("this in method_mode"),
                                 val_reg,
