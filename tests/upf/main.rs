@@ -25,3 +25,4 @@ mod state_and_isolation;
 mod retention_save_restore_reads;
 
 mod retention_uncontrolled;
+mod retention_save_while_off;
