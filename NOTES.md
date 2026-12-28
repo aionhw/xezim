@@ -68,6 +68,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   scope of its procedure, now clears its pending instances from the
   procedural assertion queue (§16.14.6.2, §16.14.6.4); matured instances
   are unaffected.
+- An unqualified clocking-block event (`@(clk)`) waits for any change of
+  its clock instead of a posedge (§14.3, §9.4.2, #2933).
 - An embedded covergroup samples on its clocking event: a member signal
   (`@m_z`), an edge of a member (`@(posedge clk)`), a member event
   (`@m_e`), a member object's event (`@(o.ev)`), and a `ref event`
