@@ -295,9 +295,11 @@ impl ModulePaths {
 }
 
 /// §30.4.4.1: a condition that is x or z enables its path, so the path is
-/// on unless the condition is a known 0 — `(cond) !== 0`, which the
+/// on unless the condition is a known 0 — `(cond) !== 1'b0`, which the
 /// timing-check condition evaluator (enabled only for a known nonzero)
-/// then decides.
+/// then decides. The constant is one bit wide so that the condition keeps
+/// its own width (§11.6.1): a 32-bit `0` extends the operand of `~b`, whose
+/// inverted upper bits are never 0.
 fn path_enable_expr(cond: Expression) -> Arc<Expression> {
     let span = cond.span;
     // §30.4.4.1: a concatenation keeps the condition self-determined
@@ -305,9 +307,9 @@ fn path_enable_expr(cond: Expression) -> Arc<Expression> {
     let cond = Expression::new(ExprKind::Concatenation(vec![cond]), span);
     let zero = Expression::new(
         ExprKind::Number(Box::new(NumberLiteral::Integer {
-            size: None,
-            signed: true,
-            base: NumberBase::Decimal,
+            size: Some(1),
+            signed: false,
+            base: NumberBase::Binary,
             value: "0".to_string(),
             cached_val: Default::default(),
         })),

@@ -63,6 +63,18 @@ fn other_conditions_are_evaluated_as_expressions() {
     assert_eq!(delays("b || c"), "73333333");
 }
 
+/// §11.6.1: a condition is evaluated at its own width. `~` and `~^` of
+/// one-bit operands were 32 bits wide, never 0, and always enabled the path.
+#[test]
+fn an_inverted_condition_can_disable_the_path() {
+    //                               00 01 10 11 0x 1x x0 x1
+    assert_eq!(delays("~b"), "33773733");
+    assert_eq!(delays("~(b & c)"), "33373333");
+    assert_eq!(delays("b ~^ c"), "37733333");
+    assert_eq!(delays("~v[1]"), "33773733");
+    assert_eq!(delays("~v"), "33373333");
+}
+
 /// §31.7: a conjunction in a timing check must be known true. Exercise
 /// both the signal terms and the equivalent general expression.
 #[test]
