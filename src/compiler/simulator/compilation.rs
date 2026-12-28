@@ -627,6 +627,7 @@ impl Simulator {
         // access (a single declarer further up the chain) is not a collision
         // and keeps the bare, shared store the runtime relies on.
         // `module.classes` is fully populated here.
+        let outer_names = self.names_declared_outside_classes();
         let mut colliding_names: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let name_counts: std::collections::HashMap<String, Vec<String>> = self
@@ -652,10 +653,30 @@ impl Simulator {
             let mut uniq: Vec<&String> = classes.iter().collect();
             uniq.sort();
             uniq.dedup();
-            if uniq.len() >= 2 {
+            // A variable declared outside every class owns the bare name.
+            if uniq.len() >= 2 || outer_names.contains(nm) {
                 colliding_names.insert(nm.to_string());
             }
         }
+        let mut clashing: HashSet<String> = colliding_names.iter().cloned().collect();
+        for cd in self.module.classes.values() {
+            for nm in cd
+                .assoc_properties
+                .keys()
+                .chain(cd.queue_properties.keys())
+                .chain(cd.array_properties.keys())
+                .chain(cd.array_nd_properties.keys())
+                .chain(cd.properties.keys())
+            {
+                if !clashing.contains(nm) && outer_names.contains(nm) {
+                    clashing.insert(nm.clone());
+                }
+            }
+        }
+        for nm in &clashing {
+            self.pkg_ambiguous_filter |= super::write_tracking::shape_bits(nm);
+        }
+        self.clashing_class_colls = clashing;
         self.colliding_static_colls = colliding_names.iter().cloned().collect();
         self.colliding_static_colls_ready = true;
         let mut static_cols = Vec::new();

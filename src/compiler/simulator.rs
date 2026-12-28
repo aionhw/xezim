@@ -363,7 +363,8 @@ thread_local! {}
 // `int'(x)` as an operand of a shift has the width of its target type (§6.24.1).
 // 5f54: selects of members and class properties take their declared ranges, widths and signs, and a
 // local or a formal hides a design signal of its name (§7.4.1, §8.5, §11.8.1, §13.4).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f54;
+// 5f55: a class collection named like a variable outside the class resolves to its own store (§8.6).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f55;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -3351,6 +3352,11 @@ pub struct Simulator {
     /// registration loop). `static_coll_name_collides` used to rescan every
     /// class on every static-collection access.
     colliding_static_colls: HashSet<String>,
+    /// Names of class collections that something else also uses as a storage
+    /// name: a variable outside the class, or another class's static
+    /// collection. A bare use of one in a method is resolved to the class's
+    /// own store before the plain name is tried (§8.6, §23.9).
+    clashing_class_colls: HashSet<String>,
     colliding_static_colls_ready: bool,
     /// Initialization seed for independent static processes (§18.14).
     rng: SvRng,

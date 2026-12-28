@@ -59,6 +59,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
+- A class's own queue, dynamic or associative array is used when a variable
+  outside the class has the same name. Methods and handles could read or
+  overwrite that variable (§8.4, §8.6, §8.9, §23.9).
 - Deleted queue and dynamic array elements return their struct members'
   type defaults. Member writes leave the collection empty (§7.4.6, §7.10.1).
 - UPF isolation with `-isolation_supply {}` checks the primary rails at

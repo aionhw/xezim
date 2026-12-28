@@ -1986,7 +1986,12 @@ impl Simulator {
         let own = self.heap.get(handle).and_then(|o| o.as_ref());
         let entries: Vec<(String, String)> = names
             .iter()
-            .filter(|n| !props.contains(*n) && !own.is_some_and(|i| i.contains_prop(*n)))
+            .filter(|n| {
+                !props.contains(*n)
+                    && !own.is_some_and(|i| i.contains_prop(*n))
+                    && !self.collection_is_static_in(cname, n)
+                    && self.static_fixed_key_in(cname, n).is_none()
+            })
             .map(|n| (n.clone(), format!("{}.{}", inst, n)))
             .collect();
         if let Some(frame) = self.local_dyn.last_mut() {
