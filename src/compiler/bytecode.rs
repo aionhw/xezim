@@ -1242,6 +1242,10 @@ pub struct BytecodeCompiler<'a> {
     /// A scalarized stand-in for the next `compile_pure_call`'s callee (see
     /// `compile_struct_member_call`); taken at the function-table lookup.
     struct_call_fd: Option<FunctionDeclaration>,
+    /// The next `compile_pure_call` is the inline attempt a delegation
+    /// makes first for a call that runs once (see `impure_inline_ok`);
+    /// taken on entry, so it never reaches a nested call.
+    skip_call_delegation: bool,
     /// §7.2: unpacked-struct variables, by container signal id, with their
     /// member leaves as (member path, leaf signal name); an empty list marks
     /// one whose leaves are not plain signals (see `UnpackedStructLeaves`).
@@ -1639,6 +1643,7 @@ impl<'a> BytecodeCompiler<'a> {
             deferred_tasks: None,
             deferred_packages: None,
             struct_call_fd: None,
+            skip_call_delegation: false,
             unpacked_structs: None,
             dpi_import_fds: None,
             inlining_stack: Vec::new(),

@@ -7684,6 +7684,14 @@ pub fn lower_two_state(
             }
         }
     }
+    // §9.3.1, §21.2.1: a process state machine hands a failed segment back to
+    // the VM, which runs it again from its resume point. The blocking signal
+    // stores ahead of a report's abort are not journaled, so the re-run read
+    // its own stores and ran them a second time (`g = f(g); $display(.., r)`
+    // advanced `g` twice per pass). Such a stream stays on the VM.
+    if has_wait && report_abort {
+        gate!("report abort in a process state machine");
+    }
     if track && std::env::var_os("XEZIM_TS_DUMP").is_some() {
         eprintln!("[TS-DUMP] {} insns:", out.len());
         for (i, ti) in out.iter().enumerate() {
