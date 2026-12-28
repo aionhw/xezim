@@ -1254,6 +1254,14 @@ impl Simulator {
         (open == 0).then_some(n)
     }
 
+    /// Whether the elements of the collection `name` are arrays (§7.4.5).
+    pub(super) fn names_coll_of_rows(&self, name: &str) -> bool {
+        self.has_coll_rows
+            && self
+                .coll_shape_at(name)
+                .is_some_and(|(shape, depth)| depth + 1 < shape.dims.len())
+    }
+
     /// The declared shape stored under the unselected name `root`.
     pub(super) fn root_coll_shape(&self, root: &str) -> Option<&CollShape> {
         if let Some(shape) = self.module.coll_shapes.get(root) {

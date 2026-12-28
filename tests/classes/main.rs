@@ -94,6 +94,7 @@ mod randomize_scaled_wrapped_relation;
 mod randomize_unsigned_reads_and_products;
 mod static_fixed_array_storage;
 mod static_param_class_collection_reuse;
+mod static_nested_collections;
 mod package_param_spec_args;
 mod struct_member_bitselect_frame_local;
 mod struct_member_class_handle_new;

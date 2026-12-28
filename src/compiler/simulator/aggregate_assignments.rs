@@ -457,6 +457,17 @@ impl Simulator {
         {
             return self.assign_static_collection_pattern(&owner, &member, &key, items);
         }
+        // §7.4.5, §8.9: a method names its class's static collection of
+        // collections bare (`static int q[$][$]`; `q = '{...}`).
+        if self.has_coll_rows
+            && let ExprKind::Ident(hi) = &lvalue.kind
+            && let [seg] = hi.path.as_slice()
+            && seg.selects.is_empty()
+            && let Some((class, key)) = self.bare_static_coll(&seg.name.name)
+            && self.names_coll_of_rows(&key)
+        {
+            return self.assign_static_collection_pattern(&class, &seg.name.name, &key, items);
+        }
         // The lvalue is either `obj.q`/`this.q` (MemberAccess) or a two-
         // The lvalue is either `obj.q`/`this.q` (MemberAccess) or a two-
         // segment `c.q` (flattened Ident). Resolve the object handle + member
@@ -741,9 +752,20 @@ impl Simulator {
                 DataType::Struct(su) if Self::spreads_member_wise(su)
             )
         });
+        let row_type = self.static_row_elem_type(class, member, key);
+        // §7.5.1: a dynamic array takes a row only below its size.
+        if row_type.is_some() && self.get_queue_size(key) < exprs.len() as u64 {
+            self.set_queue_size(key, exprs.len() as u64);
+        }
         for (i, e) in exprs.iter().enumerate() {
             let elem = format!("{}[{}]", key, i);
-            if self.assoc_row_item(&elem, None, e) {
+            // A row's elements take the declared type (§10.7).
+            if self.assoc_row_item(&elem, row_type.as_ref(), e) {
+                continue;
+            }
+            if let Some(dt) = &row_type
+                && self.assign_coll_row_item(key, &elem, dt, e)
+            {
                 continue;
             }
             if let Some(dt) = struct_elem {
@@ -5795,6 +5817,10 @@ impl Simulator {
     /// `int q[][$]`, deeper too) with its own size and elements. `dst`'s
     /// rows are registered like the source's and start empty.
     pub(super) fn copy_dyn_tree(&mut self, dst: &str, src: &str) {
+        // `q = q`: clearing the target first would lose the rows.
+        if dst == src {
+            return;
+        }
         let n = self.get_queue_size(src);
         let dst_extra = self.has_extra_class_colls && self.parse_class_extra_coll(dst).is_some();
         if dst_extra {
@@ -5925,6 +5951,24 @@ impl Simulator {
         if let ExprKind::Concatenation(parts) = &Self::unparen(init).kind
             && self.assign_fixed_rows_concat(scoped_q, parts)
         {
+            return;
+        }
+        // §7.4.5, §10.9.1: each item of a collection of arrays is a row.
+        if self.names_coll_of_rows(scoped_q)
+            && let Some(dt) = elem_type
+            && let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(init).kind
+        {
+            let rows = self.pattern_ordered(items);
+            if self.get_queue_size(scoped_q) < rows.len() as u64 {
+                self.set_queue_size(scoped_q, rows.len() as u64);
+            }
+            for (i, row) in rows.iter().enumerate() {
+                let elem = format!("{scoped_q}[{i}]");
+                if !self.assign_coll_row_item(scoped_q, &elem, dt, row) {
+                    self.assign_pattern_or_leaf(&elem, dt, row);
+                }
+            }
+            self.set_queue_size(scoped_q, rows.len() as u64);
             return;
         }
         // §7.10.1: both the pattern form `'{1,2,3}` and the queue

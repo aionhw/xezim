@@ -3988,8 +3988,12 @@ impl Simulator {
                                 if let ExprKind::Ident(h) = &arg.kind
                                     && h.path.len() == 1
                                     && h.path[0].selects.is_empty()
-                                    && let Some(k) =
-                                        self.static_method_coll_key(&h.path[0].name.name)
+                                    && let Some(k) = self
+                                        .static_method_coll_key(&h.path[0].name.name)
+                                        .or_else(|| {
+                                            self.bare_static_coll(&h.path[0].name.name)
+                                                .map(|(_, k)| k)
+                                        })
                                     && let Some(s) = self.render_p_var(&k)
                                 {
                                     result.push_str(&s);

@@ -364,7 +364,9 @@ thread_local! {}
 // 5f54: selects of members and class properties take their declared ranges, widths and signs, and a
 // local or a formal hides a design signal of its name (§7.4.1, §8.5, §11.8.1, §13.4).
 // 5f55: a class collection named like a variable outside the class resolves to its own store (§8.6).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f55;
+// 5f56: static collections of arrays have a recorded shape and element type, which decides whether
+// methods naming them compile (§7.4.5, §8.9).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f56;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
