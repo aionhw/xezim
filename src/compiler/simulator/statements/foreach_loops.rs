@@ -405,7 +405,7 @@ impl Simulator {
         // §7.8.2: the loop variable takes the AA's index type (width +
         // signedness) so a signed/narrowed key (e.g. shortint -3) keeps
         // its value instead of a failed u64 parse clobbering it to 0.
-        let (kw, ks_sign) = self.assoc_index_width_for(an).unwrap_or((32, false));
+        let (kw, ks_sign) = self.foreach_key_type(an);
         self.widths.insert(var.name.clone(), kw);
         let var_scope = (!an.contains('#'))
             .then(|| an.rsplit_once('.').map(|(scope, _)| scope.to_string()))
@@ -1199,7 +1199,7 @@ impl Simulator {
                     // type (width + signedness) so a signed/narrowed
                     // key (e.g. shortint -3) keeps its value instead
                     // of a failed u64 parse clobbering it to 0.
-                    let (kw, ks_sign) = self.assoc_index_width_for(&an).unwrap_or((32, false));
+                    let (kw, ks_sign) = self.foreach_key_type(&an);
                     self.widths.insert(var.name.clone(), kw);
                     let var_scope = (!an.contains('#'))
                         .then(|| an.rsplit_once('.').map(|(scope, _)| scope.to_string()))

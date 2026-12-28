@@ -367,7 +367,8 @@ thread_local! {}
 // 5f56: static collections of arrays have a recorded shape and element type, which decides whether
 // methods naming them compile (§7.4.5, §8.9).
 // 5f57: a narrow signed index is widened before it addresses an element or bit (§7.4.6, §11.5.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f57;
+// 5f58: the variable of a `foreach` over a class's queue or dynamic array is an `int` (§12.7.3).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f58;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

@@ -43,6 +43,7 @@ mod compiled_method_static_locals;
 mod static_local_init_once;
 mod class_param_default_scope;
 mod foreach_parameterized_class_scope;
+mod foreach_variable_is_int;
 mod class_param_string_ref_formal_key_walk;
 mod class_queue_struct_prop_copy;
 mod class_property_x_default;

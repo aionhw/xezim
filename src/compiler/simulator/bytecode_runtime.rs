@@ -3072,7 +3072,7 @@ impl Simulator {
                 let (keys, is_str, kw, ks_sign) = match store {
                     Some(an) => {
                         let (ks, is_str) = self.array_iter_keys(&an);
-                        let (kw, ks_sign) = self.assoc_index_width_for(&an).unwrap_or((32, false));
+                        let (kw, ks_sign) = self.foreach_key_type(&an);
                         (ks, is_str, kw, ks_sign)
                     }
                     None => (Vec::new(), false, 32, false),
