@@ -221,9 +221,19 @@ fn real_conversions_compile_and_match_the_interpreter() {
 }
 
 #[test]
-fn explicit_conversion_operands_match_the_implicit_conversions() {
-    let src = SRC.replace("$itor(r)", "$itor(integer'(r))")
+fn explicit_integer_operand_narrows_before_conversion_to_real() {
+    let src = SRC
+        .replace("$itor(r)", "$itor(integer'(r))")
         .replace("$realtobits(i)", "$realtobits(real'(i))");
+    // The explicit integer cast narrows to 32 bits, including for values
+    // outside that range. Use the checked int cast from the same vector.
+    let expected: Vec<_> = EXPECTED.iter().map(|line| {
+        let field = |key: &str| line.split_whitespace()
+            .find_map(|word| word.strip_prefix(key)).unwrap();
+        let narrowed: i32 = field("int=").parse().unwrap();
+        line.replace(&format!("itor_r={}", field("itor_r=")),
+                     &format!("itor_r={:016x}", f64::from(narrowed).to_bits()))
+    }).collect();
     let (compiled, _) = run(&src, &[]);
-    assert_eq!(checks(&compiled), EXPECTED, "{compiled}");
+    assert_eq!(checks(&compiled), expected, "{compiled}");
 }
