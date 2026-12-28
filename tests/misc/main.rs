@@ -459,6 +459,8 @@ mod scoped_timescale_wakes;
 mod two_state_integer_delay_loop;
 mod two_state_negative_const;
 mod jit_shared_bodies;
+#[cfg(feature = "jit")]
+mod jit_signed_select;
 mod ts_native_bodies;
 mod ts_journaled_arrays;
 mod two_state_real;

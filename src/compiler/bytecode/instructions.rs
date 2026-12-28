@@ -1829,11 +1829,15 @@ pub struct RangeSelectData {
     pub base: RegId,
     pub left: RegId,
     pub right: RegId,
+    /// Declared width of the selected element; 0 when the bounds are the
+    /// only width information available at compile time.
+    #[serde(default)]
+    pub width: u32,
 }
 impl RangeSelectData {
     #[inline]
-    pub fn boxed(dest: RegId, base: RegId, left: RegId, right: RegId) -> Box<Self> {
-        Box::new(Self { dest, base, left, right })
+    pub fn boxed(dest: RegId, base: RegId, left: RegId, right: RegId, width: u32) -> Box<Self> {
+        Box::new(Self { dest, base, left, right, width })
     }
 }
 

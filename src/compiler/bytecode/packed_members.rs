@@ -1092,7 +1092,7 @@ impl<'a> BytecodeCompiler<'a> {
             hi
         };
         let dest = self.alloc_reg();
-        self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, root, hi, lo)));
+        self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, root, hi, lo, width)));
         Some(dest)
     }
 
