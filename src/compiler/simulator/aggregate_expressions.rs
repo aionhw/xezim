@@ -6389,13 +6389,48 @@ impl Simulator {
                 if let Some(v) = self.cast_of_unpacked_operand(expr, ctx_width, name, args) {
                     return v;
                 }
-                let Some(ExprKind::TypeLiteral(dt)) = args.first().map(|a| &a.kind) else {
-                    return args
-                        .get(1)
-                        .map(|a| self.eval_expr(a))
-                        .unwrap_or_else(|| Value::zero(1));
+                let dt: Box<DataType> = match args.first().map(|a| &a.kind) {
+                    Some(ExprKind::TypeLiteral(dt)) => (*dt).clone(),
+                    // §6.23/§6.24.1 `type(T)'(v)`: the cast target is a
+                    // `$__xz_type_op` expression; resolve the operand's
+                    // declared type to its width instead of folding it to 0.
+                    Some(ExprKind::SystemCall(sc))
+                        if sc.name.as_str() == "$__xz_type_op" && sc.args.len() == 1 =>
+                    {
+                        // Reuse `resolve_type_op_datatype` (§10.9's runtime
+                        // `type(...)` resolution) by mixing a self-referential
+                        // TypeReference the same shape it unboxes.
+                        let arg = sc.args[0].clone();
+                        let ty = DataType::TypeReference {
+                            name: Box::new(crate::ast::types::TypeName {
+                                scopes: Vec::new(),
+                                name: crate::ast::Identifier {
+                                    name: "$__xz_type_op".to_string(),
+                                    span: expr.span,
+                                },
+                                span: expr.span,
+                                bound: Default::default(),
+                            }),
+                            dimensions: Vec::new(),
+                            type_args: vec![arg],
+                            span: expr.span,
+                        };
+                        match self.resolve_type_op_datatype(&ty) {
+                            Some(dt) => Box::new(dt),
+                            None => Box::new(DataType::IntegerAtom {
+                                kind: crate::ast::types::IntegerAtomType::Int,
+                                signing: None,
+                                span: expr.span,
+                            }),
+                        }
+                    }
+                    _ => {
+                        return args
+                            .get(1)
+                            .map(|a| self.eval_expr(a))
+                            .unwrap_or_else(|| Value::zero(1));
+                    }
                 };
-                let dt = dt.clone();
                 let inner_is_call =
                     matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Call(_)));
                 // §6.24.1: the result is what a variable of the cast type
@@ -6700,7 +6735,58 @@ impl Simulator {
                 Value::from_f64(f as f64)
             }
 
-            "$__xz_type_op" => Value::zero(1),
+            "$__xz_type_op" => {
+                // §6.23 `type(expr_or_type)`: a canonical, distinct per-type
+                // constant so equality/inequality comparisons fold correctly
+                // (`type(bit[5:0]) != type(logic[5:0])` is true — two-state vs
+                // four-state flow distinct keys). Resolve the operand to its
+                // concrete DataType, then encode (kind, two-state, signed,
+                // width) into a 64-bit fingerprint. Equal types resolve to
+                // equal keys regardless of the spelling (the `SAMPLE` param vs
+                // the `six_t` typedef both give `bit[5:0]`).
+                let mut key: u64 = 0;
+                if let Some(arg) = args.first() {
+                    // Mix a self-referential TypeReference the shape
+                    // `resolve_type_op_datatype` unboxes (§10.9).
+                    let ty_ref = DataType::TypeReference {
+                        name: Box::new(crate::ast::types::TypeName {
+                            scopes: Vec::new(),
+                            name: crate::ast::Identifier {
+                                name: "$__xz_type_op".to_string(),
+                                span: expr.span,
+                            },
+                            span: expr.span,
+                            bound: Default::default(),
+                        }),
+                        dimensions: Vec::new(),
+                        type_args: vec![arg.clone()],
+                        span: expr.span,
+                    };
+                    let dt = self
+                        .resolve_type_op_datatype(&ty_ref)
+                        .or_else(|| match &arg.kind {
+                            ExprKind::TypeLiteral(dt) => Some((**dt).clone()),
+                            // §6.23: `type(my_t)` naming a typedef directly.
+                            ExprKind::Ident(h)
+                                if h.root.is_none() && h.path.len() == 1 =>
+                            {
+                                let nm = &h.path[0].name.name;
+                                self.module.typedef_types.get(nm.as_str()).cloned()
+                            }
+                            _ => None,
+                        });
+                    if let Some(dt) = dt {
+                        // Fully expand typedef chains so `type(my_t)` and
+                        // `type(bit [5:0])` resolve to the same concrete form.
+                        let concrete = self.typedef_chain_scoped(&dt);
+                        key = super::elaborate::type_op_key(
+                            concrete,
+                            &self.module.typedef_types,
+                        );
+                    }
+                }
+                Value::from_u64(key & 0x1_ffff_ffff_ffff, 53)
+            }
             "$dimensions" | "$unpacked_dimensions" => {
                 let unpacked_only = name == "$unpacked_dimensions";
                 let n = args
