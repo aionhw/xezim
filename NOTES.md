@@ -128,6 +128,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in
   the same time slot (§15.5.4). Static properties in assertions and
   `$sampled` keep their value before the first write in each slot (§16.5.1).
+- `push_back`, `push_front` and `insert` on a queue of arrays copy a row or
+  queue of a class object, which gave an empty row, and read their argument
+  before the rows move or a row is popped (§7.10.2, §13.5.1).
 - Static handles use the owning specialization for construction and
   member access through typedefs (§8.25). `%p` quotes string results
   from built-in methods, conditional expressions and formatting calls.

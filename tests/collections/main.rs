@@ -290,5 +290,6 @@ mod struct_array_member_single_bit_write;
 
 mod assoc_handle_long_keys;
 mod part_select_element_index;
+mod push_row_sources;
 mod queue_element_semantics;
 mod queue_of_queues_concat;
