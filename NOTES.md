@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- Disabling a deferred assertion, or the outermost scope of its
+  procedure, cancels its pending reports; disabling a nested scope
+  flushes nothing (§16.4.4).
 - Associative arrays preserve nested struct defaults, copy associative
   members by value and share storage between union fields. Wide indices
   retain their high bits, and X/Z conversion follows the declared index
