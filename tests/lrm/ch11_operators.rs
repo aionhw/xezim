@@ -1803,3 +1803,63 @@ endmodule
         &[],
     );
 }
+
+// §7.4.5 / §11.4.11: an ambiguous struct conditional snapshots both arms, and
+// each member's declared in-place initializer (`int a = 9`) must serve as its
+// default for X-typed members (`b = xxxx`) rather than the plain type default
+// (`a = 0`). The known (`c0`) arm holds the selected branch value.
+#[test]
+fn c11_4_11_ambiguous_struct_member_defaults() {
+    check(
+        "ambiguous_struct_member_defaults",
+        r#"
+module top;
+  typedef struct { int a = 9; logic [3:0] b; real c; } rec_t;
+  rec_t p, q, pr;
+  logic c0 = 0, cx = 1'bx;
+  initial begin
+    p = '{a:1, b:4'b0011, c:1.0};
+    q = '{a:2, b:4'b0011, c:1.0};
+    pr = c0 ? p : q;
+    $display("T|known a=%0d b=%b c=%.2f", pr.a, pr.b, pr.c);
+    pr = cx ? p : q;   // §11.4.11: ambiguous -> empty default
+    $display("T|amb a=%0d b=%b c=%.2f", pr.a, pr.b, pr.c);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|known a=2 b=0011 c=1.00", "T|amb a=9 b=xxxx c=0.00"],
+        &[],
+    );
+}
+
+// §7.8 / §11.4.11: an ambiguous associative-array conditional yields an EMPTY
+// result (both arms disagree), and writing it to a pre-populated array must
+// clear the target's stale entries rather than leave them behind.
+#[test]
+fn c11_4_11_ambiguous_assoc_clear_stale() {
+    check(
+        "ambiguous_assoc_clear_stale",
+        r#"
+module top;
+  typedef int map_t [int];
+  logic c0 = 0, cx = 1'bx;
+  map_t m1, m2, mr;
+  initial begin
+    m1[1] = 10; m1[2] = 20;
+    m2[1] = 10; m2[2] = 21;
+    mr = c0 ? m1 : m2;   // known -> m2, clears m1
+    $display("T|known num=%0d", mr.num());
+    mr[5] = 99;
+    mr = cx ? m1 : m2;   // ambiguous -> empty, must drop the stale {5}
+    $display("T|amb num=%0d has5=%0d", mr.num(), mr.exists(5));
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|known num=2", "T|amb num=0 has5=0"],
+        &[],
+    );
+}
