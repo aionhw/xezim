@@ -1863,3 +1863,66 @@ endmodule
         &[],
     );
 }
+
+// §11.2.1 / §20.9 / §21.3.3: `$sformatf`, `$countones`, and the array/type
+// query functions with constant arguments (or over a fixed-size variable)
+// are constant system function calls, folded at elaboration into a
+// `localparam string`. The runtime formatter is stateful, so the const
+// evaluator implements a subset of directives (`%0d`, `%s`, `%h`) reachable
+// from literal args.
+#[test]
+fn c11_2_1_constant_sformatf_in_localparam() {
+    check(
+        "constant_sformatf_localparam",
+        r#"
+module top;
+  localparam string P_FMT = $sformatf("w%0d_%s", 12, "x");
+  localparam string P_MIX = $sformatf("%h", 8'hb6);
+  initial begin
+    $display("T|%s", P_FMT);
+    $display("T|%s", P_MIX);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|w12_x", "T|B6"],
+        &[],
+    );
+}
+
+// §11.4.2 / §6.24.1: in a constant function the increment/decrement of a
+// one-bit scalar must wrap in the target BEFORE a separate widening cast,
+// `bit x; x = 1'b1; x++` wraps to 0 (not 2).
+#[test]
+fn c11_4_2_const_fn_one_bit_incdec_wraps() {
+    check(
+        "const_fn_one_bit_incdec_wraps",
+        r#"
+module top;
+  function automatic int inc(input bit post);
+    bit x;
+    x = 1'b1;
+    if (post) x++; else ++x;
+    return int'(x);
+  endfunction
+  function automatic int dec();
+    logic x;
+    x = 1'b0;
+    x--;
+    return int'(x);
+  endfunction
+  localparam int POST_INC = inc(1);
+  localparam int PRE_INC = inc(0);
+  localparam int POST_DEC = dec();
+  initial begin
+    $display("T|%0d %0d %0d", POST_INC, PRE_INC, POST_DEC);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0 0 1"],
+        &[],
+    );
+}
