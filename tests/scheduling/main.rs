@@ -454,6 +454,7 @@ mod ch9_blocks;
 mod cont_assign_delayed_1875;
 mod cont_assign_untyped_patterns_1875;
 mod net_array_delay;
+mod wait_order_hierarchical_events;
 mod proc_assign_concat_lhs;
 mod proc_assign_concat_lhs_tracking;
 mod proc_assign_force_constant_fastpath;
