@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- A queue or dynamic array passed by `ref` through a bound virtual
+  interface binds the interface instance's storage instead of a
+  same-named class collection (§13.5.2, §25.9, #2854).
 - Associative arrays preserve nested struct defaults, copy associative
   members by value and share storage between union fields. Wide indices
   retain their high bits, and X/Z conversion follows the declared index

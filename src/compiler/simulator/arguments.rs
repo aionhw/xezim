@@ -2725,6 +2725,13 @@ impl Simulator {
         // (`base_h.p`).
         let seen = self.shadowed_coll_rewrite(arg);
         let arg = seen.as_ref().unwrap_or(arg);
+        if matches!(arg.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_))
+            && let Some(rebased) = self.vif_aggregate_canon(arg)
+        {
+            if let Some(name) = self.array_actual_storage(&rebased) {
+                return Some(name);
+            }
+        }
         if matches!(arg.kind, ExprKind::Call(_)) {
             return self.collection_call_actual(arg);
         }
