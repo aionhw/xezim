@@ -2718,7 +2718,7 @@ impl Simulator {
                         let changed = self.assoc_set_scalar(&an, key, fitted);
                         if changed {
                             self.touch_queue(&an);
-                            if !self.condition_waiters.is_empty() {
+                            if !self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty() {
                                 let lhs = Expression::new(
                                     ExprKind::Ident(Box::new(HierarchicalIdentifier {
                                         root: None,
@@ -2774,7 +2774,7 @@ impl Simulator {
                         }
                         if changed {
                             self.touch_queue(&an);
-                            if !self.condition_waiters.is_empty() {
+                            if !self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty() {
                                 let lhs = Expression::new(
                                     ExprKind::Ident(Box::new(HierarchicalIdentifier {
                                         root: None,
@@ -2833,7 +2833,7 @@ impl Simulator {
                         // Waiter notify, as `assign_value` does for the
                         // AST path. The synthetic lvalue is name-only —
                         // the target-name collectors ignore indexes.
-                        if !self.condition_waiters.is_empty() {
+                        if !self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty() {
                             let lhs = Expression::new(
                                 ExprKind::Ident(Box::new(HierarchicalIdentifier {
                                     root: None,
@@ -3541,7 +3541,7 @@ impl Simulator {
                     }
                     // §9.4.3: wake a `wait` on this property now, as the
                     // interpreter's `assign_value` does (#2444).
-                    if !self.condition_waiters.is_empty() {
+                    if !self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty() {
                         self.check_condition_waiters_for_member_write(mref.field.as_ref());
                     }
                 }

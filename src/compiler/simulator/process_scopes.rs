@@ -8264,7 +8264,7 @@ impl Simulator {
                 && self.toggled_clock_positions.is_empty()
                 && self.event_waiters.is_empty()
                 && self.event_waiters.early_woken.is_empty()
-                && self.cg_event_waiters.is_empty()
+                && self.cg_event_waiters.is_empty() && self.cg_member_waiters.is_empty()
                 && self.small_edge_pass_ok(&[])
             {
                 if self.edge_pass_depth < super::edges::EDGE_PASS_DEPTH_LIMIT && self.event_measure

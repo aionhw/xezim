@@ -590,6 +590,7 @@ impl Simulator {
             cg_heap,
             cg_named_event_waiters,
             cg_instance_event_waiters,
+            cg_member_waiters,
             cg_type_options
         );
         // Process IDs, delay slots, signal IDs and cache coordinates

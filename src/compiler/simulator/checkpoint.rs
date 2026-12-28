@@ -117,7 +117,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // Pending assertion scopes, delayed bit samples and sequence endpoint windows.
 // §10.4.2: pending class writes carry their scheduling specialization.
 // §7.8.4, §7.9.11: associative key state domains and compound defaults.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xac";
+// §19.3/§19.4: Simulator::cg_member_waiters and ::cg_member_polling.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xad";
 
 #[derive(Default)]
 struct Session {
@@ -1570,6 +1571,8 @@ checkpoint_state!(
     cg_event_waiters,
     cg_heap,
     cg_instance_event_waiters,
+    cg_member_waiters,
+    cg_member_polling,
     cg_named_event_waiters,
     cg_tree_roots_buf,
     cg_type_options,

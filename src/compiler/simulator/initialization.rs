@@ -6712,6 +6712,8 @@ impl Simulator {
             cg_event_waiters: Vec::new(),
             cg_named_event_waiters: HashMap::default(),
             cg_instance_event_waiters: HashMap::default(),
+            cg_member_waiters: Vec::new(),
+            cg_member_polling: false,
             triggered_conts_buf: Vec::new(),
             sig_wake_rank: HashMap::default(),
             wake_rank_built: false,

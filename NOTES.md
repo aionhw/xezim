@@ -57,6 +57,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   scope of its procedure, now clears its pending instances from the
   procedural assertion queue (§16.14.6.2, §16.14.6.4); matured instances
   are unaffected.
+- An embedded covergroup samples on its clocking event: a member signal
+  (`@m_z`), an edge of a member (`@(posedge clk)`), a member event
+  (`@m_e`), a member object's event (`@(o.ev)`), and a `ref event`
+  formal used as the event (`@(e)`) all sample without a manual
+  `sample()` (§19.3, §19.4). They previously recorded nothing, or
+  sampled on an unrelated same-named module signal.
 - Static class queues, arrays and structs of unpacked structs keep the member
   values of their initializers, in plain and parameterized classes, and of
   patterns assigned to them later (§7.2, §8.9, §8.25, §10.9.1, §10.10).

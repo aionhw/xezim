@@ -428,7 +428,7 @@ impl Simulator {
             {
                 *slot = fitted;
             }
-            if published && !self.condition_waiters.is_empty() {
+            if published && (!self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty()) {
                 self.promote_condition_waiters_for_names(&[name.to_owned()]);
             }
         }
@@ -533,7 +533,7 @@ impl Simulator {
             let changed = self.set_prop_if_changed(h, &prop, val.clone());
             // A process parked on the property (`wait (h.p == v)`) rechecks.
             if changed
-                && !self.condition_waiters.is_empty()
+                && (!self.condition_waiters.is_empty() || !self.cg_member_waiters.is_empty())
                 && let Some(hier) = Self::ref_pin_hier(storage, crate::ast::Span::dummy())
             {
                 let pin = Expression::new(
