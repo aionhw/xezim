@@ -6118,7 +6118,8 @@ impl Simulator {
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                let line = self.sv_read_line(fd, true);
+                let cap = args.first().and_then(|d| self.fgets_dest_capacity(d));
+                let line = self.sv_read_line_capped(fd, true, cap);
                 if !line.is_empty()
                     && let Some(dst) = args.first()
                 {

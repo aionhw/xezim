@@ -897,8 +897,9 @@ impl Simulator {
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
                 // The task form assigns even an empty line and leaves EOF alone.
+                let cap = dest.and_then(|d| self.fgets_dest_capacity(d));
                 let line = if self.file_handles.contains_key(&fd) {
-                    self.sv_read_line(fd, false)
+                    self.sv_read_line_capped(fd, false, cap)
                 } else {
                     Vec::new()
                 };
