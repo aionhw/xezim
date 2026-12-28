@@ -966,8 +966,9 @@ impl Simulator {
 
     /// §7.4.5, §7.5, §7.8, §7.10: the row `e` selects from a collection
     /// whose elements are arrays (`q[1]` of `int q[$][$]` or `row_t q[$]`),
-    /// read now as a pattern nested like its remaining dimensions. None, with
-    /// no select evaluated, when `e` is no such row.
+    /// or that whole collection (`q`), read now as a pattern nested like its
+    /// remaining dimensions. None, with no select evaluated, when `e` is
+    /// neither.
     fn capture_collection_row(
         &mut self,
         e: &Expression,
@@ -976,7 +977,7 @@ impl Simulator {
         use crate::compiler::elaborate::Dim;
         let (root, selects) = Self::split_row_selects(e);
         let named = matches!(root.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_));
-        if selects.is_empty() || !named {
+        if !named {
             return None;
         }
         let name = self
@@ -984,7 +985,7 @@ impl Simulator {
             .or_else(|| self.pending_coll_dst(&root))
             .or_else(|| self.flat_member_name(&root))?;
         let dims = self.root_coll_shape(&name)?.dims.clone();
-        if selects.len() >= dims.len() || dims.iter().all(|d| matches!(d, Dim::Fixed(_))) {
+        if dims.len() < 2 || selects.len() >= dims.len() || dims.iter().all(|d| matches!(d, Dim::Fixed(_))) {
             return None;
         }
         let dt = self
