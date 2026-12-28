@@ -8396,11 +8396,13 @@ fn check_nonansi_ports_declared(
 
 /// §10.9: an ordered assignment pattern for a struct has one item per member,
 /// and for a PACKED ARRAY one per element of its outer dimension (`bit [2:0][3:0]
-/// x = '{1, 2};` is an error). A single packed dimension is a scalar vector,
-/// not an array, and an unpacked-array typedef (e.g. `logic[3:0] qt [2]`)
-/// resolves to that vector, so only multi-dimensional packed types are
-/// checked here. Module-level declarations only; a pattern with a replication
-/// or a non-ordered item is left alone.
+/// x = '{1, 2};` and `bit [3:0] x = '{1, 0, 1};` are errors). A variable whose
+/// TYPE is an UNPACKED array (an unpacked dimension on the type or its
+/// typedef, e.g. `quad_t q1 = '{4'b000x, 4'b1111};` with
+/// `typedef logic[3:0] quad_t[2]`) counts its UNPACKED elements, not its
+/// packed vector width, so the packed-width check is skipped for it.
+/// Module-level declarations only; a pattern with a replication or a
+/// non-ordered item is left alone.
 fn check_pattern_counts(
     unit_typedefs: &HashMap<&str, &DataType>,
     items: &[ModuleItem],
@@ -8408,12 +8410,15 @@ fn check_pattern_counts(
     is_top: bool,
     errs: &mut Vec<String>,
 ) {
-    let mut local_typedefs: Option<HashMap<&str, &DataType>> = None;
+    let mut local_typedefs: Option<HashMap<&str, &TypedefDeclaration>> = None;
     for it in items {
         let ModuleItem::DataDeclaration(d) = it else {
             continue;
         };
-        let dt: &DataType = match &d.data_type {
+        // Whether the declared type is an unpacked array. A module-local
+        // typedef carries its unpacked dims on the typedef declaration
+        // (`typedef logic[3:0] quad_t[2]`), which the bare data_type loses.
+        let dt: (&DataType, bool) = match &d.data_type {
             DataType::TypeReference {
                 name, dimensions, ..
             } if name.scopes.is_empty() && dimensions.is_empty() => {
@@ -8421,21 +8426,24 @@ fn check_pattern_counts(
                     let mut m = HashMap::default();
                     for item in items {
                         if let ModuleItem::TypedefDeclaration(t) = item {
-                            m.entry(t.name.name.as_str()).or_insert(&t.data_type);
+                            m.entry(t.name.name.as_str()).or_insert(&**t);
                         }
                     }
                     m
                 });
-                match locals
-                    .get(name.name.name.as_str())
-                    .or_else(|| unit_typedefs.get(name.name.name.as_str()))
-                {
-                    Some(t) => t,
-                    None => continue,
-                }
+                let (td, unpacked) = match locals.get(name.name.name.as_str()) {
+                    Some(td) => (&td.data_type, !td.dimensions.is_empty()),
+                    None => {
+                        match unit_typedefs.get(name.name.name.as_str()) {
+                            Some(t) => (*t, false),
+                            None => continue,
+                        }
+                    }
+                };                (td, unpacked)
             }
-            dt => dt,
+            dt => (dt, false),
         };
+        let (dt, unpacked_array) = dt;
         let want: Option<i64> = match dt {
             DataType::Struct(su)
                 if matches!(su.kind, xezim_core::ast::types::StructUnionKind::Struct)
@@ -8445,13 +8453,12 @@ fn check_pattern_counts(
             }
             // The outer packed dimension of a PACKED ARRAY; its bounds are
             // constant in the top module, where parameters are known by their
-            // own names. A single packed dimension is a scalar vector, not an
-            // array of bits, so a pattern count must not be checked against it
-            // (an unpacked-array typedef such as `logic[3:0] qt [2]` resolves
-            // to `IntegerVector{dimensions:[3:0]}` and its 2-element pattern
-            // would be wrongly rejected as 4).
+            // own names. Skipped for an UNPACKED-array variable (including an
+            // unpacked-array typedef such as `logic[3:0] quad_t[2]`, whose
+            // `quad_t q1 = '{4'b000x, 4'b1111}` pattern counts its two unpacked
+            // rows, not the packed width 4).
             DataType::IntegerVector { dimensions, .. }
-                if is_top && dimensions.len() >= 2 =>
+                if is_top && !unpacked_array && !dimensions.is_empty() =>
             {
                 match dimensions.first() {
                     Some(PackedDimension::Range { left, right, .. }) => {
