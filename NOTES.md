@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- Compiled class methods follow indexed virtual interface bindings, copy
+  and rebind handles, and read or update interface signals (§25.9). Packed
+  element writes, literal array slice assignments, real accumulators and
+  bare `randomize()` calls also stay in bytecode for supported shapes.
+
 - Associative arrays preserve nested struct defaults, copy associative
   members by value and share storage between union fields. Wide indices
   retain their high bits, and X/Z conversion follows the declared index
