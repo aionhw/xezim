@@ -1628,6 +1628,7 @@ impl<'a> BytecodeCompiler<'a> {
         func: &Expression,
         args: &[Expression],
     ) -> Option<RegId> {
+        let skip_delegation = std::mem::take(&mut self.skip_call_delegation);
         let name = match &func.kind {
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                 Some(h.path[0].name.name.clone())
@@ -1873,7 +1874,31 @@ impl<'a> BytecodeCompiler<'a> {
                 && input_only_scalar
                 && arity_le
                 && (hier_scope.is_some() || has_string_port || !fn_pure(self))
+                && !skip_delegation
             {
+                // §13.4: where the call runs exactly once, in order
+                // (`impure_inline_ok`), a function with effects inlines
+                // (module writes compile as the caller's own stores), which
+                // is far cheaper than re-entering the interpreter. Try that
+                // first; a body the inliner cannot take is delegated as
+                // before.
+                if self.impure_inline_ok
+                    && !self.comb_block
+                    && !self.method_mode
+                    && hier_scope.is_none()
+                    && !has_string_port
+                {
+                    let start = self.insns.len();
+                    let first_reg = self.next_reg;
+                    let saved_bail = self.bail_reason;
+                    self.skip_call_delegation = true;
+                    if let Some(r) = self.compile_pure_call(func, args) {
+                        return Some(r);
+                    }
+                    self.truncate_insns(start);
+                    self.next_reg = first_reg;
+                    self.bail_reason = saved_bail;
+                }
                 let call_start = self.insns.len();
                 let call_next = self.next_reg;
                 let mut ok = true;
@@ -2314,7 +2339,21 @@ impl<'a> BytecodeCompiler<'a> {
                 ));
                 continue;
             }
+            // §13.5.2: a `ref` actual that is a register-backed local (a
+            // block local, or a formal or local of an enclosing inlined body)
+            // is copied in and written back like a signal actual. The pure
+            // check above keeps the callee from naming it any other way, and
+            // `ref_actuals_may_overlap` from reaching it through a second
+            // writable actual, so the alias is unobservable during the call.
+            let local_ref = matches!(&a.kind, ExprKind::Ident(h)
+                    if self.local_var_reg_of(h).is_some()
+                        && !self.local_var_is_string.contains(&h.path[0].name.name)
+                        && !self.local_var_is_real.contains(&h.path[0].name.name))
+                && p.dimensions.is_empty()
+                && !self.decl_is_string(&p.data_type, Some(&name))
+                && !self.decl_is_real(&p.data_type, Some(&name));
             if matches!(p.direction, PortDirection::Ref)
+                && !local_ref
                 && (matches!(&a.kind, ExprKind::Ident(h) if self.local_var_reg_of(h).is_some())
                     || self.expr_to_signal_id(a).is_none())
             {
