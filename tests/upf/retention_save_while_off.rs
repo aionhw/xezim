@@ -101,6 +101,10 @@ set_retention_control r0 -domain PD_SW -save_signal {save high} -restore_signal 
 "#;
 
 fn run(source: &str) -> String {
+    run_with(source, INTENT)
+}
+
+fn run_with(source: &str, intent: &str) -> String {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "xezim_upf_save_off_{}_{}",
@@ -109,7 +113,7 @@ fn run(source: &str) -> String {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("repro.sv"), source).unwrap();
-    std::fs::write(dir.join("repro.upf"), INTENT).unwrap();
+    std::fs::write(dir.join("repro.upf"), intent).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
         .current_dir(&dir)
         .args([
@@ -142,4 +146,43 @@ fn without_a_save_while_off_the_earlier_copy_is_restored() {
     let text = run(SOURCE_WITHOUT_SAVE_WHILE_OFF);
     assert!(text.contains("R:restore        q=0011"), "{text}");
     assert!(text.contains("R:restore again  q=0011"), "{text}");
+}
+
+/// `SOURCE` with a save condition `en` on the retention strategy; `en_off` drops
+/// it just before the save that arrives while the domain is off.
+fn with_condition(en_off: bool) -> (String, String) {
+    let mut source = SOURCE
+        .replace("input logic restore,", "input logic restore, input logic en,")
+        .replace("save = 0, restore = 0;", "save = 0, restore = 0, en = 1;");
+    if en_off {
+        source = source.replace(
+            "pulse_save; `SHOW(\"save while off\");",
+            "en = 0; pulse_save; `SHOW(\"save while off\");",
+        );
+    }
+    let intent = INTENT.replace(
+        "-restore_signal {restore high}",
+        "-restore_signal {restore high} -save_condition {en}",
+    );
+    (source, intent)
+}
+
+/// IEEE 1801-2024 §9.7.4, 2015 and 2018 §9.7.2: the retained value is corrupted
+/// when the domain is off and the save signal is active AND the save condition
+/// is true. With the condition true the save while off destroys the copy.
+#[test]
+fn a_save_while_off_with_a_true_condition_destroys_the_saved_copy() {
+    let (source, intent) = with_condition(false);
+    let text = run_with(&source, &intent);
+    assert!(text.contains("R:save 3 wr 4    q=0100"), "{text}");
+    assert!(text.contains("R:restore        q=xxxx"), "{text}");
+}
+
+/// With the save condition false, the save while off leaves the earlier copy.
+#[test]
+fn a_save_while_off_with_a_false_condition_keeps_the_saved_copy() {
+    let (source, intent) = with_condition(true);
+    let text = run_with(&source, &intent);
+    assert!(text.contains("R:save 3 wr 4    q=0100"), "{text}");
+    assert!(text.contains("R:restore        q=0011"), "{text}");
 }
