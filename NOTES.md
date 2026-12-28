@@ -60,6 +60,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A UPF retention strategy with no save, restore or condition control now reads X on the retained register while its domain is off and returns the power-down value at power-up, as the controlled form already did; it used to freeze the value (IEEE 1801 §6.49, aionhw/xezim-core#745).
 - An enum coverpoint's automatic bins are one per named constant (§19.5.3):
   sampling one of three values reports 33.33% (not 64 bins over the base
   type's width), `option.auto_bin_max` no longer caps an enum coverpoint,
