@@ -3133,7 +3133,10 @@ impl Simulator {
                 return Some(aliased);
             }
         }
-        None
+        // §23.6: `top.i.cb` and `$root.top.i.cb` are `i.cb`, whose key does
+        // not carry the top module's name.
+        Self::rooted_clocking_key(&self.module, segs)
+            .filter(|key| self.clocking_meta.contains_key(key))
     }
 
     /// §14.3, §7.2: a dotted path that names a clockvar followed by members
@@ -3309,38 +3312,120 @@ impl Simulator {
         if self.clocking_array_leaves.is_empty() {
             return None;
         }
-        let leaf = match &base.kind {
-            ExprKind::MemberAccess(bx_member_access31) => { let member = &bx_member_access31.member; member.name.as_str() },
+        let mut inner = base;
+        while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &inner.kind {
+            inner = expr;
+        }
+        let leaf = match &inner.kind {
+            ExprKind::MemberAccess(m) => m.member.name.as_str(),
             ExprKind::Ident(h) => h.path.last()?.name.name.as_str(),
             _ => return None,
         };
         if !self.clocking_array_leaves.contains(leaf) {
             return None;
         }
-        let segs = Self::flatten_member_path(base)?;
-        let (leaf, owner) = segs.split_last()?;
-        let owner: Vec<&str> = owner.iter().map(String::as_str).collect();
-        let cb = self.resolve_clocking_key(&owner)?;
-        // Samples are keyed by the clocking-visible name, which for a block
-        // of an instance is the net's path (`bus.ready[0]`).
-        let prefix = format!("{}[", leaf);
-        let is_elem_of = |k: &str| k.rsplit('.').next().is_some_and(|l| l.starts_with(&prefix));
-        if !self
-            .clocking_snapshots
-            .get(&cb)?
-            .keys()
-            .any(|k| is_elem_of(k))
+        let (array, mut indices, exact) = self.clocking_array_chain(base)?;
+        indices.push(index);
+        // `cb.v[1][2]` on a one-dimensional array is a bit of element 1: the
+        // caller takes it from that element's sample.
+        if exact
+            && indices.len() == array.dims + 1
+            && let ExprKind::Index { expr: elem, index: last } = &base.kind
+            && self.module.packed_struct_fields.contains_key(array.net.as_str())
         {
+            // A bit of a packed structure, numbered down to 0 (§7.2.1).
+            let sampled = self.clocking_array_elem_read(elem, last)?;
+            let bit = self.eval_expr(index);
+            return Some(match bit.to_i64().filter(|_| !bit.has_xz()) {
+                Some(i) if (0..i64::from(sampled.width)).contains(&i) => {
+                    sampled.range_select(i as usize, i as usize)
+                }
+                _ => Value::all_x(1),
+            });
+        }
+        if !exact || indices.len() != array.dims {
             return None;
         }
-        let iv = self.eval_expr(index);
-        let i = iv.to_i64().filter(|_| !iv.has_xz())?;
-        let elem = format!("{}{}]", prefix, i);
-        self.clocking_snapshots
-            .get(&cb)?
+        let mut select = String::new();
+        for index in indices {
+            use std::fmt::Write as _;
+            let iv = self.eval_expr(index);
+            let i = iv.to_i64().filter(|_| !iv.has_xz())?;
+            let _ = write!(select, "[{i}]");
+        }
+        if let Some(v) = self
+            .clocking_snapshots
+            .get(&array.cb)
+            .and_then(|snap| snap.get(&format!("{}{select}", array.vis)))
+        {
+            return Some(v.clone());
+        }
+        // Before the first clocking event the element holds its type's
+        // default, as the hidden sample does.
+        let hidden = array.sample() + &select;
+        let &id = self.signal_name_to_id.get(hidden.as_str())?;
+        Some(self.signal_table[id].clone())
+    }
+
+    /// §14.3, §7.2: a member of a packed-structure element of an array
+    /// clocking input (`cb.v[1].x`), taken from the element's sample.
+    pub(super) fn clocking_array_member_read(&mut self, e: &Expression) -> Option<Value> {
+        if self.clocking_array_leaves.is_empty() {
+            return None;
+        }
+        // The path split at the array element: the element, and the member
+        // names after it.
+        let mut members: Vec<&str> = Vec::new();
+        let mut cur = e;
+        while let ExprKind::MemberAccess(m) = &cur.kind {
+            members.push(&m.member.name);
+            cur = &m.expr;
+        }
+        let elem = match &cur.kind {
+            ExprKind::Index { .. } => cur.clone(),
+            ExprKind::Ident(h) if members.is_empty() => {
+                let at = h.path.iter().rposition(|s| !s.selects.is_empty())?;
+                members.extend(h.path[at + 1..].iter().rev().map(|s| s.name.name.as_str()));
+                let mut base = (**h).clone();
+                base.path.truncate(at + 1);
+                let selects = std::mem::take(&mut base.path[at].selects);
+                base.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                base.cached_resolved_name = crate::ast::cache::NameCache::new();
+                let base = Expression::new(ExprKind::Ident(Box::new(base)), e.span);
+                selects.into_iter().fold(base, |expr, index| {
+                    Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(expr),
+                            index: Box::new(index),
+                        },
+                        e.span,
+                    )
+                })
+            }
+            _ => return None,
+        };
+        if members.is_empty() {
+            return None;
+        }
+        let ExprKind::Index { expr: base, index } = &elem.kind else {
+            return None;
+        };
+        let (array, _, _) = self.clocking_array_chain(base)?;
+        let sampled = self.clocking_array_elem_read(base, index)?;
+        members.reverse();
+        let member = members.join(".");
+        let &(_, off, w) = self
+            .module
+            .packed_struct_fields
+            .get(array.net.as_str())?
             .iter()
-            .find(|(k, _)| k.rsplit('.').next() == Some(elem.as_str()))
-            .map(|(_, v)| v.clone())
+            .find(|(m, _, _)| *m == member)?;
+        if w == 0 || off + w > sampled.width {
+            return None;
+        }
+        let mut v = sampled.range_select((off + w - 1) as usize, off as usize);
+        v.is_signed = self.struct_member_signed(&array.net, &member);
+        Some(v)
     }
 
     pub(super) fn try_clocking_signal_read(&self, segs: &[&str]) -> Option<Value> {

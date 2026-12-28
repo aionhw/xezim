@@ -2811,6 +2811,18 @@ impl Simulator {
             self.edge_dispatch_phase = "active";
             let _ = self.drain_edge_cascade(cascade_limit);
         }
+        // §16.5, §14.13: the assertions clocked by a clocking input tick now
+        // that the blocks have sampled, still in the Observed region.
+        self.sva_observed_samples();
+        if self.finished {
+            return;
+        }
+        if std::mem::take(&mut self.seq_monitor_wake) {
+            self.check_edges();
+            if self.finished {
+                return;
+            }
+        }
         // §14.13: now that this edge's NBA updates have committed and the
         // clocking input snapshots are refreshed, resume the clocking-event
         // waiters (`@(cb)` / `##N`) that fired this slot — in the Reactive

@@ -980,6 +980,9 @@ impl Simulator {
             self.edge_dispatch_phase = saved;
             let _ = self.drain_edge_cascade(self.cascade_limit);
         }
+        if self.vpi_observes_slot() {
+            self.sva_observed_samples();
+        }
         // §4.5: the Observed region, where the slot's `#0` reports mature,
         // comes before the Reactive one. In the delta a slot-end callback
         // opened they mature once its Active region set is empty, before a
@@ -1029,10 +1032,13 @@ impl Simulator {
     /// evaluated: cocotb ends a test from the value-change callback of an
     /// edge, and that edge's Observed region never comes.
     fn vpi_observed(&mut self) {
-        if self.finished || self.sva_preponed_slot != Some(self.time) {
-            return;
+        if self.vpi_observes_slot() {
+            self.sva_observed();
         }
-        self.sva_observed();
+    }
+
+    fn vpi_observes_slot(&self) -> bool {
+        !self.finished && self.sva_preponed_slot == Some(self.time)
     }
 
     /// §4.4.2: the Observed region of a delta in whose slot a cbNBASynch or

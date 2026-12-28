@@ -2893,6 +2893,58 @@ impl Simulator {
         }
     }
 
+    /// §14.13, §6.8: the level each clocking block's clock has before time 0,
+    /// which its first change is judged against. A declaration's initializer
+    /// (`bit clk`, `logic clk = 1`) is no event, so the block takes no sample
+    /// for it. An input port or a net renamed to its source starts from its
+    /// own value, as at an `@` on it (`record_time0_port_edges`). Runs before
+    /// the time-0 settle.
+    pub(super) fn capture_clocking_levels(&mut self) {
+        if self.clocking_meta.is_empty() {
+            return;
+        }
+        let top = format!("{}.", self.module.name);
+        let ports: Vec<(&str, usize, u8)> = self
+            .module
+            .input_port_actuals
+            .iter()
+            .filter_map(|port| {
+                let ExprKind::Ident(h) = &port.actual().kind else {
+                    return None;
+                };
+                let id = self.resolve_read_name(&self.resolve_hier_name(h), &top)?;
+                let real = self.signal_real.get(id).copied().unwrap_or(false);
+                let kind = if real || self.port_starts_at_zero(port) { 2 } else { 1 };
+                let inst = Self::port_formal_inst(port.formal());
+                Some((inst.strip_prefix(top.as_str()).unwrap_or(inst), id, kind))
+            })
+            .collect();
+        let mut levels = Vec::with_capacity(self.clocking_meta.len());
+        for (cb, (clk, _)) in &self.clocking_meta {
+            let Some(&id) = self.signal_name_to_id.get(clk.as_str()) else {
+                continue;
+            };
+            let block = match &self.default_clocking_cb {
+                Some(named) if cb.starts_with("__xz_default_clocking") => named,
+                _ => cb,
+            };
+            let inst = block
+                .rsplit_once('.')
+                .and_then(|(scope, _)| self.scopes_to_instance(scope).last())
+                .unwrap_or_default();
+            let kind = ports
+                .iter()
+                .find(|(i, p, _)| *p == id && *i == inst)
+                .map_or_else(|| self.alias_t0_kind(clk, id), |(_, _, kind)| *kind);
+            let level = match kind {
+                0 => Self::clocking_level(&self.signal_table[id]),
+                kind => Self::clocking_level(&Self::alias_t0_prev_wide(kind, 1)),
+            };
+            levels.push((cb.clone(), level));
+        }
+        self.clocking_prev_clock.extend(levels);
+    }
+
     /// §23.3.3, §10.3.3, §9.4.2: note the time-0 update of each input port
     /// whose reads were renamed to a whole actual signal, and of each name
     /// collapsed onto another signal's id, and wake the edge blocks that
