@@ -821,7 +821,7 @@ impl Simulator {
         }
         if let ExprKind::Binary { op, left, right } = &Self::unparen(e).kind
             && matches!(op, BinaryOp::Eq | BinaryOp::CaseEq | BinaryOp::Neq | BinaryOp::CaseNeq)
-            && let Some([(lv, lo, w), (rv, ro, _)]) =
+            && let Some([(lv, lo, w, _), (rv, ro, _, _)]) =
                 self.csp_disjoint_ranges(csp, left, right, &scan_env, &mut konst)
             && csp.vars.len() + 2 * w as usize <= MAX_VARS
         {

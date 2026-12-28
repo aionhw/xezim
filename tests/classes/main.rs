@@ -273,6 +273,7 @@ mod randomize_wide_sets;
 mod randomize_wide_open;
 mod randomize_shift_mask_wide_peer;
 mod rand_masked_eq_variable_mask;
+mod rand_complement_mask;
 mod randomize_inside_range;
 mod rand_inline_bitand_bool;
 mod rand_logequiv_decode_table;
