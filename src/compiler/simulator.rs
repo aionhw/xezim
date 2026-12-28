@@ -363,7 +363,9 @@ thread_local! {}
 // `int'(x)` as an operand of a shift has the width of its target type (§6.24.1).
 // 5f54: selects of members and class properties take their declared ranges, widths and signs, and a
 // local or a formal hides a design signal of its name (§7.4.1, §8.5, §11.8.1, §13.4).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f54;
+// 5f7a: `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to `Insn::RealMath`
+// (§20.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f7a;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -931,7 +933,9 @@ macro_rules! write_sig {
 // the top-level instance it sits in.
 // §11.5.1: a part-select target whose bounds do not fold is not compiled.
 // §7.4.1, §11.8.1: a member reached through an element select has its declared range, width and sign.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T5";
+// §20.5: `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to `Insn::RealMath`,
+// and the two-state lowering reads the bit conversions' operands as bits.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5R1";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
