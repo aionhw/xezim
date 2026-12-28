@@ -1004,3 +1004,4 @@ mod struct_nonblocking_collections;
 mod struct_argument_collections;
 mod struct_member_struct_arrays;
 mod struct_comparison;
+mod struct_pattern_items;
