@@ -8395,10 +8395,12 @@ fn check_nonansi_ports_declared(
 }
 
 /// §10.9: an ordered assignment pattern for a struct has one item per member,
-/// and for a packed array one per element of its outer dimension
-/// (`bit [2:0][3:0] x = '{1, 2};` and `struct packed {int x; shortint y;
-/// byte z;} s = '{1, 2};` are errors). Module-level declarations only; a
-/// pattern with a replication or a non-ordered item is left alone.
+/// and for a PACKED ARRAY one per element of its outer dimension (`bit [2:0][3:0]
+/// x = '{1, 2};` is an error). A single packed dimension is a scalar vector,
+/// not an array, and an unpacked-array typedef (e.g. `logic[3:0] qt [2]`)
+/// resolves to that vector, so only multi-dimensional packed types are
+/// checked here. Module-level declarations only; a pattern with a replication
+/// or a non-ordered item is left alone.
 fn check_pattern_counts(
     unit_typedefs: &HashMap<&str, &DataType>,
     items: &[ModuleItem],
@@ -8441,21 +8443,30 @@ fn check_pattern_counts(
             {
                 Some(su.members.iter().map(|m| m.declarators.len() as i64).sum())
             }
-            // The outer packed dimension; its bounds are constant in the top
-            // module, where parameters are known by their own names.
-            DataType::IntegerVector { dimensions, .. } if is_top => match dimensions.first() {
-                Some(PackedDimension::Range { left, right, .. }) => {
-                    let p = Some(&elab.parameters);
-                    match (
-                        xezim_core::elaborate::const_eval_i64_with_params(left, p),
-                        xezim_core::elaborate::const_eval_i64_with_params(right, p),
-                    ) {
-                        (Some(l), Some(r)) => Some((l - r).abs() + 1),
-                        _ => None,
+            // The outer packed dimension of a PACKED ARRAY; its bounds are
+            // constant in the top module, where parameters are known by their
+            // own names. A single packed dimension is a scalar vector, not an
+            // array of bits, so a pattern count must not be checked against it
+            // (an unpacked-array typedef such as `logic[3:0] qt [2]` resolves
+            // to `IntegerVector{dimensions:[3:0]}` and its 2-element pattern
+            // would be wrongly rejected as 4).
+            DataType::IntegerVector { dimensions, .. }
+                if is_top && dimensions.len() >= 2 =>
+            {
+                match dimensions.first() {
+                    Some(PackedDimension::Range { left, right, .. }) => {
+                        let p = Some(&elab.parameters);
+                        match (
+                            xezim_core::elaborate::const_eval_i64_with_params(left, p),
+                            xezim_core::elaborate::const_eval_i64_with_params(right, p),
+                        ) {
+                            (Some(l), Some(r)) => Some((l - r).abs() + 1),
+                            _ => None,
+                        }
                     }
+                    _ => None,
                 }
-                _ => None,
-            },
+            }
             _ => None,
         };
         let Some(want) = want else {
