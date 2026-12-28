@@ -731,6 +731,23 @@ impl Simulator {
             .or_else(|| self.class_prop_struct_of(probe).map(DataType::Struct))
             .or_else(|| self.struct_elem_type(probe).map(DataType::Struct))
             .or_else(|| self.context_struct_type(context))?;
+        // §11.4.11: a whole associative-array variable (`map_t mr;`) is an
+        // aggregate operand. Build its Assoc snapshot (top-level keys + elem
+        // default) rather than a flat scalar, so an ambiguous conditional
+        // yields an empty default and a whole-collection copy clears stale
+        // entries. A member-array/`<%d>.m` assoc already routed through
+        // `snapshot_declared_member`; reach only whole bare assoc variables.
+        if let Some(n) = name.as_deref()
+            && self.module.associative_arrays.contains_key(n)
+            && self.flat_member_name(probe).is_some()
+        {
+            use crate::ast::types::UnpackedDimension as UD;
+            let ud = [UD::Associative {
+                data_type: None,
+                span: e.span,
+            }];
+            return Some(self.snapshot_declared_member(e, &dt, &ud, None));
+        }
         let dynamic = name
             .as_ref()
             .is_some_and(|n| self.has_dynamic_array(n));

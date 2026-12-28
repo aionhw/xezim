@@ -2775,7 +2775,16 @@ impl Simulator {
                 if !h.path[0].selects.is_empty() && self.indexed_colls_live() {
                     return self.selected_ident_coll_name(expr);
                 }
-                self.instance_assoc_member(&h.path[0].name.name)
+                let name = &h.path[0].name.name;
+                // A conditional-aggregate result temp (`__xz_cond_aggregate_*`)
+                // holds an associative-array value; resolve it as one so a
+                // whole-collection copy clears the target's stale entries.
+                if name.starts_with("__xz_cond_aggregate")
+                    && self.module.associative_arrays.contains_key(name)
+                {
+                    return Some(name.clone());
+                }
+                self.instance_assoc_member(name)
             }
             // Flattened `obj.member` as a 2-segment hierarchical Ident.
             ExprKind::Ident(h) if h.path.len() == 2 => {
