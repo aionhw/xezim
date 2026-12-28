@@ -1101,7 +1101,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// `logic signed [1:0] k` stored to `v[4:-1]`, where only `v[0]` may
     /// change. A signed base below 64 bits is widened to 64 bits first, and
     /// rebased with a signed 64-bit label, so both bounds keep their signed
-    /// values. A 32-bit base into a vector whose low label is 0 needs neither.
+    /// values, including a negative int indexing a zero-based vector.
     pub(super) fn rebased_part_base(
         &mut self,
         hier: &HierarchicalIdentifier,
@@ -1112,7 +1112,6 @@ impl<'a> BytecodeCompiler<'a> {
         if self.expr_signedness(base) != Some(true)
             || w == 0
             || w >= 64
-            || (w == 32 && self.declared_low_bound(hier) == 0)
         {
             return self.emit_rebased_index(hier, idx_reg);
         }

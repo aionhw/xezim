@@ -4487,12 +4487,17 @@ impl Simulator {
                     // window is written. Converting the bounds to u32 first
                     // wrapped -1 to 4294967295 and dropped the whole write.
                     let (low_i, high_i) = (hi.min(lo), hi.max(lo));
-                    if oob_write_discard(high_i, low_i, self.signal_widths[*sig_id]) || high_i < 0 {
+                    let width = self.signal_widths[*sig_id];
+                    if oob_write_discard(high_i, low_i, width)
+                        || high_i < 0 || low_i >= i64::from(width) || width == 0
+                    {
                         pc += 1;
                         continue;
                     }
-                    let below = (-low_i).max(0) as u32;
-                    let (low, high) = (low_i.max(0) as u32, high_i.min(u32::MAX as i64) as u32);
+                    // Bound the temporary allocation by the destination width.
+                    let below = low_i.saturating_neg().clamp(0, u32::MAX as i64) as u32;
+                    let low = low_i.max(0) as u32;
+                    let high = high_i.min(i64::from(width) - 1) as u32;
                     let w = high - low + 1;
                     let mut val = if below > 0 {
                         self.vm_regs[*val_reg as usize]
@@ -5143,12 +5148,17 @@ impl Simulator {
                     // window is written. Converting the bounds to u32 first
                     // wrapped -1 to 4294967295 and dropped the whole write.
                     let (low_i, high_i) = (hi.min(lo), hi.max(lo));
-                    if oob_write_discard(high_i, low_i, self.signal_widths[*sig_id]) || high_i < 0 {
+                    let width = self.signal_widths[*sig_id];
+                    if oob_write_discard(high_i, low_i, width)
+                        || high_i < 0 || low_i >= i64::from(width) || width == 0
+                    {
                         pc += 1;
                         continue;
                     }
-                    let below = (-low_i).max(0) as u32;
-                    let (low, high) = (low_i.max(0) as u32, high_i.min(u32::MAX as i64) as u32);
+                    // Bound the temporary allocation by the destination width.
+                    let below = low_i.saturating_neg().clamp(0, u32::MAX as i64) as u32;
+                    let low = low_i.max(0) as u32;
+                    let high = high_i.min(i64::from(width) - 1) as u32;
                     let w = high - low + 1;
                     let mut val = if below > 0 {
                         self.vm_regs[*val_reg as usize]
