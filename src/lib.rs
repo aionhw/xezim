@@ -284,6 +284,7 @@ fn design_cache_key_for(
     hash.text("nested-definitions-array-ports-resistive-drivers-v1");
     hash.text("nested-interface-clocks-constant-members-array-conditionals-v1");
     hash.text("constant-arithmetic-and-associative-keys-v1");
+    hash.text("event-actuals-v1");
     // §7.4.2, §8.9: a static class array records the direction of every dimension.
     hash.text("declared-queries-and-conditional-types-v1");
     // Annex E: modules carry the delay mode of their `delay_mode_*` directive.
