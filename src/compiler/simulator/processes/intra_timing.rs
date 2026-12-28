@@ -612,6 +612,7 @@ impl Simulator {
                                 slow: Some(Box::new(NbaSlow {
                                     specialization: self.current_spec.clone(),
                                     elements: None,
+                                    struct_pattern: None,
                                     lhs: None,
                                     static_key: Some(key),
                                     static_slice: None,
@@ -847,6 +848,67 @@ impl Simulator {
         }
     }
 
+    /// The struct value `e` (a call, a pattern, `q.pop_back()`) stored now as a
+    /// struct of type `su` would be, read back as a pattern of its members.
+    fn snapshot_struct_value(
+        &mut self,
+        e: &Expression,
+        su: &StructUnionType,
+        slots: &mut Vec<u64>,
+    ) -> Expression {
+        const ITEM: &str = "__xz_pattern_item__";
+        self.reset_scratch_struct(ITEM, su);
+        self.assign_pattern_or_leaf(ITEM, &DataType::Struct(su.clone()), e);
+        self.snapshot_struct(ITEM, su, e.span, slots)
+    }
+
+    /// §7.2.1, §10.4.2: the value of `lvalue <= rvalue` read now, when the
+    /// target is an unpacked struct with queue, dynamic or associative
+    /// members, or an array of them: a pattern of the captured members and the
+    /// statement that frees them. `None`, with nothing read, for another target.
+    pub(in crate::compiler::simulator) fn capture_nba_struct(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> Option<(Expression, Option<Statement>)> {
+        let in_object = !self.no_class_objects() && self.chain_may_name_struct_prop(lvalue);
+        if !in_object && !self.root_may_hold_struct(lvalue) {
+            return None;
+        }
+        let mut target = None;
+        if in_object {
+            target = self
+                .class_struct_nba_target(lvalue)
+                .or_else(|| self.class_nested_struct_read(lvalue));
+        }
+        if target.is_none() && self.root_may_hold_struct(lvalue) {
+            target = self
+                .flat_member_name(lvalue)
+                .and_then(|name| self.struct_copy_target(name).1);
+        }
+        let mut rhs = Self::unparen(rvalue);
+        let Some(su) = target else {
+            // A whole array of such structs is captured from a plain name.
+            return self.delayed_struct_collections_snapshot(rhs, rhs.span);
+        };
+        if !self.struct_has_collection_member(&su) {
+            return None;
+        }
+        let selected;
+        if matches!(rhs.kind, ExprKind::Conditional { .. })
+            && let Some(e) = self.selected_aggregate_rhs(Some(lvalue), rhs)
+        {
+            selected = e;
+            rhs = &selected;
+        }
+        if let Some(captured) = self.delayed_struct_collections_snapshot(rhs, rhs.span) {
+            return Some(captured);
+        }
+        let mut slots = Vec::new();
+        let captured = self.snapshot_struct_value(rhs, &su, &mut slots);
+        Some((captured, Some(Self::intra_release_stmt(&slots, rhs.span))))
+    }
+
     /// §7.2.1 and §9.4.5: a struct is sampled with its collection
     /// members, including their lengths, keys and defaults.
     fn delayed_struct_collections_snapshot(
@@ -871,6 +933,8 @@ impl Simulator {
                 return None;
             }
             self.snapshot_struct_rows(&array.names, &extents, &su, span, &mut slots)
+        } else if let Some((root, su)) = self.class_struct_part_storage(expr) {
+            self.snapshot_struct(&root, &su, span, &mut slots)
         } else {
             let name = self
                 .expr_assoc_name(expr)
@@ -1409,10 +1473,7 @@ impl Simulator {
                     {
                         return self.snapshot_struct(&source, su, e.span, slots);
                     }
-                    const ITEM: &str = "__xz_pattern_item__";
-                    self.reset_scratch_struct(ITEM, su);
-                    self.assign_pattern_or_leaf(ITEM, &DataType::Struct(su.clone()), e);
-                    return self.snapshot_struct(ITEM, su, e.span, slots);
+                    return self.snapshot_struct_value(e, su, slots);
                 }
                 let val = self.intra_item_value(shape, e);
                 self.kept_item(val, e.span, slots)

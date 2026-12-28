@@ -6367,7 +6367,7 @@ impl Simulator {
     /// The storage root and type of the unpacked struct `e` selects inside an
     /// object: an element of an array property (`fa[1]`, `o.q[0]`) or a nested
     /// struct (`s.inner`).
-    fn class_struct_part_storage(
+    pub(super) fn class_struct_part_storage(
         &mut self,
         e: &Expression,
     ) -> Option<(String, crate::ast::types::StructUnionType)> {

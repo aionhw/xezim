@@ -1945,11 +1945,16 @@ impl Simulator {
     fn try_assign_collection_struct_value(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
         if !matches!(lhs.kind, ExprKind::Index { .. })
             || !Self::cond_expr_is_effect_free(lhs, false)
-            || !Self::cond_expr_is_effect_free(rhs, false)
         {
             return false;
         }
         let rhs = self.unpacked_pattern(Self::unparen(rhs));
+        // A pattern is read once, when its members are stored.
+        if !matches!(rhs.kind, ExprKind::AssignmentPattern(_))
+            && !Self::cond_expr_is_effect_free(rhs, false)
+        {
+            return false;
+        }
         if !matches!(
             rhs.kind,
             ExprKind::AssignmentPattern(_) | ExprKind::Ident(_) | ExprKind::MemberAccess(_)
@@ -1998,6 +2003,14 @@ impl Simulator {
             };
             Some(index)
         } else if self.is_associative_array(base) || assoc_row.is_some() {
+            None
+        } else if base.contains('#') && self.has_dynamic_array(base) {
+            // §7.5: an object's dynamic array; a write outside it is ignored.
+            let index = target[base.len()..].strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']')).and_then(|s| s.parse::<u64>().ok());
+            if index.is_none_or(|i| i >= self.get_queue_size(base)) {
+                return false;
+            }
             None
         } else {
             return false;

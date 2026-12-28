@@ -138,6 +138,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Copying a whole unpacked struct out of a class object (`v = c.s`,
   `v = c.arr[1]`, `v = c.s.inner`, `return s`) copies its queue, dynamic
   and associative array members. The target kept its old contents (§7.2.1, §7.6).
+- A nonblocking assignment of a whole unpacked struct (`v <= w`, `c.s <= v`,
+  `v <= f()`) updates its queue, dynamic and associative array members, with
+  the values they had when the statement ran (§7.2.1, §10.4.2).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

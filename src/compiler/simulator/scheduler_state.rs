@@ -28,6 +28,10 @@ pub(super) struct NbaSlow {
     pub(super) specialization: Option<(String, String)>,
     /// §10.10: captured elements of a whole unpacked-array assignment.
     pub(super) elements: Option<Vec<Value>>,
+    /// §7.2.1, §10.4.2: the captured value of an unpacked struct with queue,
+    /// dynamic or associative members, as a pattern, and the statement that
+    /// frees it after the store.
+    pub(super) struct_pattern: Option<Box<(Expression, Option<Statement>)>>,
     pub(super) lhs: Option<Expression>,
     /// §6.21: persistent-store key when the target is a `static` subroutine
     /// local, resolved AT SCHEDULE TIME.
