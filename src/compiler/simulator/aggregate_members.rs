@@ -7639,6 +7639,16 @@ impl Simulator {
         iv
     }
 
+    /// §7.10.1: evaluate `index`, which selects from the collection `store`.
+    /// `$` in it is that collection's last index.
+    pub(super) fn eval_coll_index(&mut self, store: &str, index: &Expression) -> Value {
+        if Self::expr_contains_dollar(index) && self.has_dynamic_array(store) {
+            self.eval_index_of_queue(store, index)
+        } else {
+            self.eval_expr(index)
+        }
+    }
+
     /// §7.10.1: use the already evaluated index, so a side effect in the
     /// select runs only once even when a retired cell is still present.
     pub(super) fn missing_leaf_default(&mut self, member: &str, base_flat: &str) -> Option<Value> {

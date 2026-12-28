@@ -4364,7 +4364,7 @@ impl Simulator {
                 if let Some(row) = first_coll_row.as_deref() {
                     if self.has_dynamic_array(row) {
                         // §7.4.6: an x/z index reads the element default.
-                        let j = self.eval_expr(index).to_i64().unwrap_or(-1);
+                        let j = self.eval_coll_index(row, index).to_i64().unwrap_or(-1);
                         // §7.10.1: past the row's size the element does not
                         // exist; a shrink leaves the old cells in the store.
                         if self
@@ -4414,7 +4414,7 @@ impl Simulator {
                         return self.assoc_read_expr(&cn, &cn, index, ctx_width);
                     }
                     // §11.5.1: an x/z index reads x.
-                    let Some(i) = self.eval_expr(index).to_index() else {
+                    let Some(i) = self.eval_coll_index(&cn, index).to_index() else {
                         return Value::new(ctx_width.max(1));
                     };
                     return self

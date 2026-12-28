@@ -1398,7 +1398,7 @@ impl Simulator {
         }
         let mut key = format!("{}#{}", handle, member);
         for (d, ix) in idxs.into_iter().enumerate() {
-            let i = self.eval_expr(ix).to_i64().unwrap_or(0);
+            let i = self.eval_coll_index(&key, ix).to_i64().unwrap_or(0);
             if let Some(b) = &bounds
                 && !(b[d].0.min(b[d].1)..=b[d].0.max(b[d].1)).contains(&i)
             {
@@ -1545,7 +1545,7 @@ impl Simulator {
                         .fixed_reduction_dimension(&row)
                         .is_some_and(|(_, _, has_rows)| has_rows))
             {
-                let i = self.eval_expr(index).to_i64().unwrap_or(0);
+                let i = self.eval_coll_index(&row, index).to_i64().unwrap_or(0);
                 return Some(format!("{}[{}]", row, i));
             }
             // §7.8: a row of a multidimensional associative array
@@ -1569,7 +1569,7 @@ impl Simulator {
         {
             return key;
         }
-        let idx_val = self.eval_expr(index);
+        let idx_val = self.eval_coll_index(&bn, index);
         let key = if self.is_associative_array(&bn) {
             self.assoc_key_str(&bn, &idx_val)
         } else {
