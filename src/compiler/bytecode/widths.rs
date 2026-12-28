@@ -540,6 +540,13 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     // §7.2.1: a packed-structure member has its declared type.
                     self.packed_member_signed(&key, &member)
+                } else if self.lookup_signal_id(h).is_none()
+                    && let Some((base, member)) = name.rsplit_once('.')
+                    && let Some(signed) = self.packed_member_signed(base, member)
+                {
+                    // The layout map above omits mixed 2-state/4-state structs,
+                    // so resolve a flattened member's declared sign directly.
+                    Some(signed)
                 } else {
                     self.named_operand_signedness(h)
                 };
