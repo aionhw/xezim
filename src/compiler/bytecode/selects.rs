@@ -896,7 +896,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.emit(Insn::Add(hi, lo, ewm1));
         self.emit(Insn::Resize(hi, 32));
         self.emit(Insn::RangeSelect(RangeSelectData::boxed(
-            dest, value, hi, lo,
+            dest, value, hi, lo, ew,
         )));
         self.insns[skip] = Insn::BranchIfFalse(valid, self.insns.len() as u32);
         Some(dest)

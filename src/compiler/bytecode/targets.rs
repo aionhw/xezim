@@ -1755,7 +1755,7 @@ impl<'a> BytecodeCompiler<'a> {
                         Box::new(Value::from_u64(hi_val as u64, 32)),
                     ));
                     let part_reg = self.alloc_reg();
-                    self.emit(Insn::RangeSelect(RangeSelectData::boxed(part_reg, val_reg, hi_reg, lo_reg)));
+                    self.emit(Insn::RangeSelect(RangeSelectData::boxed(part_reg, val_reg, hi_reg, lo_reg, pw)));
                     self.emit(Insn::Resize(part_reg, pw));
                     if !self.compile_nba_target(p, part_reg, pw) {
                         return false;
@@ -3705,7 +3705,7 @@ impl<'a> BytecodeCompiler<'a> {
                         Box::new(Value::from_u64(hi_val as u64, 32)),
                     ));
                     let part_reg = self.alloc_reg();
-                    self.emit(Insn::RangeSelect(RangeSelectData::boxed(part_reg, val_reg, hi_reg, lo_reg)));
+                    self.emit(Insn::RangeSelect(RangeSelectData::boxed(part_reg, val_reg, hi_reg, lo_reg, pw)));
                     self.emit(Insn::Resize(part_reg, pw));
                     if !self.compile_blocking_target(p, part_reg, pw) {
                         return false;

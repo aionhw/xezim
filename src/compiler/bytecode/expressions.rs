@@ -1863,7 +1863,7 @@ impl<'a> BytecodeCompiler<'a> {
                             let hi_reg = self.alloc_reg();
                             self.emit(Insn::Add(hi_reg, lo_reg, ewm1));
                             self.emit(Insn::Resize(hi_reg, 32));
-                            self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, src, hi_reg, lo_reg)));
+                            self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, src, hi_reg, lo_reg, ew)));
                             self.insns[skip] = Insn::BranchIfFalse(valid, self.insns.len() as u32);
                             return Some(dest);
                         }
@@ -2394,7 +2394,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 rr,
                                 Box::new(Value::from_u64(phys_r as u32 as u64, 32)),
                             ));
-                            self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, base, lr, rr)));
+                            self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, base, lr, rr, 0)));
                             return Some(dest);
                         }
                         self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(
@@ -2456,7 +2456,7 @@ impl<'a> BytecodeCompiler<'a> {
                         (l, r) = (pl, pr);
                     }
                     let dest = self.alloc_reg();
-                    self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, base, l, r)));
+                    self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, base, l, r, 0)));
                     Some(dest)
                 }
                 RangeKind::IndexedUp | RangeKind::IndexedDown => {
@@ -2898,7 +2898,7 @@ impl<'a> BytecodeCompiler<'a> {
                         Box::new(Value::from_u64(lo as u64, 32)),
                     ));
                     let d = me.alloc_reg();
-                    me.emit(Insn::RangeSelect(RangeSelectData::boxed(d, src, hr, lr)));
+                    me.emit(Insn::RangeSelect(RangeSelectData::boxed(d, src, hr, lr, slice)));
                     d
                 };
                 for k in 0..full {
