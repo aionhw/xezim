@@ -9,6 +9,11 @@ use std::process::Command;
 /// Changes before 50 are left out: `--sdf` delays the first X to 0 as well,
 /// while `$sdf_annotate` runs after the net has settled.
 fn changes(tag: &str, drivers: &str) -> [String; 2] {
+    changes_of("[3:0]", tag, drivers)
+}
+
+/// As `changes`, for `wire <range> n`.
+fn changes_of(range: &str, tag: &str, drivers: &str) -> [String; 2] {
     let dir = std::env::temp_dir().join(format!("xezim_sdf_nd_{tag}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -26,7 +31,7 @@ endprimitive
 module two(output [1:0] z, input i); assign z = {{i, i}}; endmodule
 module t;
   reg s = 1; reg [1:0] v = 0; reg [3:0] w = 0;
-  wire [3:0] n;
+  wire {range} n;
   {drivers}
   // A reader that could be merged with the driver of `n`.
   wire [3:0] r; assign r = ~n;
@@ -82,6 +87,18 @@ fn a_net_driven_through_a_slice_is_delayed() {
         ("lhs", "wire x; assign {x, n} = {s, 2'b0, v};"),
     ] {
         assert_eq!(changes(tag, drivers), ["0011@110 0000@230"; 2], "{drivers}");
+    }
+}
+
+/// The delay was lost with `$sdf_annotate` when a concatenation drives a
+/// one-bit net or includes one.
+#[test]
+fn a_one_bit_net_in_a_concatenation_is_delayed() {
+    for (tag, drivers) in [
+        ("one", "assign n = {v[0]};"),
+        ("onelhs", "wire x; assign {n, x} = {v[0], s};"),
+    ] {
+        assert_eq!(changes_of("", tag, drivers), ["1@110 0@230"; 2], "{drivers}");
     }
 }
 
