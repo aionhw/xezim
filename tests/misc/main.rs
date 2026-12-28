@@ -52,6 +52,7 @@ mod comb_regvar_loop_fallback;
 mod compiled_delayed_nba;
 #[cfg(feature = "jit")]
 mod jit_real_blocks;
+mod compiled_real_conversions;
 mod compiled_realtime_expr;
 mod compiled_timed_loop;
 mod compiled_write_path_gates;

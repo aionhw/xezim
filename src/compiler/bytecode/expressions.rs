@@ -3301,11 +3301,12 @@ impl<'a> BytecodeCompiler<'a> {
                     self.emit(Insn::TimeRead(r, kind));
                     Some(r)
                 }
-                // §20.8.2: a real math function with its full operand
-                // list; each operand compiles self-determined, as the
-                // interpreter evaluates it, and is read as a real at run
-                // time (`Value::to_f64`). Any other arity stays on the
-                // interpreter.
+                // §20.8.2, §20.5: a real math function or real conversion
+                // (`$rtoi`, `$itor`, `$realtobits`, ...) with its full
+                // operand list; each operand compiles self-determined, as the
+                // interpreter evaluates it, and is read at run time as the
+                // interpreter's arm reads it (`RealMathOp`). Any other arity
+                // stays on the interpreter.
                 n if RealMathOp::from_name(n).is_some_and(|(_, k)| k == args.len())
                     && let Some(r) = self.compile_real_math(n, args) =>
                 {

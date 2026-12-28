@@ -885,7 +885,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_REAL_MATH_BYTECODE",
-        "Bytecode: set to 0 to evaluate the real math functions ($exp, $sqrt, $pow, ...) on the AST interpreter instead of the RealMath bytecode (differential A/B validation)",
+        "Bytecode: set to 0 to evaluate the real math functions ($exp, $sqrt, $pow, ...) and the real conversions ($rtoi, $itor, $realtobits, ...) on the AST interpreter instead of the RealMath bytecode (differential A/B validation)",
     ),
     (
         "XEZIM_REF_DBG",

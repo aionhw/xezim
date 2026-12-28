@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to
+  bytecode instead of calling the interpreter on every evaluation (§20.5).
+  `$bitstoreal` and `$realtobits` on the two-state executor read and write
+  the bit pattern; they converted it to and from a real value.
+
 - `foreach` checks use the nearest declaration for array dimensions and
   read-only indices. Inner blocks can reuse index names. Jump checks cover
   nested classes and distinguish sequence exits from loop control.
