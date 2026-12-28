@@ -1000,3 +1000,4 @@ mod static_struct_collection_init;
 mod constraint_and_bin_sets;
 mod struct_member_nested_collections;
 mod struct_property_copy;
+mod struct_nonblocking_collections;
