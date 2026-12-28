@@ -59,22 +59,54 @@ impl<'a> BytecodeCompiler<'a> {
     /// element in every compiled block (a read gave x, a write was lost).
     /// Widen the index to 64 bits first: `MoveResize` sign-extends a signed
     /// index and zero-extends an unsigned one, which stays out of range.
+    /// `index`, the index expression when the source gives one, is widened
+    /// the same way for any range when it is a narrow signed index that can
+    /// reach an element (`narrow_signed_reaches`).
     pub(super) fn array_operand_index(
         &mut self,
         name: String,
+        index: Option<&Expression>,
         idx_reg: RegId,
     ) -> Option<(Box<ArrayOperand>, RegId)> {
         let array = self.array_operand(name)?;
-        let lowest = match array.as_ref() {
-            ArrayOperand::Dense { lo, hi, .. } => (*lo).min(*hi),
-            ArrayOperand::Named(name) => self.arrays.get(name).map_or(0, |&(lo, hi, _)| lo.min(hi)),
+        let (lowest, highest) = match array.as_ref() {
+            ArrayOperand::Dense { lo, hi, .. } => ((*lo).min(*hi), (*lo).max(*hi)),
+            ArrayOperand::Named(name) => self
+                .arrays
+                .get(name)
+                .map_or((0, 0), |&(lo, hi, _)| (lo.min(hi), lo.max(hi))),
         };
-        if lowest >= 0 {
+        if lowest >= 0 && !index.is_some_and(|e| self.narrow_signed_reaches(e, lowest, highest)) {
             return Some((array, idx_reg));
         }
         let wide = self.alloc_reg();
         self.emit(Insn::MoveResize(wide, idx_reg, 64));
         Some((array, wide))
+    }
+
+    /// §7.4.6, §11.5.1: whether a signed index narrower than 64 bits must be
+    /// widened before an element or bit instruction reads it. Those
+    /// instructions read the index register's bits as an unsigned number.
+    /// That is right for a 32-bit `int`, whose negative values read as 2**31
+    /// or more, past any range, but a narrow negative index wraps onto a real
+    /// label: `k = -1` of `logic signed [1:0] k` reads as 3, so `mem[k]` of
+    /// `logic [7:0] mem [0:3]` read and wrote `mem[3]`, and `v[k] = b` of
+    /// `logic [3:0] v` wrote `v[3]`, where nothing may be read or written.
+    /// The negative values read as `[2**(w-1), 2**w - 1]`; when that meets
+    /// the labels `[lo, hi]`, the caller widens the index to 64 bits with
+    /// `MoveResize`, which sign-extends a signed register, and the value read
+    /// is out of range. An `int` index, or a narrow one whose negative values
+    /// read past every label, gets no extra instruction.
+    pub(super) fn narrow_signed_reaches(&mut self, index: &Expression, lo: i64, hi: i64) -> bool {
+        if self.expr_signedness(index) != Some(true) {
+            return false;
+        }
+        let w = self.lrm_self_width(index);
+        if w == 0 || w >= 64 {
+            return false;
+        }
+        let (first, last) = (1i128 << (w - 1), (1i128 << w) - 1);
+        first <= i128::from(hi) && last >= i128::from(lo)
     }
 
     /// Bind a small fixed-shape local array to per-element registers. One
@@ -742,14 +774,15 @@ impl<'a> BytecodeCompiler<'a> {
         let mut iv = self.compile_expr(i_expr, 0)?;
         let mut jv = self.compile_expr(j_expr, 0)?;
         // Widen to 64 bits, as `array_operand_index` does, so an index past 32
-        // bits stays out of range (§7.4.6) instead of wrapping to an element.
-        if lo1 < 0 {
+        // bits stays out of range (§7.4.6) instead of wrapping to an element,
+        // and so does a narrow negative one (`narrow_signed_reaches`).
+        if lo1 < 0 || self.narrow_signed_reaches(i_expr, lo1, hi1) {
             let s = self.alloc_reg();
             self.emit(Insn::MoveResize(s, iv, 64));
             self.emit(Insn::SetSigned(s));
             iv = s;
         }
-        if lo2 < 0 {
+        if lo2 < 0 || self.narrow_signed_reaches(j_expr, lo2, hi2) {
             let s = self.alloc_reg();
             self.emit(Insn::MoveResize(s, jv, 64));
             self.emit(Insn::SetSigned(s));
@@ -1566,14 +1599,14 @@ impl<'a> BytecodeCompiler<'a> {
         for k in 0..count as i64 {
             let si = self.alloc_reg();
             self.emit(Insn::LoadConst(si, Box::new(Value::from_u64((sl + k * sstep) as u64, 64))));
-            let Some((sarr, si)) = self.array_operand_index(src.clone(), si) else {
+            let Some((sarr, si)) = self.array_operand_index(src.clone(), None, si) else {
                 break;
             };
             let v = self.alloc_reg();
             self.emit(Insn::LoadArrayElem(LoadArrayElemData::boxed(v, sarr, si)));
             let di = self.alloc_reg();
             self.emit(Insn::LoadConst(di, Box::new(Value::from_u64((dl + k * dstep) as u64, 64))));
-            let Some((darr, di)) = self.array_operand_index(dst.clone(), di) else {
+            let Some((darr, di)) = self.array_operand_index(dst.clone(), None, di) else {
                 break;
             };
             if nba {

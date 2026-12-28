@@ -366,7 +366,8 @@ thread_local! {}
 // 5f55: a class collection named like a variable outside the class resolves to its own store (§8.6).
 // 5f56: static collections of arrays have a recorded shape and element type, which decides whether
 // methods naming them compile (§7.4.5, §8.9).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f56;
+// 5f57: a narrow signed index is widened before it addresses an element or bit (§7.4.6, §11.5.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f57;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -934,7 +935,8 @@ macro_rules! write_sig {
 // the top-level instance it sits in.
 // §11.5.1: a part-select target whose bounds do not fold is not compiled.
 // §7.4.1, §11.8.1: a member reached through an element select has its declared range, width and sign.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T5";
+// §7.4.6, §11.5.1: a narrow signed index is widened before it addresses an element or bit.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T7";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

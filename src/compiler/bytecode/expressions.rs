@@ -1866,7 +1866,8 @@ impl<'a> BytecodeCompiler<'a> {
                             )));
                             return Some(dest);
                         }
-                        let (array, idx_reg) = self.array_operand_index(name, idx_reg)?;
+                        let (array, idx_reg) =
+                            self.array_operand_index(name, Some(index), idx_reg)?;
                         self.emit(Insn::LoadArrayElem(LoadArrayElemData::boxed(dest, array, idx_reg)));
                         return Some(dest);
                     }

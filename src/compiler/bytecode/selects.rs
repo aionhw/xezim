@@ -1064,6 +1064,79 @@ impl<'a> BytecodeCompiler<'a> {
         adj
     }
 
+    /// `emit_rebased_index` for the index of a bit store into a vector
+    /// (`v[k] = b`, `v[k] <= b`), widened first when it is a narrow signed
+    /// index whose negative values read as one of the vector's labels
+    /// (`narrow_signed_reaches`, §11.5.1), or a signed one other than 32 bits
+    /// into a vector with negative labels: rebased in 32-bit arithmetic, `k =
+    /// -4` of `logic signed [2:0] k` missed `v[-4]` of `logic [-1:-5] v`.
+    pub(super) fn rebased_bit_index(
+        &mut self,
+        hier: &HierarchicalIdentifier,
+        id: usize,
+        index: &Expression,
+        idx_reg: RegId,
+    ) -> RegId {
+        let lo = self.declared_low_bound(hier);
+        let w = self.signal_widths.get(id).copied().unwrap_or(0);
+        let negative_labels = lo < 0 && self.expr_signedness(index) == Some(true) && {
+            let iw = self.lrm_self_width(index);
+            iw != 0 && iw < 64 && iw != 32
+        };
+        if w == 0
+            || !(negative_labels || self.narrow_signed_reaches(index, lo, lo + i64::from(w) - 1))
+        {
+            return self.emit_rebased_index(hier, idx_reg);
+        }
+        let wide = self.alloc_reg();
+        self.emit(Insn::MoveResize(wide, idx_reg, 64));
+        self.emit_rebased_wide_index(hier, wide)
+    }
+
+    /// `emit_rebased_index` for the base of an indexed part-select store
+    /// (`v[k +: 2] = x`, `v[k -: 2] <= x`). §11.5.1, §7.4.6: the store forms
+    /// its other bound by adding or subtracting the width in 32-bit
+    /// arithmetic with an unsigned constant, which takes a narrow signed base
+    /// as its unsigned value: `v[k +: 2]` with `k = -1` of
+    /// `logic signed [1:0] k` stored to `v[4:-1]`, where only `v[0]` may
+    /// change. A signed base below 64 bits is widened to 64 bits first, and
+    /// rebased with a signed 64-bit label, so both bounds keep their signed
+    /// values. A 32-bit base into a vector whose low label is 0 needs neither.
+    pub(super) fn rebased_part_base(
+        &mut self,
+        hier: &HierarchicalIdentifier,
+        base: &Expression,
+        idx_reg: RegId,
+    ) -> RegId {
+        let w = self.lrm_self_width(base);
+        if self.expr_signedness(base) != Some(true)
+            || w == 0
+            || w >= 64
+            || (w == 32 && self.declared_low_bound(hier) == 0)
+        {
+            return self.emit_rebased_index(hier, idx_reg);
+        }
+        let wide = self.alloc_reg();
+        self.emit(Insn::MoveResize(wide, idx_reg, 64));
+        self.emit_rebased_wide_index(hier, wide)
+    }
+
+    /// `emit_rebased_index` for a 64-bit signed index: the label it subtracts
+    /// is a signed 64-bit constant, so a negative low label stays negative.
+    fn emit_rebased_wide_index(&mut self, hier: &HierarchicalIdentifier, wide: RegId) -> RegId {
+        let base_lo = self.declared_low_bound(hier);
+        if base_lo == 0 {
+            return wide;
+        }
+        let mut base = Value::from_u64(base_lo as u64, 64);
+        base.is_signed = true;
+        let base_reg = self.alloc_reg();
+        self.emit(Insn::LoadConst(base_reg, Box::new(base)));
+        let adj = self.alloc_reg();
+        self.emit(Insn::Sub(adj, wide, base_reg));
+        adj
+    }
+
     pub(super) fn declared_low_bound(&self, hier: &HierarchicalIdentifier) -> i64 {
         self.packed_outer_dim(hier)
             .map(|(dl, dr)| dl.min(dr))
