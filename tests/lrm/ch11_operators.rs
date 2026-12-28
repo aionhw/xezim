@@ -646,6 +646,43 @@ endmodule
     );
 }
 
+// §11.4.13: `inside` over a DYNAMIC array or QUEUE whose element type is
+// itself an unpacked array descends to the singular scalar elements: a
+// value held in one row (a[0][1] == 13 below) is inside the whole array,
+// and a value in none of the rows is not.
+#[test]
+fn c11_4_13_inside_dyn_and_queue_of_unpacked_rows() {
+    check(
+        "inside_dyn_and_queue_of_unpacked_rows",
+        r#"
+module top;
+    typedef logic [3:0] row_t[0:1];
+    row_t a[];
+    row_t q[$];
+    row_t grid[2];
+    logic [3:0] needle;
+    logic r1, r2, r3, r4;
+    initial begin
+        a = new[1];
+        a[0] = '{4'd3, 4'd13};
+        q.push_back('{4'd6, 4'd11});
+        grid[0] = '{4'd1, 4'd2};
+        grid[1] = '{4'd7, 4'd9};
+        needle = 4'd13; r1 = (needle inside {a});    // in row a[0]
+        needle = 4'd9;  r2 = (needle inside {grid}); // in grid[1]
+        needle = 4'd11; r3 = (needle inside {q});    // in row q[0]
+        needle = 4'd5;  r4 = (needle inside {a, q, grid}); // absent
+        $display("T|%b %b %b %b", r1, r2, r3, r4);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|1 1 1 0"],
+        &[],
+    );
+}
+
 // §11.4.14 / issue #2027 #4: a streaming LHS `{>>{list}} = rhs` distributes
 // the RHS bit stream MSB-first to each target. A PLAIN queue or dynamic array
 // target in any position (not just the last) resizes to absorb the bits the
