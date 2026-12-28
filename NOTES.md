@@ -135,6 +135,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   dimensions (`int n[][][]`) keeps its innermost rows, which were stored
   empty and rejected later writes. Items and rows copied from whole arrays
   (`c.n = '{z, z}`, `c.n[0] = z`) keep their rows too (§7.5, §7.6, §10.9.1).
+- Copying a whole unpacked struct out of a class object (`v = c.s`,
+  `v = c.arr[1]`, `v = c.s.inner`, `return s`) copies its queue, dynamic
+  and associative array members. The target kept its old contents (§7.2.1, §7.6).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

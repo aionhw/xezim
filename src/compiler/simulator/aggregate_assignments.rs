@@ -6364,6 +6364,26 @@ impl Simulator {
         Some((n, su))
     }
 
+    /// The storage root and type of the unpacked struct `e` selects inside an
+    /// object: an element of an array property (`fa[1]`, `o.q[0]`) or a nested
+    /// struct (`s.inner`).
+    fn class_struct_part_storage(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(String, crate::ast::types::StructUnionType)> {
+        if self.no_class_objects() || !self.chain_may_name_struct_prop(e) {
+            return None;
+        }
+        if let Some(su) = self.class_nested_struct_read(e) {
+            let first = self.struct_coll_suffixes(&su).into_iter().next()?;
+            let coll = self.class_struct_coll_name(&Self::append_leaf_path(e, &format!(".{first}")))?;
+            let root = coll.strip_suffix(&first)?.strip_suffix('.')?;
+            return Some((root.to_string(), su));
+        }
+        let su = self.struct_elem_type(e)?;
+        Some((self.class_struct_element_path(e)?, su))
+    }
+
     /// §13.4.1: `return s;` of a struct with dynamic members — the packed
     /// return value cannot carry them, and a subroutine local's storage is
     /// torn down with its frame, so stage each member under a reserved name
@@ -6372,14 +6392,32 @@ impl Simulator {
     #[inline(never)]
     pub(super) fn stage_ret_struct_colls(&mut self, e: &Expression) {
         self.pending_ret_struct = None;
-        let Some((name, su)) = self.struct_storage_of(e) else {
+        const RET_STRUCT: &str = "__xz_ret_struct__";
+        // §7.2.1: a struct property keeps its members in the object.
+        if !self.no_class_objects()
+            && Self::receiver_prop_name(e).is_some_and(|p| self.struct_prop_name_possible(p))
+            && self.frame_struct_local(e).is_none()
+            && let Some((h, prop)) = self.class_prop_receiver(e)
+            && let Some(su) = self.class_prop_struct(h, &prop)
+        {
+            if !self.whole_class_array_prop(e, h, &prop)
+                && !self.struct_coll_members(&su).is_empty()
+            {
+                self.copy_class_struct_prop_to(RET_STRUCT, h, &prop, &su);
+                self.pending_ret_struct = Some(RET_STRUCT.to_string());
+            }
+            return;
+        }
+        let Some((name, su)) = self
+            .class_struct_part_storage(e)
+            .or_else(|| self.struct_storage_of(e))
+        else {
             return;
         };
         let colls = self.struct_coll_members(&su);
         if colls.is_empty() {
             return;
         }
-        const RET_STRUCT: &str = "__xz_ret_struct__";
         for (sfx, kind, dt, sk) in colls {
             let src = format!("{}.{}", name, sfx);
             let dst = format!("{}.{}", RET_STRUCT, sfx);
