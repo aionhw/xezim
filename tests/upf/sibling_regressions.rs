@@ -525,7 +525,7 @@ set_retention DEFAULT -domain PD
         &[],
     );
     assert!(text.contains("CHECK on=1 control=1"), "{text}");
-    assert!(text.contains("CHECK off=x control=1"), "{text}");
+    assert!(text.contains("CHECK off=x control=x"), "{text}");
 }
 
 /// IEEE 1801-2018 §11.2.3.2.8.
