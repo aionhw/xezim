@@ -5371,6 +5371,16 @@ impl Simulator {
         alloc_row: bool,
     ) -> Option<String> {
         let arg = Self::unparen(arg);
+        // §25.9: a collection held behind a bound virtual interface names the
+        // bound instance's own storage. Resolve that rebasing before the
+        // member-chain probe below treats the interface token as a heap handle.
+        if matches!(arg.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_))
+            && let Some(rebased) = self.vif_aggregate_canon(arg)
+        {
+            if let Some(name) = self.queue_actual_storage_in(&rebased, alloc_row) {
+                return Some(name);
+            }
+        }
         if matches!(arg.kind, ExprKind::Call(_)) {
             return self.collection_call_actual(arg).filter(|name| {
                 self.has_array_entry(name) || self.has_dynamic_array(name)
