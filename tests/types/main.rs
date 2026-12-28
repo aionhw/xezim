@@ -294,6 +294,7 @@ mod ref_formal_local_select;
 mod select_label_mapping;
 mod self_named_typedef_alias;
 mod signed_unsigned_compare_extension;
+mod mixed_struct_member_signedness;
 mod struct_named_pattern_continuous_assign;
 mod struct_real_member_roundtrip;
 mod system_function_result_width;
