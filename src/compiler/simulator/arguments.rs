@@ -1067,22 +1067,39 @@ impl Simulator {
         false
     }
 
+    /// §13.5: only a bare name inherits the previous type, already
+    /// copied by the parser. An implicit scalar port is one-bit logic.
+    /// Keep this rule local to ports: an implicit result type has separate
+    /// handling, as do unpacked formals.
+    pub(super) fn port_integral(
+        &self,
+        port: &crate::ast::decl::FunctionPort,
+    ) -> Option<(u32, bool)> {
+        if port.dimensions.is_empty()
+            && matches!(&port.data_type, DataType::Implicit { dimensions, .. } if dimensions.is_empty())
+        {
+            return Some((1, super::elaborate::is_type_signed(&port.data_type)));
+        }
+        self.scalar_formal_integral(&port.data_type)
+    }
+
     /// A formal no collection, struct, array or associative binder claims:
     /// no unpacked dimensions and a built-in integral, real or string type.
     pub(super) fn port_is_plain_scalar(port: &crate::ast::decl::FunctionPort) -> bool {
-        // §13.5.1: `[W-1:0] v` is an integral formal even when the
-        // declaration omits `logic`; its actual takes the declared width.
+        // §13.5: the parser has resolved inherited types. A remaining
+        // implicit formal is integral, including scalar `input v`.
         port.dimensions.is_empty()
-            && (matches!(
+            && matches!(
                 port.data_type,
                 DataType::IntegerAtom { .. }
                     | DataType::IntegerVector { .. }
+                    | DataType::Implicit { .. }
                     | DataType::Real { .. }
                     | DataType::Simple {
                         kind: crate::ast::types::SimpleType::String,
                         ..
                     }
-            ) || matches!(&port.data_type, DataType::Implicit { dimensions, .. } if !dimensions.is_empty()))
+            )
     }
 
     /// The SHAPE a call actual may be context-sized for: a plain scalar
@@ -1176,9 +1193,6 @@ impl Simulator {
             }
         }
         match dt {
-            // An omitted formal type can inherit the preceding formal's
-            // type (§13.5.2); an empty placeholder is not a one-bit vector.
-            DataType::Implicit { dimensions, .. } if dimensions.is_empty() => false,
             DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. } => {
                 dimensions.iter().all(|d| match d {
                     PackedDimension::Range { left, right, .. } => {

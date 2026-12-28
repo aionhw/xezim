@@ -161,6 +161,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Compiled class methods preserve the handle width in conditional assignments
   and queue pops. A module task takes precedence over a package function
   of the same name, including with wildcard imports (§23.9, §26.3).
+- A new direction without a type starts a one-bit logic argument in
+  functions and tasks. A bare name still inherits the preceding type
+  (`input [3:0] a, b, input x`, §13.5).
 - Writing an unpacked-array member's element through a new associative-array
   key allocates the struct row first, so `num()`, `exists()` and the member
   read observe the entry (§7.8.6).

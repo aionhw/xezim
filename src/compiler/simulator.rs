@@ -375,7 +375,8 @@ thread_local! {}
 // (§20.5).
 // 5f7b: widen signed int bases before computing indexed store bounds.
 // 5f7c: compiled virtual interface signal reads.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f7c;
+// 5f7d: an explicit direction without a type starts a scalar formal (§13.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f7d;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -947,7 +948,8 @@ macro_rules! write_sig {
 // §13.5.2: a function passing its own formal or local to a pure callee's `ref` formal inlines.
 // §20.5: `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to `Insn::RealMath`,
 // and the two-state lowering reads the bit conversions' operands as bits.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T9";
+// §13.5: inlined calls use the parser's type for each formal.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TA";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

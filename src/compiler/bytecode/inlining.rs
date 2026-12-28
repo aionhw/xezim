@@ -2369,8 +2369,7 @@ impl<'a> BytecodeCompiler<'a> {
             let formal_is_real = self.decl_is_real(&p.data_type, Some(&name));
             let slot = self.alloc_reg();
             self.record_local_packed_type(slot, &p.data_type);
-            // §13.4: a formal that omits its type (`input s_t a, b`) has the
-            // one before it.
+            // §13.5: the parser copies the preceding type for a bare name (`input s_t a, b`).
             self.note_local_decl_type(slot, Self::port_effective_type(&fd.ports, i));
             if matches!(p.direction, PortDirection::Output) {
                 // §13.5.3: an output formal does NOT read the actual; it
@@ -3646,8 +3645,6 @@ impl<'a> BytecodeCompiler<'a> {
         let mut string_formals: Vec<String> = Vec::new();
         let mut real_formals: Vec<String> = Vec::new();
         for (i, (p, a)) in ports.iter().zip(args).enumerate() {
-            // §13.5.2: a formal that omits its type inherits the previous
-            // formal's (the parser leaves it `Implicit`).
             let eff_dt = Self::port_effective_type(&ports, i);
             // §6.16 string formal: no declared width, so no Resize — a
             // resize would truncate the front of the text.

@@ -1876,9 +1876,7 @@ impl Simulator {
                     .iter()
                     .map(|p| {
                         if p.direction == PortDirection::Input && p.dimensions.is_empty() {
-                            self.scalar_formal_integral(&p.data_type)
-                                .map(|(w, _)| w)
-                                .unwrap_or(0)
+                            self.port_integral(p).map(|(w, _)| w).unwrap_or(0)
                         } else {
                             0
                         }
@@ -6704,11 +6702,10 @@ impl Simulator {
 
     /// class-perf row 2: argument positions of `class_name::method` whose
     /// formals are NON-INPUT plain scalars (output / inout / ref; integral,
-    /// string, enum or class-handle typed, no dimensions) — exactly the set
-    /// the compiled CALLEE path now admits. Used by the VM's call handlers
-    /// to bind those actuals as frame temps instead of constants so the
-    /// interpreter's write-back reaches the caller's arg registers. Each
-    /// position carries whether its formal holds a `string` (directly,
+    /// string, enum or class-handle typed, no dimensions). The VM binds
+    /// these actuals as frame temps so an interpreted callee can write
+    /// back to the caller's argument registers. Each position carries
+    /// whether its formal holds a `string` (directly,
     /// through a typedef, or through a type parameter of `handle`'s
     /// specialization; `handle` 0 resolves the active specialization).
     pub(super) fn vm_writeback_scalar_positions(
@@ -6781,7 +6778,7 @@ impl Simulator {
                 || type_param.is_some()
                 || self.typeref_names_class(&port.data_type)
                 || self.enum_type_info(&port.data_type).is_some()
-                || self.scalar_formal_integral(&port.data_type).is_some();
+                || self.port_integral(port).is_some();
             if ok {
                 pos.push((i, is_string));
             }

@@ -167,12 +167,9 @@ impl Simulator {
         }
         let dt = &port.data_type;
         let integral = match dt {
-            DataType::IntegerAtom { .. } | DataType::IntegerVector { .. } => {
-                self.scalar_formal_integral(dt)
-            }
-            DataType::Implicit { dimensions, .. } if !dimensions.is_empty() => {
-                self.scalar_formal_integral(dt)
-            }
+            DataType::IntegerAtom { .. }
+            | DataType::IntegerVector { .. }
+            | DataType::Implicit { .. } => self.port_integral(port),
             DataType::TypeReference {
                 name, type_args, ..
             } if type_args.is_empty()
