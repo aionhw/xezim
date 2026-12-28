@@ -1383,6 +1383,7 @@ impl Simulator {
                 for (k, v) in leaves {
                     self.write_pattern_leaf(&k, v);
                 }
+                self.copy_struct_item_colls(target, su, e);
                 true
              },
             ExprKind::MemberAccess(_bx_member_access2) => {
@@ -1405,6 +1406,7 @@ impl Simulator {
                 for (k, v) in leaves {
                     self.write_pattern_leaf(&k, v);
                 }
+                self.copy_struct_item_colls(target, su, e);
                 true
              },
             ExprKind::Index { .. } => {
@@ -1427,6 +1429,7 @@ impl Simulator {
                 for (k, v) in leaves {
                     self.write_pattern_leaf(&k, v);
                 }
+                self.copy_struct_item_colls(target, su, e);
                 true
              }
             _ => false,
@@ -1519,7 +1522,37 @@ impl Simulator {
                 self.write_pattern_leaf(&key, v);
             }
         }
+        self.copy_struct_item_colls(target, su, e);
         true
+    }
+
+    /// §7.2.1, §10.9.2: the queue, dynamic and associative array members of
+    /// the struct `e` names, of type `su`, copied to the struct element
+    /// `target`. A nonblocking assignment captures them on its own
+    /// (`capture_nba_struct`).
+    fn copy_struct_item_colls(
+        &mut self,
+        target: &str,
+        su: &crate::ast::types::StructUnionType,
+        e: &Expression,
+    ) {
+        if self.pattern_nba_leaves.is_some() || !self.struct_colls_possible() {
+            return;
+        }
+        for (sfx, kind, dt, string_key) in self.struct_coll_members(su) {
+            let src = self.struct_coll_storage(&Self::append_leaf_path(e, &format!(".{sfx}")));
+            let dst = format!("{target}.{sfx}");
+            if src.as_deref() == Some(dst.as_str()) {
+                continue;
+            }
+            if !self.ensure_struct_member_coll(&dst) {
+                self.register_struct_member_coll_as(&dst, kind, &dt, string_key);
+            }
+            self.clear_coll(&dst, kind);
+            if let Some(src) = src {
+                self.copy_coll_typed(&dst, &src, kind, &dt);
+            }
+        }
     }
 
     /// §10.4.2: collect target writes only; RHS function side effects remain
@@ -2928,7 +2961,8 @@ impl Simulator {
                     && let ExprKind::Ident(h) = &e.kind
                     && h.path.iter().all(|seg| seg.selects.is_empty())
                     && let Some(inner) = self.unpacked_struct_of(&mdt)
-                    && (!xezim_core::vhdl::enabled() || self.struct_coll_members(&inner).is_empty())
+                    && (!self.struct_colls_possible()
+                        || self.struct_coll_members(&inner).is_empty())
                     && let Some(src) = self.flat_member_name(e)
                     && self.struct_storage_exists(&src, &inner)
                 {
