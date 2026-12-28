@@ -24,8 +24,10 @@ module tb;
     if (u.u_ret.r !== 4'ha) $display("TEST FAIL pre r=%b", u.u_ret.r);
     s = supply_off("/tb/u/VDD_SW"); #1;
     $display("WHILE_OFF r=%b w=%b", u.u_ret.r, u.u_ret.w);
-    if (u.u_ret.r === 4'ha && u.u_ret.w === 8'bxxxxxxxx) $display("TEST PASS");
-    else $display("TEST FAIL leaf exemption: expected r=1010 w=xxxxxxxx");
+    if (u.u_ret.r === 4'bxxxx && u.u_ret.w === 8'bxxxxxxxx) $display("TEST PASS");
+    else $display("TEST FAIL leaf exemption: expected r=xxxx w=xxxxxxxx");
+    s = supply_on("/tb/u/VDD_SW", 1.0); #1;
+    $display("AFTER_UP r=%b w=%b", u.u_ret.r, u.u_ret.w);
     $finish;
   end
 endmodule
@@ -63,11 +65,13 @@ fn run(tag: &str, intent: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
 }
 
-/// The issue's case: `r` keeps its value while its sibling `w` goes to x.
+/// `r` reads X while off like its sibling `w`, but its power-down value is
+/// back at power-up and `w`'s is not (aionhw/xezim-core#745).
 #[test]
 fn a_retained_variable_keeps_its_value_while_its_sibling_is_corrupted() {
     let text = run("var", INTENT);
-    assert!(text.contains("WHILE_OFF r=1010 w=xxxxxxxx"), "{text}");
+    assert!(text.contains("WHILE_OFF r=xxxx w=xxxxxxxx"), "{text}");
+    assert!(text.contains("AFTER_UP r=1010 w=xxxxxxxx"), "{text}");
     assert!(text.contains("TEST PASS"), "{text}");
 }
 

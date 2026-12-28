@@ -154,11 +154,12 @@ module tb;
     #1;
     u_dut.ar[1] = 4'd1;
     #1;
-    if (u_dut.ar[0] !== 4'bx || u_dut.ar[1] !== 4'd5 || u_dut.ar[2] !== 4'bx ||
+    if (u_dut.ar[0] !== 4'bx || u_dut.ar[1] !== 4'bx || u_dut.ar[2] !== 4'bx ||
         u_dut.matrix[2][-1] !== 4'bx || u_dut.matrix[0][0] !== 4'd10)
       $fatal(1, "wrong corruption or retention for a parameter-sized array");
     supply_on("/tb/VDD", 1.0);
     #1;
+    if (u_dut.ar[1] !== 4'd5) $fatal(1, "the retained cell lost its power-down value");
     u_dut.ar[0] = 4'd2;
     u_dut.ar[1] = 4'd8;
     u_dut.matrix[2][-1] = 4'd6;

@@ -51,7 +51,7 @@ module pwr_tb;
     check("q written", q, 8'h9c);
     st = supply_off("/pwr_tb/dut/u_core/VLOW"); #1;
     check("ctl counter corrupted", {4'b0, dut.u_core.u_ctl.cnt}, {4'b0, 4'bx});
-    check("regs retained", q, 8'h9c);
+    check("regs read x while off", q, 8'bx);
     st = supply_on("/pwr_tb/dut/u_core/VLOW", 0.8); #1;
     check("regs still retained", q, 8'h9c);
     check("voltage VLOW", get_supply_voltage("/pwr_tb/dut/u_core/VLOW") == 0.8, 1);

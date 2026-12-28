@@ -8,11 +8,11 @@ A small power-aware design driven by IEEE 1801 power intent:
   switchable domain `PD_ACC` fed through the header switch `acc_sw`
   (`VDD -> VDD_ACC`, controlled by `acc_on`), an isolation strategy `acc_iso`
   that clamps the domain outputs to 0 while `acc_iso_en` is high, and a
-  retention strategy `cfg_ret` that keeps `u_cfg` through the power-down.
+  retention strategy `cfg_ret` that keeps the power-down value of `u_cfg` (it reads X while off).
 - `pwr_demo_tb.sv` — imports the `UPF` package, turns the supplies on with
   `supply_on`, runs the block, powers `PD_ACC` down cleanly (isolate, then
   switch off), and checks that the accumulator is corrupted to `x`, the
-  outputs stay clamped, and the configuration register is retained.
+  outputs stay clamped, and the configuration register is retained across the power cycle.
 
 Run it:
 

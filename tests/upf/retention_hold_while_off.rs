@@ -5,7 +5,7 @@
 //! the retained value, and after power-up the register read `0011` instead
 //! of the `1010` it held at power-down. Under save and restore controls the
 //! retained state is the saved copy: the register reads X while off and the
-//! restore brings back `1010`. Without controls the register itself holds.
+//! restore brings back `1010`. Without controls the register reads X while off and takes the power-down value back at power-up (aionhw/xezim-core#745).
 use std::process::Command;
 
 const SOURCE: &str = r#"`timescale 1ns/1ps
@@ -65,7 +65,8 @@ fn run(source: &str) -> String {
     run_with(source, INTENT)
 }
 
-/// The same strategy without `set_retention_control`: the register holds.
+/// The same strategy without `set_retention_control`: the register reads X
+/// while off and the power-down value comes back at power-up.
 fn run_without_controls(source: &str) -> String {
     let intent: String = INTENT
         .lines()
@@ -107,7 +108,8 @@ fn run_with(source: &str, intent: &str) -> String {
 
 /// The issue's case: the write while the domain is off does not land. Under
 /// save and restore controls the register reads X while off and the restore
-/// brings back `1010`; without them it holds `1010` throughout.
+/// brings back `1010`; without them the register reads X while off and
+/// `1010` returns at power-up.
 #[test]
 fn a_write_while_off_does_not_reach_the_retained_register() {
     let text = run(SOURCE);
@@ -115,7 +117,7 @@ fn a_write_while_off_does_not_reach_the_retained_register() {
     assert!(text.contains("WHILE_OFF q=xxxx r=xxxx"), "{text}");
     assert!(text.contains("AFTER q=1010"), "{text}");
     let text = run_without_controls(SOURCE);
-    assert!(text.contains("WHILE_OFF q=1010 r=1010"), "{text}");
+    assert!(text.contains("WHILE_OFF q=xxxx r=xxxx"), "{text}");
     assert!(text.contains("AFTER q=1010"), "{text}");
 }
 
@@ -137,7 +139,7 @@ fn retention_follows_single_driver_aliases() {
         "wire [3:0] a = r; wire [3:0] b = a; assign q = b;",
     ] {
         let text = run_without_controls(&SOURCE.replace("assign q = r;", connection));
-        assert!(text.contains("WHILE_OFF q=1010 r=1010 p=xxxx"), "{text}");
+        assert!(text.contains("WHILE_OFF q=xxxx r=xxxx p=xxxx"), "{text}");
         assert!(text.contains("WRITTEN q=0110 p=0110"), "{text}");
     }
 }
@@ -151,5 +153,5 @@ fn retention_stops_at_multiple_drivers() {
         "wire [3:0] a = r; assign a = 4'bz; assign q = a;",
     ));
     assert!(text.contains("BEFORE q=1010 p=1010"), "{text}");
-    assert!(text.contains("WHILE_OFF q=xxxx r=1010 p=xxxx"), "{text}");
+    assert!(text.contains("WHILE_OFF q=xxxx r=xxxx p=xxxx"), "{text}");
 }

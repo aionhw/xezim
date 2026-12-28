@@ -33,7 +33,7 @@ module pwr_demo_tb;
     check("sum clamped", sum, 8'd0); check("nz clamped", nz, 0);
     acc_on = 0; #1;
     check("acc corrupted", dut.u_acc.acc, 8'bx);
-    check("cfg retained", dut.u_cfg.r, 8'ha5);
+    check("cfg reads x while off", dut.u_cfg.r, 8'bx);
     check("sum still clamped", sum, 8'd0);
     cycles(3);
 
