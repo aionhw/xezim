@@ -48,6 +48,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   compiled: a testbench creating objects under three type overrides runs
   18% fewer instructions. A member access through the handle, a write to it
   or passing it to a call still runs on the interpreter.
+
 - **Correctness** — A dynamic array or queue assigned to a fixed-size
   subarray (`A[1] = B`) copies left-to-right, with a run-time error and no
   copy on a size mismatch (§7.6); the copy was silently dropped.
