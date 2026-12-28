@@ -4538,6 +4538,83 @@ impl Simulator {
         }
     }
 
+    /// The kind of an unpacked member whose dimensions are two or more
+    /// queues or dynamic arrays (`int d[][$]`), else `None` (§7.4.5).
+    pub(super) fn nested_seq_kind(
+        dims: &[crate::ast::types::UnpackedDimension],
+    ) -> Option<StructCollKind> {
+        use crate::ast::types::UnpackedDimension as UD;
+        (dims.len() > 1
+            && dims
+                .iter()
+                .all(|d| matches!(d, UD::Unsized(_) | UD::Queue { .. })))
+        .then(|| Self::coll_kind_of(dims))
+        .flatten()
+    }
+
+    /// §7.4.5: record the declared shape of the struct member `name` when it
+    /// is a queue or dynamic array of others. Elaboration records it for a
+    /// variable's member; one in an object is known only by its run-time name.
+    pub(super) fn note_struct_member_shape(&mut self, name: &str) {
+        if name.ends_with(']') {
+            return;
+        }
+        if self.module.coll_shapes.contains_key(name) {
+            return;
+        }
+        let Some((_, dims, 0)) = self.struct_member_path_decl(name) else {
+            return;
+        };
+        self.record_member_shape(name, &dims);
+    }
+
+    /// The same for the member `sfx` of a fresh local `base` of type `su`. The
+    /// name may be another subroutine's local of a different type, so a shape
+    /// already there is that one's.
+    pub(super) fn note_local_member_shape(
+        &mut self,
+        base: &str,
+        sfx: &str,
+        su: &crate::ast::types::StructUnionType,
+    ) {
+        if self.has_coll_rows {
+            class_metadata!(self.module.coll_shapes, remove(&format!("{base}.{sfx}")));
+        }
+        let mut cur = su.clone();
+        let mut segs = sfx.split('.').peekable();
+        while let Some(seg) = segs.next() {
+            let Some((mdt, dims)) = Self::struct_member_decl(&cur, seg) else {
+                return;
+            };
+            if segs.peek().is_none() {
+                let dims = self.member_dims(&mdt, &dims).into_owned();
+                self.record_member_shape(&format!("{base}.{sfx}"), &dims);
+                return;
+            }
+            let Some(inner) = self.unpacked_struct_of(&mdt) else {
+                return;
+            };
+            cur = inner;
+        }
+    }
+
+    fn record_member_shape(
+        &mut self,
+        name: &str,
+        dims: &[crate::ast::types::UnpackedDimension],
+    ) {
+        if Self::nested_seq_kind(dims).is_none() {
+            return;
+        }
+        let shape = CollShape::of(dims, Some(&self.module.parameters), |_| {
+            super::elaborate::KeyKind::Unknown
+        });
+        if let Some(shape) = shape {
+            self.has_coll_rows = true;
+            class_metadata!(self.module.coll_shapes, insert(name.to_string(), shape));
+        }
+    }
+
     /// Whether a member declarator's unpacked dimensions include a dynamic,
     /// queue or associative one (§7.5/§7.8/§7.10): such a member is a
     /// collection (or a fixed array of them) with element storage of its
@@ -4752,6 +4829,14 @@ impl Simulator {
             }
             let kind = Self::coll_kind_of(&dims[nidx..=nidx])?;
             return Some((kind, mdt, self.string_keyed_dim(&dims[nidx])));
+        }
+        // §7.4.5: a queue or dynamic array of queues or dynamic arrays
+        // (`int d[][]`); its rows are kept by its recorded shape.
+        if nidx == 0
+            && self.unpacked_struct_of(&mdt).is_none()
+            && let Some(kind) = Self::nested_seq_kind(&dims)
+        {
+            return Some((kind, mdt, false));
         }
         let n = dims.len();
         if n == 0 {
@@ -4985,6 +5070,7 @@ impl Simulator {
             StructCollKind::Fixed | StructCollKind::FixedScalar => false,
         };
         self.register_coll_name(name, kind, elem_w, string_key);
+        self.note_struct_member_shape(name);
         if extra_routed {
             // §8.7/§7.8: a `[ClassKey]` member keys entries by class handles;
             // GC must trace those keys so a key referenced only inside a live

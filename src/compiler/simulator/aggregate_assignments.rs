@@ -2391,6 +2391,14 @@ impl Simulator {
         {
             return true;
         }
+        // §7.4.5, §10.9.1: `q[1].d[0] = '{...}` writes a whole row of a member
+        // that is a queue or dynamic array of others.
+        if self.has_coll_rows
+            && matches!(self.unpacked_pattern(rvalue).kind, ExprKind::AssignmentPattern(_))
+            && let Some((name, dt)) = self.struct_member_row_lvalue(lvalue)
+        {
+            return self.assign_whole_coll(&name, Some(&dt), rvalue);
+        }
         if let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(rvalue).kind
             && !items.is_empty()
             && !self.no_class_objects()
@@ -2413,6 +2421,30 @@ impl Simulator {
             return true;
         }
         false
+    }
+
+    /// The storage name and element type of the row `lvalue` selects from a
+    /// nested member of a struct, when that row exists.
+    fn struct_member_row_lvalue(&mut self, lvalue: &Expression) -> Option<(String, DataType)> {
+        let selects = match &lvalue.kind {
+            ExprKind::Index { .. } => true,
+            ExprKind::Ident(h) => {
+                h.path.len() >= 2 && h.path.last().is_some_and(|s| !s.selects.is_empty())
+            }
+            _ => false,
+        };
+        if !selects {
+            return None;
+        }
+        let name = match &lvalue.kind {
+            ExprKind::Ident(h) => {
+                let chain = Self::hier_select_chain(h, lvalue.span);
+                self.flat_member_name(&chain)?
+            }
+            _ => self.flat_member_name(lvalue)?,
+        };
+        let dt = self.struct_member_row_type(&name)?;
+        self.has_dynamic_array(&name).then_some((name, dt))
     }
 
     /// §7.2, §10.9.1 (#1818): when `lvalue` names a fixed unpacked-array
@@ -2886,7 +2918,10 @@ impl Simulator {
             // collection-valued expression (`'{7, 8}`, `{q, 4}`, `other.q`)
             // that REPLACES the old contents. A `default:` value names an
             // element, never a whole collection, so it leaves one alone.
-            if dims.len() == 1 && Self::coll_kind_of(&dims).is_some() {
+            if (dims.len() == 1 && Self::coll_kind_of(&dims).is_some())
+                || (Self::nested_seq_kind(&dims).is_some()
+                    && self.unpacked_struct_of(&mdt).is_none())
+            {
                 if let Some(e) = e
                     && explicit
                     && self.ensure_struct_member_coll(&target)
@@ -4562,6 +4597,17 @@ impl Simulator {
                     if !self.ensure_struct_member_coll(&d) {
                         class_metadata!(self.module.dynamic_arrays, insert(d.clone()));
                     }
+                    // §7.4.5, §7.6: rows are copied with their own sizes and
+                    // elements.
+                    if Self::nested_seq_kind(&dims).is_some()
+                        && self.ensure_struct_member_coll(&sname)
+                    {
+                        if d != sname {
+                            self.clear_dyn_row(&d);
+                            self.copy_dyn_tree(&d, &sname);
+                        }
+                        continue;
+                    }
                     // §7.5: elements that are unpacked structs copy member by
                     // member, their own dynamic members included.
                     if xezim_core::vhdl::enabled() && let Some(esu) = self.unpacked_struct_of(&m.data_type) {
@@ -6133,9 +6179,11 @@ impl Simulator {
                             out.push((format!("{}.{}", base, sfx), k, dt, sk));
                         }
                     }
-                } else if dims.len() == 1
-                    && let Some(kind) = Self::coll_kind_of(&dims)
-                {
+                } else if let Some(kind) = if dims.len() == 1 {
+                    Self::coll_kind_of(&dims)
+                } else {
+                    Self::nested_seq_kind(&dims).filter(|_| inner.is_none())
+                } {
                     let string_key = self.string_keyed_dim(&dims[0]);
                     out.push((base.to_string(), kind, m.data_type.clone(), string_key));
                 } else if let (Some(inner), Some(tups)) =
@@ -6196,6 +6244,7 @@ impl Simulator {
         )
         .max(1);
         self.register_coll_name(name, kind, w, string_key);
+        self.note_struct_member_shape(name);
     }
 
     /// Empty the collection `name` (§7.5.3/§7.9.3/§7.10.2.7 `delete()`).
@@ -6204,7 +6253,31 @@ impl Simulator {
             StructCollKind::Assoc => {
                 self.eval_builtin_method(name, "delete", &[]);
             }
-            _ => self.set_queue_size(name, 0),
+            _ => {
+                self.drop_seq_rows(name);
+                self.set_queue_size(name, 0);
+            }
+        }
+    }
+
+    /// Unregister the rows of the queue or dynamic array `name` that are
+    /// collections themselves. A staging name is reused for other types, and a
+    /// row left behind made the next one-dimensional member look nested.
+    pub(super) fn drop_seq_rows(&mut self, name: &str) {
+        let n = self.get_queue_size(name);
+        if n == 0 || !self.module.dynamic_arrays.contains(&format!("{name}[0]")) {
+            return;
+        }
+        for i in 0..n {
+            let row = format!("{name}[{i}]");
+            self.drop_seq_rows(&row);
+            self.set_queue_size(&row, 0);
+            self.sig_remove(&Self::name_with_suffix(&row, ".size"));
+            class_metadata!(self.module.dynamic_arrays, remove(&row));
+            class_metadata!(self.module.arrays, remove(&row));
+            class_metadata!(self.module.queue_vars, remove(&row));
+            class_metadata!(self.module.queue_max_sizes, remove(&row));
+            class_metadata!(self.module.assoc_elem_widths, remove(&row));
         }
     }
 
@@ -6271,6 +6344,7 @@ impl Simulator {
             let n = format!("{}.{}", base, sfx);
             self.snapshot_queue_local(&n);
             self.register_struct_member_coll_as(&n, kind, &dt, sk);
+            self.note_local_member_shape(base, &sfx, su);
             self.clear_coll(&n, kind);
         }
     }
@@ -6419,6 +6493,18 @@ impl Simulator {
             let (na, nb) = (self.get_queue_size(a), self.get_queue_size(b));
             if na != nb {
                 return PatCmp::Unequal;
+            }
+            // §7.4.3, §7.6: rows compare by their own sizes and elements.
+            if na > 0 && self.has_dynamic_array(&format!("{a}[0]")) {
+                let mut acc = PatCmp::Equal;
+                for i in 0..na {
+                    acc = acc.and(self.coll_contents_cmp(
+                        &format!("{a}[{i}]"),
+                        &format!("{b}[{i}]"),
+                        mode,
+                    ));
+                }
+                return acc;
             }
             (0..na)
                 .map(|i| {
@@ -10226,6 +10312,7 @@ impl Simulator {
             return None;
         }
         let rows_are_colls = depth + 1 < shape.dims.len();
+        let row_is_seq = matches!(shape.dims.get(depth + 1), Some(Dim::Queue | Dim::Dyn));
         match shape.dims.get(depth)? {
             Dim::Queue | Dim::Dyn if rows_are_colls => {
                 self.p_top_level = false;
@@ -10236,6 +10323,10 @@ impl Simulator {
                 let parts: Vec<String> = (0..n)
                     .map(|i| {
                         let row = format!("{name}[{i}]");
+                        // A row never written has no store yet: it is empty.
+                        if row_is_seq && !self.has_dynamic_array(&row) {
+                            return "'{}".to_string();
+                        }
                         self.render_p_var(&row).unwrap_or_else(|| "'{}".to_string())
                     })
                     .collect();
@@ -10270,6 +10361,16 @@ impl Simulator {
             .then(|| self.class_prop_elem_type(cd, name).cloned())
             .flatten()
         })
+    }
+
+    /// §7.4.5: the element type of a row of a struct member that is a queue
+    /// or dynamic array of others (`<h>#s.d[0]`).
+    fn struct_member_row_type(&self, name: &str) -> Option<DataType> {
+        if !name.ends_with(']') || !name.contains('.') {
+            return None;
+        }
+        let (dt, dims, depth) = self.struct_member_path_decl(name)?;
+        (depth < dims.len() && Self::nested_seq_kind(&dims).is_some()).then_some(dt)
     }
 
     pub(super) fn render_p_var(&mut self, name: &str) -> Option<String> {
@@ -10311,7 +10412,8 @@ impl Simulator {
                 Some(_) => None,
                 None => self
                     .p_elem_type(name)
-                    .or_else(|| self.bare_static_coll_elem_type(name)),
+                    .or_else(|| self.bare_static_coll_elem_type(name))
+                    .or_else(|| self.struct_member_row_type(name)),
             };
             let parts: Vec<String> = match elem_dt {
                 Some(dt) => (0..sz)
