@@ -206,3 +206,80 @@ endmodule
         "{text}"
     );
 }
+
+#[test]
+fn compiled_writes_and_sample_arguments_track_rebinding() {
+    let text = run(r#"
+interface bus;
+  logic [7:0] a;
+endinterface
+class cfg;
+  virtual bus vif;
+  int data[2];
+endclass
+class monitor;
+  cfg c;
+  int x;
+  function void drive();
+    c.vif.a=8'ha0;
+    c.vif.a[3:0]=4'h7;
+    c.vif.a++;
+    c.vif.a+=2;
+    x=$countones(c.vif.a);
+  endfunction
+  function void arg(virtual bus v);
+    x=v.a;
+  endfunction
+  function void sample();
+    virtual bus v;
+    v=c.vif;
+    x=v.a;
+  endfunction
+  function void valid();
+    x=c.vif!=null;
+  endfunction
+  function void element(int i, int v);
+    c.data[i]=v;
+    x=c.data[i];
+  endfunction
+endclass
+module top;
+  bus u(),v();
+  initial begin
+    monitor m=new;
+    m.c=new;
+    m.valid(); $display("T %0d",m.x);
+    m.c.vif=u;
+    m.drive(); $display("T %h %0d",u.a,m.x);
+    v.a=8'h55;
+    m.arg(v); $display("T %h",m.x);
+    m.sample(); $display("T %h",m.x);
+    m.c.vif=v;
+    m.sample(); $display("T %h",m.x);
+    m.valid(); $display("T %0d",m.x);
+    m.element(1,-9); $display("T %0d",m.x);
+  end
+endmodule
+"#);
+    let lines: Vec<_> = text.lines().filter(|s| s.starts_with("T ")).collect();
+    assert_eq!(
+        lines,
+        [
+            "T 0",
+            "T aa 4",
+            "T 00000055",
+            "T 000000aa",
+            "T 00000055",
+            "T 1",
+            "T -9"
+        ],
+        "{text}"
+    );
+    for name in ["drive", "arg", "sample", "valid", "element"] {
+        assert!(
+            text.contains(&format!("runs-compiled scope=monitor.{name}")),
+            "{text}"
+        );
+    }
+    assert!(text.contains(" fallbacks=0"), "{text}");
+}
