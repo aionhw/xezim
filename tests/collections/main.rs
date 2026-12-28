@@ -287,6 +287,7 @@ mod formal_shape_queries;
 mod assoc_struct_whole_write_entry;
 mod assoc_struct_array_member_entry;
 mod struct_array_member_single_bit_write;
+mod struct_array_select_member;
 
 mod assoc_handle_long_keys;
 mod part_select_element_index;

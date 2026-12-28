@@ -3234,7 +3234,7 @@ impl Simulator {
     /// `(holds string elements, unpacked dimensions)` of property `prop` of
     /// the object `recv` refers to, or of class `recv` (`C::prop`).
     pub(super) fn member_string_shape(
-        &self,
+        &mut self,
         recv: &Expression,
         prop: &str,
     ) -> Option<(bool, usize)> {
@@ -3253,6 +3253,12 @@ impl Simulator {
                     && self.module.classes.contains_key(&rh.path[0].name.name) =>
             {
                 self.class_prop_string_shape(&rh.path[0].name.name, prop)
+            }
+            ExprKind::Index { expr: base, .. } => {
+                let (ty, base_dims) = self.string_chain_ty(base)?;
+                let _ = base_dims.checked_sub(1)?;
+                let (ty, dims) = self.chain_member(ty, prop)?;
+                Some((matches!(ty, StringChainTy::String), dims))
             }
             _ => None,
         }

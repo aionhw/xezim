@@ -3914,6 +3914,25 @@ impl Simulator {
                 continue;
             };
             let rest = &steps[k + 1..];
+            // §7.4.5: a fixed array of structs indexes the PROPERTY before
+            // selecting a member of its element. Peel that element index so
+            // the unpacked-struct walker addresses `prop[i].member`, not a
+            // dimension of the first member.
+            if Self::spreads_member_wise(&su)
+                && let Some(MemberSel::Index(idx)) = rest.first()
+                && let Some(Some(inst)) = self.heap.get(handle)
+                && let Some(owners) = self.prop_owners(&inst.class_name).get(&prop)
+                && (owners.1.array_properties.contains_key(&prop)
+                    || owners.1.array_nd_properties.contains_key(&prop))
+            {
+                let elem_prop = format!("{prop}[{idx}]");
+                if let Some(r) =
+                    self.unpacked_member_select(handle, &elem_prop, &su, &rest[1..])
+                {
+                    return Some(r);
+                }
+                continue;
+            }
             // §7.2: an unpacked struct — one cell per leaf, walked below.
             if Self::spreads_member_wise(&su) {
                 if let Some(r) = self.unpacked_member_select(handle, &prop, &su, rest) {
