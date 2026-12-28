@@ -1940,6 +1940,11 @@ pub struct BlockingAssignDelayedData {
     pub delay: u64,
 }
 impl BlockingAssignDelayedData {
+    /// `delay` of the store of a net that a run-time `$sdf_annotate` delayed
+    /// after the store was compiled (§32.9): the store looks the annotated
+    /// delay up each time it executes.
+    pub const ANNOTATED: u64 = u64::MAX;
+
     #[inline]
     pub fn boxed(signal_id: SigId, value_reg: RegId, delay: u64) -> Box<Self> {
         Box::new(Self { signal_id, value_reg, delay })
@@ -1977,6 +1982,10 @@ pub struct BlockingAssignDelayedSliceRegData {
     pub precision_diff: i32,
 }
 impl BlockingAssignDelayedSliceRegData {
+    /// `precision_diff` of a store whose delay is the net's annotated one, as
+    /// for `BlockingAssignDelayedData::ANNOTATED`; `delay_reg` is not used.
+    pub const ANNOTATED: i32 = i32::MIN;
+
     #[inline]
     pub fn boxed(
         signal_id: SigId,

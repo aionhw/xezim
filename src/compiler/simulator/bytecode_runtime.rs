@@ -3183,7 +3183,9 @@ impl Simulator {
     /// Core bytecode VM loop.
     #[inline]
     pub(super) fn exec_insns(&mut self, insns: &[super::bytecode::Insn]) {
-        use super::bytecode::Insn;
+        use super::bytecode::{
+            BlockingAssignDelayedData, BlockingAssignDelayedSliceRegData, BlockingAssignRangeData, Insn,
+        };
 
         // Process-FSM resume point; 0 (the ordinary case) unless
         // `run_proc_fsm` set it just before this call.
@@ -4864,6 +4866,23 @@ impl Simulator {
                         }
                     }
                 }
+                Insn::BlockingAssignDelayed(d) if d.delay == BlockingAssignDelayedData::ANNOTATED => {
+                    // §32.9: `delay_compiled_store` made this from a
+                    // `BlockingAssign`.
+                    let id = d.signal_id as usize;
+                    let delay = self.sdf_delays.get(id).copied().unwrap_or(0);
+                    if delay > 0 && self.time > 0 {
+                        let val = self.fit_value_to_signal(id, &self.vm_regs[d.value_reg as usize]);
+                        if self.signal_table[id] == val {
+                            self.cancel_delayed(id);
+                        } else if !self.delayed_update_pending_is(id, &val) {
+                            self.schedule_delayed_transition(id, val, delay, None, None, false);
+                        }
+                    } else {
+                        let width = self.signal_widths[id];
+                        self.exec_insns(&[Insn::BlockingAssign(d.signal_id, d.value_reg, width)]);
+                    }
+                }
                 Insn::BlockingAssignDelayed(b_blocking_assign_delayed) => {let (sig_id, val_reg, delay) = (&b_blocking_assign_delayed.signal_id, &b_blocking_assign_delayed.value_reg, &b_blocking_assign_delayed.delay);
                     // §10.3.3 pure explicit-`#N` whole-net continuous
                     // assignment, compiled to bytecode. Mirror the AST
@@ -4921,6 +4940,24 @@ impl Simulator {
                         }
                     } else {
                         self.cancel_delayed(id);
+                    }
+                }
+                Insn::BlockingAssignDelayedSliceReg(d)
+                    if d.precision_diff == BlockingAssignDelayedSliceRegData::ANNOTATED =>
+                {
+                    // §32.9: as above, from a `BlockingAssignRange`.
+                    let id = d.signal_id as usize;
+                    let (lo, width) = (u32::from(d.lo), u32::from(d.width));
+                    if self.time > 0 && self.sdf_delays.get(id).is_some_and(|&t| t > 0) {
+                        let value = self.vm_regs[d.value_reg as usize].resize(width);
+                        self.schedule_delayed_bits(id, lo, width, &value, 0, None, None, false);
+                    } else {
+                        self.exec_insns(&[Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(
+                            d.signal_id,
+                            lo + width - 1,
+                            lo,
+                            d.value_reg,
+                        ))]);
                     }
                 }
                 Insn::BlockingAssignDelayedSliceReg(d) => {

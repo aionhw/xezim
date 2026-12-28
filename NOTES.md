@@ -72,8 +72,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A class's own queue, dynamic or associative array is used when a variable
   outside the class has the same name. Methods and handles could read or
   overwrite that variable (§8.4, §8.6, §8.9, §23.9).
+- `$sdf_annotate` delays a net that a compiled continuous assignment or
+  part-select drives, as `--sdf` does (§32.4.4, §32.9).
 - Deleted queue and dynamic array elements return their struct members'
   type defaults. Member writes leave the collection empty (§7.4.6, §7.10.1).
+- Bits of an SDF-delayed net that have drivers of their own each take the
+  rise or fall delay of their own transition (§28.16, §32.4.4).
 - UPF isolation with `-isolation_supply {}` checks the primary rails at
   the cell location, including `-location parent` (IEEE 1801 §6.48).
   Cyclic supply handle references now produce a diagnostic.
