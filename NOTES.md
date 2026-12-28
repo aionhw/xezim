@@ -747,6 +747,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- A design that calls `$sdf_annotate` compiles its continuous assignments to
+  vector nets again. Only the nets that receive a delay leave the fast path
+  (§32.9).
 - Annotate an SDF file from its parsed cells, which share the ports, delay
   lists and limits that they repeat. Every entry was copied into a second
   table first (§32.4, §32.9).
