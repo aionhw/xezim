@@ -3433,10 +3433,9 @@ impl Simulator {
             // pending update when the input pulse ends before it matures.
             // Runtime SDF can independently delay each bit of an input
             // port. Its port connection must retain the delay-aware evaluator.
-            // §32.4: NETDELAY can also arrive after compilation on internal
-            // vectors, including drivers of a single slice.
-            let annotatable_vector = self.preserve_sdf_wiring
-                && wids.iter().any(|&id| self.signal_widths.get(id).is_some_and(|&w| w > 1));
+            // §32.4: `delay_compiled_store` handles a NETDELAY that arrives after
+            // compilation on another net.
+            let annotatable_vector_input = wids.iter().any(|&id| self.is_annotatable_vector_port(id));
             let annotatable_path = self.preserve_sdf_wiring
                 && self.module_paths.as_ref().is_some_and(|paths| {
                     wids.iter().any(|&id| paths.is_path_net(id))
@@ -3484,7 +3483,7 @@ impl Simulator {
                 && !select_target
                 && whole_net_target
                 && !annotatable_path
-                && !annotatable_vector
+                && !annotatable_vector_input
                 && !packed_array_copy
                 && wids.len() == 1
                 && lhs_is_bare_ident
@@ -3509,7 +3508,7 @@ impl Simulator {
                         && ca.delay_off().is_none()
                         && delay_target.is_some_and(|t| t.select_delays == Some((None, None))))
                 && !annotatable_path
-                && !annotatable_vector
+                && !annotatable_vector_input
                 && !packed_array_copy
                 && wids.len() == 1
                 && struct_member_base_id.is_none()
@@ -3635,7 +3634,7 @@ impl Simulator {
                 || zero_delay
                 || packed_array_copy
                 || annotatable_path
-                || annotatable_vector
+                || annotatable_vector_input
             {
                 let cont_delay_exprs = ca.take_delay_exprs();
                 CombItem::ContAssign {
