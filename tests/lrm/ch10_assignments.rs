@@ -149,6 +149,35 @@ endmodule
     );
 }
 
+/// §10.9/§11.3: an unpacked-array typedef (`logic[3:0] quad_t [2]`) resolves
+/// to the element IntegerVector, so its assignment pattern count is the number
+/// of unpacked ROWS (2), not the packed vector width (4). The pattern is
+/// accepted, and case equality over the unpacked arrays compares element-wise.
+#[test]
+fn unpacked_array_typedef_pattern_count_ok() {
+    check(
+        "unpacked_array_typedef_pattern_count",
+        r#"
+module top;
+    typedef logic [3:0] quad_t [2];
+    quad_t q1 = '{4'b000x, 4'b1111};
+    quad_t q2 = '{4'b000x, 4'b1111};
+    quad_t q3 = '{4'b0000, 4'b1111};
+    logic m, d;
+    initial begin
+        m = (q1 === q2);
+        d = (q1 !== q3);
+        $display("T|%b %b", m, d);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|1 1"],
+        &[],
+    );
+}
+
 #[test]
 fn unpacked_concat_converts_each_typed_operand_element() {
     check(
