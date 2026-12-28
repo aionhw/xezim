@@ -49,6 +49,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   18% fewer instructions. A member access through the handle, a write to it
   or passing it to a call still runs on the interpreter.
 
+- **Correctness** — A sequential UDP's `initial` state survives a data
+  terminal's first real value at t=0 when a hold row matches that transition
+  (§29.7); it became x, including through an instance delay.
+
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled
   `foreach` respects descending class array bounds (§12.7.3). Scalar

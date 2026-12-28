@@ -994,8 +994,13 @@ impl Simulator {
             } else {
                 rt.input_state_idx as usize
             };
-            if let Some(event_input) = rt.event_input {
+            if !first && let Some(event_input) = rt.event_input {
                 // Data-terminal changes were intentionally not dispatched.
+                // The first evaluation is excluded: every terminal's previous
+                // value is x (§29.7 initial state), so a data terminal's
+                // x-to-value transition at t=0 is a real transition that a
+                // `? *` hold row matches; rewriting its previous value to
+                // current turned that hold into a no-match x.
                 // Treat their previous values as already current so this LUT
                 // lookup represents only the event-bearing input transition.
                 // Places advance only over variable terminals (P5: constants
