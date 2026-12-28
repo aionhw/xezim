@@ -349,6 +349,7 @@ mod uvm_objection_bridge;
 mod uvm_printer_fixes;
 mod uvm_resource_db_raw_type_roundtrip;
 mod virtual_iface_this_binding;
+mod virtual_interface_ref_queue;
 
 mod class_init_cast_copy;
 
