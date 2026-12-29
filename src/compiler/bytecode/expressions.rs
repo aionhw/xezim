@@ -4,6 +4,23 @@ use super::*;
 use super::instructions::RangeSelectData;
 
 impl<'a> BytecodeCompiler<'a> {
+    /// §8.23: global declarations are shared, but shadowing depends
+    /// on the method. Free functions cannot resolve module aliases in
+    /// a caller's specialization.
+    pub(super) fn is_static_receiver(&self, name: &str) -> bool {
+        let Some(class) = self.method_class.as_deref() else {
+            return false;
+        };
+        (self.scope_static_receivers.contains(name)
+            || self.classes.is_some_and(|classes| classes.contains_key(name))
+            || (!class.starts_with("__free_fn__")
+                && matches!(self.typedef_types.and_then(|types| types.get(name)),
+                    Some(crate::ast::types::DataType::TypeReference { .. }))))
+            && !self.class_shadow_names.contains(name)
+            && !self.bare_member_names.contains(name)
+            && !self.signal_name_to_id.contains_key(name)
+    }
+
     /// Compile whole unpacked-struct `==`, `!=`, `===`, `!==` leaf-by-leaf.
     /// Returns `None` if neither side names a registered unpacked struct,
     /// `Some(Some(reg))` on success, or `Some(None)` (after bailing) when an
@@ -142,7 +159,7 @@ impl<'a> BytecodeCompiler<'a> {
         // does, rather than reading a class-scope name.
         if !matches!(expr.kind, ExprKind::Call(_))
             && let Some((prefix, _)) = crate::compiler::simulator::Simulator::typed_ctor_call(expr)
-            && self.scope_static_receivers.contains(prefix)
+            && self.is_static_receiver(prefix)
         {
             let call = Expression::new(
                 ExprKind::Call(Box::new(CallData {
@@ -538,7 +555,7 @@ impl<'a> BytecodeCompiler<'a> {
                     && hier.path.iter().all(|seg| seg.selects.is_empty())
                 {
                     let key = format!("{}::{}", hier.path[0].name.name, hier.path[1].name.name);
-                    if let Some(v) = self.pkg_enum_consts.get(&key).cloned() {
+                    if let Some(v) = self.pkg_enum_consts.and_then(|m| m.get(&key)).cloned() {
                         let r = self.alloc_reg();
                         self.emit(Insn::LoadConst(r, Box::new(v)));
                         return Some(r);
@@ -3814,7 +3831,7 @@ impl<'a> BytecodeCompiler<'a> {
                     && h.path[0].selects.is_empty()
                 {
                     let key = format!("{}::{}", h.path[0].name.name, member.name);
-                    if let Some(v) = self.pkg_enum_consts.get(&key).cloned() {
+                    if let Some(v) = self.pkg_enum_consts.and_then(|m| m.get(&key)).cloned() {
                         let r = self.alloc_reg();
                         self.emit(Insn::LoadConst(r, Box::new(v)));
                         return Some(r);
@@ -4825,9 +4842,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // stale spec (the `uvm_report_server::get_server()`
                     // string corruption), so for a free function the
                     // simulator admits only elaborated class names here.
-                    && self
-                        .scope_static_receivers
-                        .contains(h.path[0].name.name.as_str())
+                    && self.is_static_receiver(h.path[0].name.name.as_str())
                     && !args.iter().any(arg_could_be_ref_bound)
                 {let (_rx, member) = (&bx_member_access8.expr, &bx_member_access8.member);
                     let call_start = self.insns.len();
@@ -5576,7 +5591,7 @@ impl BytecodeCompiler<'_> {
             }
             _ => return None,
         };
-        if !self.scope_static_receivers.contains(class)
+        if !self.is_static_receiver(class)
             || self.local_var_regs.contains_key(class)
             || self.local_array_regs.contains_key(class)
             || class.contains("::")

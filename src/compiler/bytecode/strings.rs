@@ -109,7 +109,7 @@ impl<'a> BytecodeCompiler<'a> {
                         _ => None,
                     };
                     if let Some(m) = mname
-                        && self.method_string_ret_names.contains(m)
+                        && self.method_admission.as_ref().is_some_and(|facts| facts.string_returns.contains(m))
                     {
                         return true;
                     }

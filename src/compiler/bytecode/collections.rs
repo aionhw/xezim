@@ -592,9 +592,7 @@ impl<'a> BytecodeCompiler<'a> {
                         if h.root.is_none()
                             && h.path.len() == 1
                             && h.path[0].selects.is_empty()
-                            && self
-                                .scope_static_receivers
-                                .contains(h.path[0].name.name.as_str()) =>
+                            && self.is_static_receiver(h.path[0].name.name.as_str()) =>
                     {
                         Some(h.path[0].name.name.clone())
                     }

@@ -49,7 +49,7 @@ pub struct NameMap {
     /// caller can tell the map is untouched since it last looked.
     generation: u64,
     /// Interface port prefixes share the actual instance's signal IDs.
-    interface_aliases: Option<Arc<(String, HashMap<String, String>)>>,
+    interface_aliases: Option<Arc<(String, HashMap<String, String>, u64)>>,
     /// Memoized `interface_id` answers: input name -> canonical resolved name,
     /// or None when no interface alias rewrites the name.
     interface_cache: Arc<std::sync::RwLock<HashMap<String, Option<String>>>>,
@@ -127,7 +127,18 @@ impl NameMap {
 
     pub fn set_interface_aliases(&mut self, top: String, aliases: HashMap<String, String>) {
         if !aliases.is_empty() {
-            self.interface_aliases = Some(Arc::new((top, aliases)));
+            // Only a prefix of the flat spelling can be an interface port.
+            // Also admit top-qualified names. Collisions just take the
+            // normal resolver path, including its cache and cycle checks.
+            let mut first = 0u64;
+            for name in aliases.keys().chain(std::iter::once(&top)) {
+                let Some(&byte) = name.as_bytes().first() else {
+                    first = u64::MAX;
+                    break;
+                };
+                first |= 1 << (byte % 64);
+            }
+            self.interface_aliases = Some(Arc::new((top, aliases, first)));
             if let Ok(mut g) = self.interface_cache.write() {
                 g.clear();
             }
@@ -311,7 +322,12 @@ impl NameMap {
 
     #[inline(never)]
     fn interface_id(&self, name: &str) -> Option<&usize> {
-        self.interface_aliases.as_ref()?;
+        let aliases = self.interface_aliases.as_ref()?;
+        if let Some(byte) = name.as_bytes().first()
+            && aliases.2 & (1 << (byte % 64)) == 0
+        {
+            return None;
+        }
         if let Ok(g) = self.interface_cache.read() {
             if let Some(res) = g.get(name) {
                 return match res {

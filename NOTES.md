@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Method compilation shares class hierarchy and string return
+  information, borrows package enum constants and resolves static receivers on
+  demand. Names that cannot match an interface alias bypass its lookup cache.
+
 - **Class methods** — Bytecode now handles lexical time units, instance
   event triggers and concatenation of instance handle queues into local
   queues. Static calls through class typedefs and explicit specializations
