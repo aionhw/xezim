@@ -2143,6 +2143,75 @@ impl Simulator {
         ident(text)
     }
 
+    /// The integer value of an `extends` argument expression, given the
+    /// integer parameters of its class.
+    fn eval_extends_expr(
+        e: &Expression,
+        bindings: &std::collections::HashMap<String, String>,
+    ) -> Option<String> {
+        let mut ptab: HashMap<String, Value> = HashMap::default();
+        for (k, v) in bindings {
+            if let Ok(n) = v.parse::<i64>() {
+                ptab.insert(k.clone(), Self::signed_i64_value(n));
+            }
+        }
+        super::elaborate::const_eval_class_param_i64(e, Some(&ptab)).map(|n| n.to_string())
+    }
+
+    /// A parametric type or value fragment of `cd`'s `extends` clause, such as
+    /// `logic[(W-1):0]` or `(W*2)`. Substitute the bound parameters of `cd`,
+    /// then fold the result so an ancestor method's parameters resolve (e.g.
+    /// `N` = W*2, `$bits(T)` over `logic[W-1:0]`).
+    fn bind_extends_expr(
+        &self,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+        arg: &str,
+        bindings: &std::collections::HashMap<String, String>,
+    ) -> String {
+        let mut sub = arg.to_string();
+        for (p, binding) in bindings.iter() {
+            if cd.param_order.iter().any(|x| x == p) {
+                sub = Self::replace_ident_token(&sub, p, binding);
+            }
+        }
+        self.fold_vector_frag_ranges(&sub)
+            .or_else(|| self.fold_const_spec_text(&sub))
+            .unwrap_or(sub)
+    }
+
+    /// §8.25: the `i`th argument `arg` of `cd`'s `extends` clause, not a bare
+    /// parameter name, with the parameters of `cd` bound. `extends B #(U + 1)`
+    /// names the specialization by its value. A form without a text
+    /// (`$clog2(U)`) is evaluated as an expression.
+    fn carry_extends_text(
+        &self,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+        i: usize,
+        arg: &str,
+        carried: &std::collections::HashMap<String, String>,
+    ) -> String {
+        if arg.contains("#(") {
+            return Self::carry_spec_arg_names(arg, carried);
+        }
+        if arg == "<unknown>"
+            && cd.extends_args.len() == cd.extends_type_args.len()
+            && let Some(v) = Self::eval_extends_expr(&cd.extends_args[i], carried)
+        {
+            return v;
+        }
+        // Any other argument keeps its text: a literal's width is part of an
+        // untyped parameter's type (`-8'd5`), and a string names no parameter.
+        let names_param = !arg.contains('"')
+            && cd.param_order.iter().any(|p| {
+                carried.contains_key(p) && Self::replace_ident_token(arg, p, "") != arg
+            });
+        if names_param {
+            self.bind_extends_expr(cd, arg, carried)
+        } else {
+            arg.to_string()
+        }
+    }
+
     /// Compute the specialization signature for `ancestor_class` given a
     /// leaf class `leaf_class` with spec signature `leaf_sig`.
     ///
@@ -2254,18 +2323,9 @@ impl Simulator {
                             // must be evaluated with this class's bindings — the
                             // raw fragment "N*3" matches no registered spec and
                             // the ancestor silently fell back to its defaults.
-                            let mut ptab: HashMap<String, Value> = HashMap::default();
-                            for (k, v) in &bindings {
-                                if let Ok(n) = v.parse::<i64>() {
-                                    ptab.insert(k.clone(), Self::signed_i64_value(n));
-                                }
-                            }
-                            if let Some(n) =
-                                super::elaborate::const_eval_class_param_i64(e, Some(&ptab))
-                            {
-                                return n.to_string();
-                            }
-                            self.expr_to_spec_fragment(e).unwrap_or_default()
+                            Self::eval_extends_expr(e, &bindings)
+                                .or_else(|| self.expr_to_spec_fragment(e))
+                                .unwrap_or_default()
                         })
                         .collect()
                 } else {
@@ -2294,24 +2354,7 @@ impl Simulator {
                         v.push(if is_name {
                             name_arg(t)
                         } else {
-                            // A parametric type or value fragment: `logic[(W-1):0]`
-                            // or `(W*2)` in an `extends` clause. Substitute this
-                            // class's bound parameters, then fold the result so an
-                            // ancestor method's parameters resolve (e.g. `N` = W*2,
-                            // `$bits(T)` over `logic[W-1:0]`).
-                            let mut sub = t.to_string();
-                            for (p, binding) in bindings.iter() {
-                                if cd.param_order.iter().any(|x| x == p) {
-                                    sub = Self::replace_ident_token(&sub, p, binding);
-                                }
-                            }
-                            if let Some(folded) = self.fold_vector_frag_ranges(&sub) {
-                                folded
-                            } else if let Some(folded) = self.fold_const_spec_text(&sub) {
-                                folded
-                            } else {
-                                sub
-                            }
+                            self.bind_extends_expr(cd, t, &bindings)
                         });
                     }
                     v
@@ -4561,7 +4604,7 @@ impl Simulator {
                             carried
                                 .get(a)
                                 .cloned()
-                                .unwrap_or_else(|| Self::carry_spec_arg_names(a, &carried)),
+                                .unwrap_or_else(|| self.carry_extends_text(cd, i, a, &carried)),
                         )
                     } else if let Some(arg) = cd.extends_type_args.get(i) {
                         // `BASE#[i]`: the argument of this class's binding of
