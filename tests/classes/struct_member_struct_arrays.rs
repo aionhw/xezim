@@ -106,3 +106,37 @@ endmodule"#,
         ],
     );
 }
+
+#[test]
+fn nested_argument_copy_and_comparison() {
+    check(
+        r#"module top;
+  typedef struct {int q[$]; int tag;} row;
+  typedef struct {row items[2];} packet;
+  class C;
+    packet data;
+    function void modify(input row arg);
+      arg.q.push_back(9);
+      data.items[1]=arg;
+    endfunction
+  endclass
+  C c;
+  packet saved;
+  row r;
+  initial begin
+    c=new;
+    r.q='{1,2}; r.tag=7;
+    c.data.items[0]=r; c.modify(r);
+    saved=c.data;
+    if (saved !== c.data || r.q.size()!=2 || c.data.items[1].q.size()!=3)
+      $fatal(1,"argument copy");
+    c.data.items[1].q[0]=4;
+    if (saved === c.data || saved.items[1].q[0]!==1 ||
+        saved.items[1].q[2]!==9 || saved.items[0].tag!==7 ||
+        c.data.items[0].q[0]!==1) $fatal(1,"nested copy");
+    $display("copy PASS");
+  end
+endmodule"#,
+        &["copy PASS"],
+    );
+}

@@ -663,6 +663,21 @@ impl<'a> BytecodeCompiler<'a> {
                             self.bail("Expr_New");
                             return None;
                         }
+                        // §26.3: a parameter of the declaring package is immutable.
+                        // Use only its qualified entry. A bare parameter lookup can
+                        // take a namesake in the module or another package.
+                        if self.free_function_mode
+                            && self.inlining_stack.is_empty()
+                            && hier.path[0].selects.is_empty()
+                            && !self.method_bound_names.contains(bare)
+                            && let Some((pkg, params)) = &self.method_pkg
+                            && let Some(value) = params.get(&format!("{pkg}::{bare}"))
+                        {
+                            let value = value.clone();
+                            let r = self.alloc_reg();
+                            self.emit(Insn::LoadConst(r, Box::new(value)));
+                            return Some(r);
+                        }
                         // class-perf free-function tier: a free (package/
                         // module-scope) function frame has NO class scope —
                         // every bare name that is not a formal/local/return
@@ -4103,6 +4118,9 @@ impl<'a> BytecodeCompiler<'a> {
                     _ => false,
                 };
                 if needs_scope_lookup {
+                    if let Some(r) = self.compile_scoped_static(func, args) {
+                        return Some(r);
+                    }
                     self.bail("scoped_call");
                     return None;
                 }
@@ -5558,6 +5576,111 @@ impl BytecodeCompiler<'_> {
 }
 
 impl BytecodeCompiler<'_> {
+    /// §8.10, §8.23. Keep explicit class calls on the VM when the
+    /// arguments can be passed by value. The enclosing call checkpoint
+    /// rolls back all argument instructions if any operand declines.
+    fn compile_scoped_static(&mut self, func: &Expression, args: &[Expression]) -> Option<RegId> {
+        if !self.method_mode || !self.inlining_stack.is_empty() {
+            return None;
+        }
+        let (class, method) = match &func.kind {
+            ExprKind::MemberAccess(m) if m.scoped => {
+                let ExprKind::Ident(h) = &m.expr.kind else {
+                    return None;
+                };
+                let [c] = h.path.as_slice() else { return None };
+                if h.root.is_some() || !c.selects.is_empty() {
+                    return None;
+                }
+                (&c.name.name, &m.member.name)
+            }
+            ExprKind::Ident(h) if h.root.is_none() => {
+                let [c, m] = h.path.as_slice() else {
+                    return None;
+                };
+                if !m.scoped || !c.selects.is_empty() || !m.selects.is_empty() {
+                    return None;
+                }
+                (&c.name.name, &m.name.name)
+            }
+            _ => return None,
+        };
+        if !self.scope_static_receivers.contains(class)
+            || self.local_var_regs.contains_key(class)
+            || self.local_array_regs.contains_key(class)
+            || class.contains("::")
+            || matches!(method.as_str(), "new" | "rand_mode" | "constraint_mode")
+        {
+            return None;
+        }
+        let classes = self.classes?;
+        let caller = self
+            .method_class
+            .as_ref()
+            .and_then(|name| classes.get(name));
+        let ports = if caller.is_some_and(|cd| cd.type_param_names.contains(class)) {
+            // A type parameter is resolved at execution in the active
+            // specialization. No class of the same spelling may take the
+            // direct call path, and no argument can need a live alias.
+            if !args.is_empty() || classes.contains_key(class) {
+                return None;
+            }
+            &[][..]
+        } else {
+            let cd = classes.get(class)?;
+            if !cd.static_methods.contains(method)
+                || !cd.type_param_names.is_empty()
+                || !cd.param_order.is_empty()
+            {
+                return None;
+            }
+            let crate::ast::decl::ClassMethodKind::Function(f) = &cd.methods.get(method)?.kind
+            else {
+                return None;
+            };
+            if f.ports.len() != args.len()
+                || f.ports.iter().any(|p| {
+                    p.direction != crate::ast::types::PortDirection::Input
+                        || !p.dimensions.is_empty()
+                        || !crate::compiler::simulator::Simulator::actual_ctx_fixed(p)
+                })
+                || self.call_has_coll_formal_actual(func, args)
+            {
+                return None;
+            }
+            f.ports.as_slice()
+        };
+        // Reserve contiguous slots first and capture each actual before
+        // evaluating the next one, which may change an earlier local.
+        let dest = self.alloc_reg();
+        let start = self.alloc_reg();
+        for _ in 1..args.len() {
+            self.alloc_reg();
+        }
+        for (i, arg) in args.iter().enumerate() {
+            // §13.5.1: size arithmetic and unbased literals at the formal width.
+            let width = self.port_effective_width(ports, i, Some(class));
+            let r = self.compile_expr(arg, width)?;
+            let slot = (start as usize + i) as RegId;
+            self.emit(Insn::Move(slot, r));
+            // Materialize a one-bit fill before the dispatcher converts
+            // the slot to a sized literal (§5.7.1).
+            if Self::case_fill(arg).is_some() {
+                self.emit(Insn::Resize(slot, width));
+            }
+        }
+        self.emit(Insn::CallStaticScoped(CallStaticScopedData::boxed(
+            dest,
+            Box::new(NamePair(
+                class.clone().into_boxed_str(),
+                method.clone().into_boxed_str(),
+            )),
+            start,
+            args.len() as u32,
+        )));
+        Some(dest)
+    }
+
     // §8.20, §13.5: a direct instance function with integral input ports.
     fn process_object_call(&mut self, func: &Expression, args: &[Expression]) -> Option<RegId> {
         use crate::ast::{

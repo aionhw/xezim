@@ -18,6 +18,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/aionhw/xezim-bin">Download Xezim</a> ·
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="docs/command-line.md">Command line</a> ·
   <a href="docs/vhdl-guide.md">VHDL</a> ·
@@ -157,8 +158,11 @@ gate-level netlist with SDF timing, or a full UVM environment.
 
 ## Quick start
 
-Install the [build prerequisites](docs/building.md#requirements), then
-build the simulator and add it to the current shell's search path.
+Download a [prebuilt Xezim binary](https://github.com/aionhw/xezim-bin)
+and add the directory containing `xezim` to your `PATH`.
+
+To build from source, install the [build prerequisites](docs/building.md#requirements)
+and run the following commands.
 
 ```bash
 git clone https://github.com/aionhw/xezim.git

@@ -21,6 +21,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A blocking store to an element of a two-dimensional array
   of strings keeps the string's own length (§6.16, §7.4.2). Through an index
   that isn't constant, a compiled one padded it to 1,024 bits.
+- **Correctness** — Returning an unpacked struct directly from a class
+  property preserves its scalar fields alongside collection members, including
+  X and Z bits. Restoring a checkpoint keeps distinct captured values in
+  pending nonblocking assignments.
+
+- **Performance** — Compiled package functions can load parameters from
+  their declaring package. Compiled methods can call static functions with
+  fixed-width input arguments and resolve zero-argument calls through type
+  parameters. Calls that need reference writeback retain interpreter binding.
+
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
