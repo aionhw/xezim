@@ -737,6 +737,23 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    fn instance_event_declared(&self, name: &str) -> bool {
+        let (Some(classes), Some(mut cls)) = (self.classes, self.method_class.as_deref()) else {
+            return false;
+        };
+        for _ in 0..classes.len() {
+            let Some(cd) = classes.get(cls) else { break };
+            if let Some(dt) = cd.property_types.get(name) {
+                return !cd.static_properties.contains(name)
+                    && !cd.prop_coll_shapes.contains_key(name)
+                    && self.is_event_dt(dt);
+            }
+            let Some(parent) = cd.extends.as_deref() else { break };
+            cls = parent;
+        }
+        false
+    }
+
     fn compile_stmt_strict(&mut self, stmt: &Statement) -> bool {
         // §7.10: a target whose select holds `$` goes to the interpreter
         // whole; `assign_value` binds each `$` to its own base before it
@@ -752,6 +769,17 @@ impl<'a> BytecodeCompiler<'a> {
             return done;
         }
         match &stmt.kind {
+            StatementKind::EventTrigger { name, nonblocking, target, .. }
+                if self.method_mode
+                    && self.inlining_stack.is_empty()
+                    && target.as_deref().is_none_or(|e| self.loop_collection_name(e) == Some(&name.name))
+                    && !self.local_var_regs.contains_key(&name.name)
+                    && !self.method_bound_names.contains(&name.name)
+                    && self.instance_event_declared(&name.name) =>
+            {
+                self.emit(Insn::TriggerMember(Box::new(Name(name.name.as_str().into())), *nonblocking));
+                true
+            }
             // Process-FSM mode: a statement-level timing control becomes a
             // wait insn followed by its guarded statement. Star (`@*`) and
             // intra-assignment forms never reach here (gated by the caller /
@@ -1149,6 +1177,13 @@ impl<'a> BytecodeCompiler<'a> {
                 if Self::is_intra_timing_marker(rvalue) {
                     self.bail("blocking_intra_timing");
                     return self.emit_fallback(stmt);
+                }
+                if self.method_mode
+                    && let ExprKind::Concatenation(parts) = &rvalue.kind
+                    && let Some(op) = self.concat_member_queues(lvalue, parts)
+                {
+                    self.emit(op);
+                    return true;
                 }
                 // §7.6: a local queue or dynamic array lives in the call
                 // frame, so a scalar load would lose its elements and size.

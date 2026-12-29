@@ -86,7 +86,12 @@ Insn::ForeachKeys(..) | Insn::ForeachNext(..) => {
     debug_assert!(false, "foreach insn in isolated comb exec");
     break;
 }
-Insn::RetCollection(..) | Insn::CopyLocalQueue(..) | Insn::AssignPendingColl(..) => {
+Insn::RetCollection(..)
+| Insn::CopyLocalQueue(..)
+| Insn::TriggerMember(..)
+| Insn::ConcatMemberQueues(..)
+| Insn::ScopedTime(..)
+| Insn::AssignPendingColl(..) => {
     debug_assert!(false, "ret-collection insn in isolated comb exec");
     break;
 }
@@ -2441,11 +2446,21 @@ impl Simulator {
                 let target = match &b_call_static_scoped.receiver {
                     StaticReceiver::Plain => None,
                     StaticReceiver::MemberTypedef(alias) => self.resolve_class_member_typedef_spec(recv, alias),
-                    StaticReceiver::Specialized(text) => self.resolve_call_spec_params(
+                    StaticReceiver::Specialized(text)
+                    | StaticReceiver::SpecializedMembers(text, _) => self.resolve_call_spec_params(
                         Some((recv.to_owned(), text.to_string())), &self.lexical_spec(),
                     ),
                 };
-                let v = if let Some((base_class, sig)) = target {
+                let v = if let StaticReceiver::SpecializedMembers(_, names) =
+                    &b_call_static_scoped.receiver
+                {
+                    let args: Vec<_> = names.iter().map(|n| Self::frame_name_expr(&n.0)).collect();
+                    if let Some((base_class, sig)) = target {
+                        self.exec_static_in_spec(&base_class, sig, method, &args)
+                    } else {
+                        self.exec_class_scope_static_call(recv, method, &args)
+                    }.unwrap_or_else(|| Value::zero(32))
+                } else if let Some((base_class, sig)) = target {
                     // Only input arguments are admitted for class member typedefs.
                     let args: Vec<_> = (base..base + n)
                         .map(|r| self.value_method_arg_expr(&self.vm_regs[r])).collect();
@@ -3272,6 +3287,40 @@ impl Simulator {
                 self.foreach_arena[s] = (vals, 0);
                 local_count += 1;
             }
+            Insn::ConcatMemberQueues(data) => {
+                let (target, members) = data.as_ref();
+                let dst = self.local_coll_store(&target.0);
+                let mut total = 0usize;
+                let mut sources = Vec::with_capacity(members.len());
+                for member in members {
+                    if let Some(src) = self.instance_assoc_member(&member.0) {
+                        let n = self.get_queue_size(&src);
+                        total = total.saturating_add(n as usize);
+                        sources.push((src, n));
+                    }
+                }
+                let limit = self.bounded_write_len(&dst, total) as u64;
+                let mut written = 0;
+                for (src, n) in sources {
+                    for i in 0..n.min(limit - written) {
+                        self.queue_copy_elem(&src, i, &dst, written);
+                        written += 1;
+                    }
+                }
+                self.set_queue_size(&dst, written);
+                self.settle_after_proc_write();
+                local_count += 1;
+            }
+            Insn::TriggerMember(name, nonblocking) => {
+                if let Some(key) = self.resolve_this_event_field(&name.0) {
+                    if *nonblocking {
+                        self.pending_nba_instance_triggers.push(key);
+                    } else {
+                        self.fire_instance_event(key);
+                    }
+                }
+                local_count += 1;
+            }
             Insn::CopyLocalQueue(names) => {
                 let src = self.local_coll_store(&names.1);
                 if let Some(dst) = self.instance_assoc_member(&names.0) {
@@ -3870,6 +3919,8 @@ impl Simulator {
                 | Insn::Cast(..)
                 | Insn::ForeachKeys(..)
                 | Insn::RetCollection(..)
+                | Insn::TriggerMember(..)
+                | Insn::ConcatMemberQueues(..)
                 | Insn::CopyLocalQueue(..)
                 | Insn::AssignPendingColl(..) => {
                     local_count += self.exec_class_opcode(&insns[pc]);
@@ -4940,6 +4991,14 @@ impl Simulator {
                 }
                 // §20.3: the interpreter's `$time` / `$stime` / `$realtime`
                 // reads, in the unit of the executing scope.
+                Insn::ScopedTime(dest, kind, unit) => {
+                    use super::bytecode::TimeReadKind;
+                    self.vm_regs[*dest as usize] = match kind {
+                        TimeReadKind::Time => Value::from_u64(self.rounded_time_in_unit(*unit), 64),
+                        TimeReadKind::STime => Value::from_u64(self.rounded_time_in_unit(*unit), 32),
+                        TimeReadKind::RealTime => Value::from_f64(self.real_time_in_unit(*unit)),
+                    };
+                }
                 Insn::TimeRead(dest, kind) => {
                     use super::bytecode::TimeReadKind;
                     self.vm_regs[*dest as usize] = match kind {

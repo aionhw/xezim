@@ -989,6 +989,12 @@ pub enum Insn {
     BitQuery(RegId, RegId, bool), // dest, source, isunknown (otherwise countones)
     /// §7.6, §7.10: copy a local sequence into an instance queue.
     CopyLocalQueue(Box<NamePair>), // destination property, source local
+    /// §20.3: method read in the declaring scope's time unit.
+    ScopedTime(RegId, TimeReadKind, i32),
+    /// §15.5: bare instance event, resolved while this is live.
+    TriggerMember(Box<Name>, bool),
+    /// §10.10: a separate local destination and class-handle queue operands.
+    ConcatMemberQueues(Box<(Name, Vec<Name>)>),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1582,6 +1588,8 @@ pub enum StaticReceiver {
     Plain,
     MemberTypedef(Box<str>),
     Specialized(Box<str>),
+    /// Specialization text and caller properties passed as live lvalues.
+    SpecializedMembers(Box<str>, Box<[Name]>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2727,6 +2735,9 @@ impl Insn {
             | QualViolation(..)
             | QualCheck(..)
             | EvalExprFallback(..)
+            | ScopedTime(..)
+            | ConcatMemberQueues(..)
+            | TriggerMember(..)
             | TimeRead(..)
             | RealMath(..)
             | NbaAssignDelayedReg(..)
@@ -2873,6 +2884,9 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::StmtFallback(..) => "Fallback",
         Insn::InitLocalColl(..) => "InitColl",
         Insn::EvalExprFallback(..) => "EvalExpr",
+        Insn::ScopedTime(..) => "ScopedTime",
+        Insn::ConcatMemberQueues(..) => "ConcatMemberQueues",
+        Insn::TriggerMember(..) => "TriggerMember",
         Insn::TimeRead(..) => "TimeRead",
         Insn::RealMath(..) => "RealMath",
         Insn::NbaAssignDelayedReg(..) => "NbaDlyReg",

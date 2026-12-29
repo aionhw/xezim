@@ -9,8 +9,13 @@ use crate::{log_eprintln as eprintln, log_println as println};
 fn needs_method_frame(insn: &super::bytecode::Insn) -> bool {
     use super::bytecode::{FmtSeg, Insn};
     match insn {
+        Insn::CallStaticScoped(call) => matches!(
+            call.receiver, super::bytecode::StaticReceiver::SpecializedMembers(..)
+        ),
         Insn::EvalExprFallback(..)
         | Insn::StmtFallback(..)
+        | Insn::TriggerMember(..)
+        | Insn::ConcatMemberQueues(..)
         | Insn::StoreDynElem(..)
         | Insn::LoadProcessLocal(..)
         | Insn::Cast(..) => true,
@@ -7173,7 +7178,7 @@ impl Simulator {
 
     /// An actual naming the variable `name` of the caller's frame, which the
     /// callee's binder resolves by name like any interpreted actual.
-    fn frame_name_expr(name: &str) -> Expression {
+    pub(super) fn frame_name_expr(name: &str) -> Expression {
         let span = crate::ast::Span::dummy();
         Expression::new(
             ExprKind::Ident(Box::new(HierarchicalIdentifier {

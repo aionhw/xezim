@@ -8,6 +8,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Class methods** — Bytecode now handles lexical time units, instance
+  event triggers and concatenation of instance handle queues into local
+  queues. Static calls through class typedefs and explicit specializations
+  support more argument types, including instance fields passed by reference
+  to explicit specializations. Width inference avoids running static
+  functions twice in nested arithmetic for fixed-width integral returns.
+
 - **Performance** — The bytecode compiler now handles static calls through
   class typedefs, zero-argument calls on explicit specializations, scope
   formatting with `%m`, local sequence copies into instance queues and

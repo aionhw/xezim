@@ -3527,6 +3527,21 @@ impl<'a> BytecodeCompiler<'a> {
                 // the time unit of the executing scope, which the runtime
                 // knows (the interpreter's own read); a read with arguments
                 // stays on the interpreter.
+                "$__xz_time_at" | "$__xz_stime_at" | "$__xz_realtime_at"
+                    if self.method_mode && args.len() == 1 =>
+                {
+                    // Elaboration attaches the lexical unit as a real literal.
+                    let ExprKind::Number(n) = &args[0].kind else { return None };
+                    let crate::ast::expr::NumberLiteral::Real(unit) = **n else { return None };
+                    let kind = match name.as_str() {
+                        "$__xz_time_at" => TimeReadKind::Time,
+                        "$__xz_stime_at" => TimeReadKind::STime,
+                        _ => TimeReadKind::RealTime,
+                    };
+                    let r = self.alloc_reg();
+                    self.emit(Insn::ScopedTime(r, kind, unit as i32));
+                    Some(r)
+                }
                 "$time" | "$stime" | "$realtime" if args.is_empty() => {
                     let kind = match name.as_str() {
                         "$time" => TimeReadKind::Time,
@@ -5517,7 +5532,7 @@ impl crate::compiler::elaborate::ParamLookup for InstanceParams<'_> {
 
 impl BytecodeCompiler<'_> {
     /// §8.10, §8.23. Keep explicit class calls on the VM when the
-    /// arguments can be passed by value. The enclosing call checkpoint
+    /// arguments are values or live instance properties. The call checkpoint
     /// rolls back all argument instructions if any operand declines.
     fn compile_scoped_static(&mut self, func: &Expression, args: &[Expression]) -> Option<RegId> {
         if !self.method_mode || !self.inlining_stack.is_empty() {
@@ -5532,7 +5547,7 @@ impl BytecodeCompiler<'_> {
                         StaticReceiver::MemberTypedef(a.member.name.as_str().into()),
                     ),
                     ExprKind::Specialization(spec)
-                        if args.is_empty() && !spec.type_args_text.is_empty() =>
+                        if !spec.type_args_text.is_empty() =>
                     {
                         (
                             &spec.base.kind,
@@ -5586,12 +5601,30 @@ impl BytecodeCompiler<'_> {
             }
             &[][..]
         } else {
-            let owner = classes.get(class)?;
-            if !matches!(receiver, StaticReceiver::Specialized(_))
-                && (!owner.param_order.is_empty() || !owner.type_param_names.is_empty())
-            {
-                return None;
-            }
+            // A typedef in the caller may point at a specialization
+            // containing the caller's own parameters. Check its declaration
+            // here but resolve its arguments in the active frame.
+            let owner = if let Some(owner) = classes.get(class) {
+                if !matches!(receiver, StaticReceiver::Specialized(_))
+                    && (!owner.param_order.is_empty() || !owner.type_param_names.is_empty())
+                {
+                    return None;
+                }
+                owner
+            } else {
+                if !matches!(receiver, StaticReceiver::Plain) {
+                    return None;
+                }
+                let DataType::TypeReference { name, dimensions, .. } =
+                    caller?.typedef_targets.get(class)?
+                else {
+                    return None;
+                };
+                if !dimensions.is_empty() || !name.scopes.is_empty() {
+                    return None;
+                }
+                classes.get(&name.name.name)?
+            };
             // §6.18: validate the target's declaration, but leave the
             // specialization and its static storage to the runtime.
             let cd = if let StaticReceiver::MemberTypedef(alias) = &receiver {
@@ -5623,6 +5656,44 @@ impl BytecodeCompiler<'_> {
             else {
                 return None;
             };
+            // §13.5.2: a ref formal must alias its actual throughout the
+            // call. Keep bare instance properties in the caller frame and
+            // let the shared binder resolve them before entering the callee.
+            if let StaticReceiver::Specialized(text) = &receiver
+                && f.ports.iter().any(|p| p.direction == crate::ast::types::PortDirection::Ref)
+            {
+                use crate::ast::types::PortDirection;
+                let caller = caller?;
+                if args.len() != f.ports.len()
+                    || f.ports.iter().any(|p| !p.dimensions.is_empty()
+                        || !matches!(p.direction, PortDirection::Ref | PortDirection::Input))
+                {
+                    return None;
+                }
+                let mut members = Vec::with_capacity(args.len());
+                for arg in args {
+                    let name = self.loop_collection_name(arg)?;
+                    if self.method_bound_names.contains(name)
+                        || !caller.property_types.contains_key(name)
+                        || caller.static_properties.contains(name)
+                        || caller.prop_coll_shapes.contains_key(name)
+                        || caller.queue_property_names.contains(name)
+                    {
+                        return None;
+                    }
+                    members.push(Name(name.into()));
+                }
+                let dest = self.alloc_reg();
+                let mut data = CallStaticScopedData::boxed(
+                    dest,
+                    Box::new(NamePair(class.as_str().into(), method.as_str().into())),
+                    dest,
+                    0,
+                );
+                data.receiver = StaticReceiver::SpecializedMembers(text.clone(), members.into());
+                self.emit(Insn::CallStaticScoped(data));
+                return Some(dest);
+            }
             if args.len() > f.ports.len()
                 || f.ports.iter().any(|p| {
                     p.direction != crate::ast::types::PortDirection::Input
@@ -5644,7 +5715,15 @@ impl BytecodeCompiler<'_> {
         }
         for (i, arg) in args.iter().enumerate() {
             // §13.5.1: size arithmetic and unbased literals at the formal width.
-            let width = if Self::dt_is_string(&ports[i].data_type) {
+            // A class input passes the object handle by value. An
+            // integral resize would change its identity.
+            let is_handle = matches!(&ports[i].data_type,
+                DataType::TypeReference { name, dimensions, type_args, .. }
+                    if dimensions.is_empty() && type_args.is_empty()
+                        && name.scopes.is_empty() && classes.contains_key(&name.name.name)
+                        && (matches!(arg.kind, ExprKind::This | ExprKind::Null)
+                            || self.method_handle_chain_class(arg).is_some()));
+            let width = if is_handle || Self::dt_is_string(&ports[i].data_type) {
                 0
             } else if crate::compiler::simulator::Simulator::actual_ctx_fixed(&ports[i]) {
                 self.port_effective_width(ports, i, Some(class))
