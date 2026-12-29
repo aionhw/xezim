@@ -3036,7 +3036,9 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
-        if self.assign_class_scalar_row(lvalue, rvalue) {
+        if self.assign_class_scalar_row(lvalue, rvalue)
+            || self.assign_class_struct_row(lvalue, rvalue)
+        {
             self.settle_after_proc_write();
             return;
         }

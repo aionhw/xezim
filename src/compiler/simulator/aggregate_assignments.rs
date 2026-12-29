@@ -323,6 +323,219 @@ impl Simulator {
         true
     }
 
+    /// The multi-dimensional array of unpacked structs in an object or a class
+    /// that `e` selects an element or a row of (`o.q[0][1]`, `C::q[0]`): its
+    /// storage, struct type, and number of selects and dimensions (§7.4.5).
+    fn class_struct_rows(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(String, crate::ast::types::StructUnionType, usize, usize)> {
+        let selected = match &e.kind {
+            ExprKind::Index { .. } => true,
+            ExprKind::Ident(h) => h.path.last().is_some_and(|p| !p.selects.is_empty()),
+            _ => false,
+        };
+        if self.no_class_objects()
+            || !selected
+            || !self.chain_may_name_struct_prop(e)
+            || !Self::cond_expr_is_effect_free(e, false)
+        {
+            return None;
+        }
+        let (base, selects) = Self::split_row_selects(e);
+        let name = self.expr_assoc_name(&base)?;
+        if Self::class_storage_owner(&name).is_none() && !name.contains("::")
+            || name.contains(['.', '['])
+        {
+            return None;
+        }
+        let ndims = match self.root_coll_shape(&name) {
+            Some(shape) => shape.dims.len(),
+            None => self.fixed_dims_of(&name)?.len(),
+        };
+        if ndims < 2 || selects.len() > ndims {
+            return None;
+        }
+        let su = self.queue_elem_struct(&name)?;
+        Some((name, su, selects.len(), ndims))
+    }
+
+    /// The bounds of the multi-dimensional fixed array `name`.
+    fn fixed_dims_of(&self, name: &str) -> Option<Vec<(i64, i64)>> {
+        match self.array_2d_opt(name) {
+            Some((a, b, _)) => Some(vec![a, b]),
+            None => self.array_nd_opt(name).map(|(dims, _)| dims.to_vec()),
+        }
+    }
+
+    /// The struct type of the element `e` of such an array.
+    pub(super) fn class_struct_row_elem(
+        &mut self,
+        e: &Expression,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        self.class_struct_rows(e)
+            .and_then(|(_, su, selects, ndims)| (selects == ndims).then_some(su))
+    }
+
+    /// §7.2, §7.4.5, §7.10.1, §10.9.1: a whole struct or a row of structs
+    /// assigned below a multi-dimensional array of unpacked structs that an
+    /// object holds (`o.q[0][1] = v`, `o.q[0] = '{v, w}`). The source is read
+    /// before the target changes, and stored member by member. An index
+    /// outside the array writes nothing.
+    pub(super) fn assign_class_struct_row(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
+        let Some((name, su, selects, ndims)) = self.class_struct_rows(lhs) else {
+            return false;
+        };
+        let rhs = Self::unparen(rhs);
+        if selects == ndims {
+            let held = self.hold_struct_copy(rhs, &su);
+            if let Some(path) = self.class_struct_element_path(lhs)
+                && self.class_struct_row_ready(&name, &path)
+            {
+                self.copy_unpacked_struct(&path, &held, &su);
+                self.touch_queue(&name);
+            }
+            return true;
+        }
+        if self.root_coll_shape(&name).is_none() {
+            return false;
+        }
+        let Some(row) = self.class_struct_element_path(lhs) else {
+            return false;
+        };
+        let mut rows = Vec::new();
+        let held = self.hold_struct_rows("", &row, rhs, &mut rows);
+        // A call in the source may have changed an index.
+        if held && let Some(row) = self.class_struct_element_path(lhs) {
+            for (below, source) in rows {
+                let path = format!("{row}{below}");
+                if matches!(&source, PushedRow::Collection(src) if *src == path) {
+                    continue;
+                }
+                if self.class_struct_row_ready(&name, &path) {
+                    self.store_pushed_row(&path, source);
+                } else if let PushedRow::Collection(src) = source {
+                    self.release_struct_row(&src);
+                }
+            }
+            self.touch_queue(&name);
+            return true;
+        }
+        for (_, source) in rows {
+            if let PushedRow::Collection(src) = source {
+                self.release_struct_row(&src);
+            }
+        }
+        held
+    }
+
+    /// The storage of the array `e` names, or of a row two or more selects
+    /// deep in an object (`o.q[0][1]`).
+    fn struct_array_name(&mut self, e: &Expression) -> Option<String> {
+        if let Some(name) = self.array_operand_name(e) {
+            return Some(name);
+        }
+        let (.., selects, ndims) = self.class_struct_rows(e)?;
+        (selects < ndims).then(|| self.class_struct_element_path(e))?
+    }
+
+    /// Whether `path`, an element or row of `name`, can be written. A queue
+    /// grows and an absent row is created here.
+    fn class_struct_row_ready(&mut self, name: &str, path: &str) -> bool {
+        if self.root_coll_shape(name).is_some() {
+            return self.ensure_row(path);
+        }
+        self.fixed_dims_of(name)
+            .zip(Self::path_labels(&path[name.len()..]))
+            .is_some_and(|(dims, labels)| {
+                labels.iter().zip(dims).all(|(i, (lo, hi))| (lo..=hi).contains(i))
+            })
+    }
+
+    /// Read what `rhs` gives the row `row` + `below` of a collection of arrays
+    /// of structs, as one-dimensional rows named by their selects below `row`.
+    fn hold_struct_rows(
+        &mut self,
+        below: &str,
+        row: &str,
+        rhs: &Expression,
+        out: &mut Vec<(String, PushedRow)>,
+    ) -> bool {
+        let path = format!("{row}{below}");
+        let source = match self.hold_struct_row(&path, rhs) {
+            Some(src) => Some(PushedRow::Collection(src)),
+            None => self.pushed_row_source(&path, rhs),
+        };
+        if let Some(mut source) = source {
+            // One of several rows can name another that is written first.
+            if let PushedRow::Collection(src) = &mut source
+                && !below.is_empty()
+                && !src.starts_with(STRUCT_ROW)
+                && let Some(su) = self.queue_elem_struct(&path)
+            {
+                let held = self.new_struct_row(&DataType::Struct(su.clone()), None);
+                self.copy_struct_elems(&held, src, &su);
+                *src = held;
+            }
+            out.push((below.to_string(), source));
+            return true;
+        }
+        let Some((bounds, left)) = self.coll_shape_at(&path).and_then(|(shape, depth)| {
+            match shape.dims.get(depth)? {
+                Dim::Fixed(Some(bounds)) => Some((Some(*bounds), shape.dims.len() - depth)),
+                Dim::Queue | Dim::Dyn => Some((None, 1)),
+                _ => None,
+            }
+        }) else {
+            return false;
+        };
+        let (Some(bounds), true) = (bounds, left > 1) else {
+            // §13.4.1: a call returning the array.
+            let Some(Some(src)) = self.ret_collection_operand(rhs) else {
+                return false;
+            };
+            out.push((below.to_string(), PushedRow::Collection(src)));
+            return true;
+        };
+        let labels = self.fixed_row_labels(&path, bounds);
+        let rhs = self.unpacked_pattern(rhs);
+        let items: Vec<Expression> = if let ExprKind::AssignmentPattern(items) = &rhs.kind {
+            let items = self.pattern_elems(items, &labels);
+            items.into_iter().flatten().cloned().collect()
+        } else {
+            // §7.6: the rows of an array pair by position.
+            let Some(src) = self.struct_array_name(rhs) else {
+                return false;
+            };
+            let root = src.split('[').next().unwrap_or(&src);
+            let Some(dim) = self
+                .unpacked_decl_dims_of(root)
+                .and_then(|dims| dims.get(dims.len().checked_sub(left)?).copied())
+            else {
+                return false;
+            };
+            Self::labels_in_order(dim)
+                .into_iter()
+                .map(|i| Self::index_expr(rhs, i))
+                .collect()
+        };
+        items.len() == labels.len()
+            && labels
+                .iter()
+                .zip(&items)
+                .all(|(i, item)| self.hold_struct_rows(&format!("{below}[{i}]"), row, item, out))
+    }
+
+    /// The indices of the select suffix `[1][0]`.
+    fn path_labels(suffix: &str) -> Option<Vec<i64>> {
+        suffix
+            .strip_prefix('[')?
+            .strip_suffix(']')?
+            .split("][")
+            .map(|i| i.parse().ok())
+            .collect()
+    }
+
     /// `c.m[1]` / `c.m[1][2]` (either parse shape) as the unselected member
     /// expression and its index selects, outermost first. An index may be a
     /// part-select itself (`c.m[k[3:0]]`, §7.4.5, §11.5.1). A slice of the
@@ -4416,7 +4629,8 @@ impl Simulator {
             return self
                 .struct_elem_type(expr)
                 .or_else(|| self.class_unpacked_array_prop_of(expr).map(|(_, _, su)| su))
-                .or_else(|| self.static_fixed_array_struct_of(expr));
+                .or_else(|| self.static_fixed_array_struct_of(expr))
+                .or_else(|| self.class_struct_row_elem(expr));
         }
         // Only check plain struct-typed class properties when the leaf name can
         // actually be a struct property (so per-leaf scalar `arr[k].a` exits in O(1)).
@@ -6477,7 +6691,7 @@ impl Simulator {
             let root = coll.strip_suffix(&first)?.strip_suffix('.')?;
             return Some((root.to_string(), su));
         }
-        if let Some(su) = self.struct_elem_type(e) {
+        if let Some(su) = self.struct_elem_type(e).or_else(|| self.class_struct_row_elem(e)) {
             return Some((self.class_struct_element_path(e)?, su));
         }
         self.class_member_struct_elem(e)
@@ -7370,7 +7584,7 @@ impl Simulator {
     fn hold_fixed_struct_row(&mut self, elem: &str, arg: &Expression) -> Option<String> {
         let su = self.queue_elem_struct(elem)?;
         let selected = if let ExprKind::Index { expr, index } = &arg.kind
-            && let Some(coll) = self.array_operand_name(expr)
+            && let Some(coll) = self.struct_array_name(expr)
             && let Some((shape, depth)) = self.coll_shape_at(&coll)
             && depth + 2 == shape.dims.len()
             && let Dim::Fixed(Some(bounds)) = shape.dims[depth + 1]

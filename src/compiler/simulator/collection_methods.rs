@@ -1444,6 +1444,7 @@ impl Simulator {
             .or_else(|| self.class_prop_struct_of(e))
             .or_else(|| self.class_nested_struct_read(e))
             .or_else(|| self.class_member_struct_elem(e).map(|(_, su)| su))
+            .or_else(|| self.class_struct_row_elem(e))
     }
 
     /// The type of the unpacked struct that `e` names or computes.
@@ -1520,6 +1521,22 @@ impl Simulator {
         let held = self.hold_struct_operand(e, su, &format!("__xz_held_{depth}__"));
         self.struct_cmp_depth = depth;
         held
+    }
+
+    /// A copy of the struct value `e` of type `su`, by name. The scratch struct
+    /// is reused by the next caller at this nesting level.
+    pub(super) fn hold_struct_copy(
+        &mut self,
+        e: &Expression,
+        su: &crate::ast::types::StructUnionType,
+    ) -> String {
+        let depth = self.struct_cmp_depth;
+        let name = format!("__xz_held_{depth}__");
+        self.struct_cmp_depth += 1;
+        self.reset_scratch_struct(&name, su);
+        self.assign_pattern_or_leaf(&name, &DataType::Struct(su.clone()), e);
+        self.struct_cmp_depth = depth;
+        name
     }
 
     /// Evaluate `e` into the scratch struct `name` of type `su`, returned as
