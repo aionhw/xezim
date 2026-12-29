@@ -5350,6 +5350,121 @@ impl Simulator {
         changed.then_some(out)
     }
 
+    /// §9.4.2: signal names an event term must arm on for the collection
+    /// method calls it contains (`@(q.size())`, `@(q.sum() > 0)`,
+    /// `@($bits(q))`). `collect_ident_names` gathers only call arguments,
+    /// so such a term armed on an empty sensitivity and an `always` block
+    /// never refired when the collection resized or an element changed.
+    /// A resizable collection's `.size` proxy is dirtied on resize and on
+    /// element writes; a fixed array's elements are its own signals. The
+    /// caller attaches the term as `value_of`, so the wake path compares
+    /// the expression's value and an element write does not fire a
+    /// `size()` term whose value did not change.
+    fn collection_method_sens_names(&self, e: &Expression, out: &mut Vec<String>) {
+        match &e.kind {
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                self.collection_method_sens_names(inner, out)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.collection_method_sens_names(left, out);
+                self.collection_method_sens_names(right, out);
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.collection_method_sens_names(condition, out);
+                self.collection_method_sens_names(then_expr, out);
+                self.collection_method_sens_names(else_expr, out);
+            }
+            ExprKind::Concatenation(parts) => {
+                for p in parts {
+                    self.collection_method_sens_names(p, out);
+                }
+            }
+            ExprKind::Index { expr, index } => {
+                self.collection_method_sens_names(expr, out);
+                self.collection_method_sens_names(index, out);
+            }
+            ExprKind::SystemCall(sc) => {
+                // §9.4.2, §20.6.2: `@($bits(q))` changes with q's size.
+                if sc.name == "$bits" {
+                    for a in &sc.args {
+                        if let ExprKind::Ident(h) = &a.kind {
+                            self.push_collection_sens_name(h, out);
+                        }
+                    }
+                }
+                for a in &sc.args {
+                    self.collection_method_sens_names(a, out);
+                }
+            }
+            ExprKind::Call(call) => {
+                let (func, args) = (&call.func, &call.args);
+                let receiver = match &func.kind {
+                    ExprKind::Ident(h) if h.path.len() >= 2 => {
+                        let meth = &h.path.last().unwrap().name.name;
+                        (matches!(
+                            meth.as_str(),
+                            "size" | "num" | "exists" | "sum" | "product" | "and" | "or" | "xor"
+                        ) && h.path[..h.path.len() - 1]
+                            .iter()
+                            .all(|s| s.selects.is_empty()))
+                        .then(|| {
+                            let mut recv = (**h).clone();
+                            recv.path.truncate(h.path.len() - 1);
+                            recv
+                        })
+                    }
+                    ExprKind::MemberAccess(m)
+                        if matches!(
+                            m.member.name.as_str(),
+                            "size" | "num" | "exists" | "sum" | "product" | "and" | "or" | "xor"
+                        ) =>
+                    {
+                        match &m.expr.kind {
+                            ExprKind::Ident(h) => Some((**h).clone()),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(recv) = receiver {
+                    self.push_collection_sens_name(&recv, out);
+                }
+                for a in args {
+                    self.collection_method_sens_names(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn push_collection_sens_name(
+        &self,
+        hier: &HierarchicalIdentifier,
+        out: &mut Vec<String>,
+    ) {
+        let name = self.resolve_hier_name(hier).into_owned();
+        if self.module.queue_vars.contains(&name)
+            || self.module.dynamic_arrays.contains(&name)
+            || self.module.associative_arrays.contains_key(&name)
+        {
+            let proxy = format!("{name}.size");
+            if !out.contains(&proxy) {
+                out.push(proxy);
+            }
+        } else if let Some((lo, hi, _)) = self.module.arrays.get(&name) {
+            for i in *lo..=*hi {
+                let elem = format!("{name}[{i}]");
+                if !out.contains(&elem) {
+                    out.push(elem);
+                }
+            }
+        }
+    }
+
     pub(super) fn event_to_sens(&self, event: &EventControl) -> Vec<Sensitivity> {
         // §13.5.2: inside a task, an event control on a `ref` formal waits
         // on the ACTUAL (see `ref_event_control`).
@@ -5655,6 +5770,20 @@ impl Simulator {
                     let term_start = out.len();
                     let mut expanded = false;
                     let mut value_of = None;
+                    // §9.4.2: arm on the `.size` proxy (or fixed elements)
+                    // of every collection a method call in this term reads;
+                    // the non-trivial-expression block below attaches the
+                    // term as `value_of` for the value comparison.
+                    let mut coll_names = Vec::new();
+                    self.collection_method_sens_names(&ee.expr, &mut coll_names);
+                    for signal_name in coll_names {
+                        out.push(Sensitivity {
+                            signal_name,
+                            edge,
+                            iff: iff.clone(),
+                            value_of: None,
+                        });
+                    }
                     // The elements of array clocking inputs among the operands
                     // of an expression, which the loop below passes over.
                     let mut sampled: Vec<*const HierarchicalIdentifier> = Vec::new();
