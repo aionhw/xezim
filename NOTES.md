@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Returning an unpacked struct directly from a class
+  property preserves its scalar fields alongside collection members, including
+  X and Z bits. Restoring a checkpoint keeps distinct captured values in
+  pending nonblocking assignments.
+
 - **Performance** — Compiled package functions can load parameters from
   their declaring package. Compiled methods can call static functions with
   fixed-width input arguments and resolve zero-argument calls through type
