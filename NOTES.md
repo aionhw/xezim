@@ -146,6 +146,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   and TRUE || ERROR is TRUE.
 - **Correctness** — `$swrite`/`$sformat` into an unpacked `byte`
   array writes the characters left-justified (§21.3.3).
+- **Correctness** — A typed assignment pattern on the left-hand side
+  (`U'{a, b, c} = A`) destructures instead of being rejected (§10.9).
 
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
