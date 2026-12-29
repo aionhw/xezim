@@ -91,6 +91,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A `default disable iff` extends to assertions in nested
   module declarations, with its signals resolving in the declaring scope
   (§16.15). Child instances keep their own defaults.
+- **Correctness** — A string literal assigned to an unpacked array of
+  8-bit elements spreads one character per element (§5.9), zero-filling
+  the rest, instead of leaving every element zero.
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
