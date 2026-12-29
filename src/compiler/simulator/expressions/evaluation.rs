@@ -961,6 +961,9 @@ impl Simulator {
                 ExprKind::MemberAccess(_) | ExprKind::Index { .. }
             ) && Self::chain_has_call_base(expr)
             {
+                if let Some(held) = self.held_call_select(expr) {
+                    return self.eval_expr_ctx(&held, ctx_width);
+                }
                 if let Some(v) = self.eval_unpacked_call_member(expr) {
                     return v;
                 }

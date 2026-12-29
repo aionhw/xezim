@@ -1122,6 +1122,53 @@ impl Simulator {
         true
     }
 
+    /// §13.4.1: `return '{..}` of a function whose result is a fixed array of
+    /// more dimensions or of unpacked structures is `f = '{..}; return f;`,
+    /// as such a value is only ever held element by element.
+    pub(super) fn return_fixed_array_pattern(&mut self, e: &Expression) {
+        if !matches!(self.unpacked_pattern(e).kind, ExprKind::AssignmentPattern(_)) {
+            return;
+        }
+        let Some(dt) = self.return_frame_type() else {
+            return;
+        };
+        let of_structs = |sim: &mut Self| {
+            sim.fn_ret_coll_dims(&dt).is_some_and(|dims| {
+                matches!(
+                    dims.first(),
+                    Some(
+                        crate::ast::types::UnpackedDimension::Range { .. }
+                            | crate::ast::types::UnpackedDimension::Expression { .. }
+                    )
+                )
+            }) && sim.unpacked_struct_of(&dt).is_some()
+        };
+        if self.typedef_fixed_nd_dims(&dt).is_none() && !of_structs(self) {
+            return;
+        }
+        let Some(name) = self.return_variable_name() else {
+            return;
+        };
+        let target = Self::bare_ident_expr(name.clone(), e.span);
+        let stmt = Statement::new(
+            StatementKind::BlockingAssign { lvalue: target.clone(), rvalue: e.clone() },
+            e.span,
+        );
+        self.exec_stmt_blocking_assign(&stmt, &target, e);
+        let stored = self.dyn_name_lookup(&name).map_or(name, str::to_string);
+        self.snapshot_ret_fixed(&stored);
+    }
+
+    /// The variable of the running function that holds its result.
+    fn return_variable_name(&self) -> Option<String> {
+        if let Some(ReturnPatternType::Method(m)) = self.fn_ret_frames.last()
+            && let crate::ast::decl::ClassMethodKind::Function(f) = &m.kind
+        {
+            return Some(f.name.name.name.clone());
+        }
+        self.func_call_stack.last().cloned()
+    }
+
     /// The element names of the multi-dimensional fixed unpacked array
     /// `name` of scalar elements, left to right in every dimension (§7.4.5,
     /// §7.6); `None` for a one-dimensional, dynamic or struct-element array.
@@ -1361,7 +1408,7 @@ impl Simulator {
             // type without executing it during the collection probe.
             let decl = self.call_return_type(func)?;
             self.fn_ret_coll_dims(&decl)
-                .or_else(|| self.fn_ret_fixed_nd_dims(&decl))?;
+                .or_else(|| self.typedef_fixed_nd_dims(&decl))?;
             decl
         } else {
             if !self.call_returns_collection(func) {
@@ -2506,6 +2553,16 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) {
+        // §13.4.1: `x = f()[0].b[1]` selects from an array that the call
+        // returns, which no held value of the call carries.
+        if matches!(rvalue.kind, ExprKind::MemberAccess(_) | ExprKind::Index { .. })
+            && let Some(call) = Self::recv_chain_call(rvalue)
+            && self.recv_call_memo_hit(call).is_none()
+            && let Some(held) = self.held_call_select(rvalue)
+        {
+            self.exec_stmt_blocking_assign(stmt, lvalue, &held);
+            return;
+        }
         if (Self::recv_chain_call(rvalue).is_some() || Self::recv_chain_call(lvalue).is_some())
             && let Some(base) = self.pin_stmt_recv_calls(&[rvalue, lvalue])
         {

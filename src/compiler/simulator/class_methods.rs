@@ -1702,7 +1702,8 @@ impl Simulator {
                             .unwrap_or_else(|| super::elaborate::is_type_two_state(rt))
                         || Self::dt_is_class_handle(rt, &self.module),
                     class,
-                    collection: self.fn_returns_collection(rt),
+                    collection: self.fn_returns_collection(rt)
+                        || self.typedef_fixed_nd_dims(rt).is_some(),
                 })
             }
             _ => None,
@@ -3813,7 +3814,10 @@ impl Simulator {
                     {
                         r.collection
                     }
-                    (ClassMethodKind::Function(f), _) => self.fn_returns_collection(&f.return_type),
+                    (ClassMethodKind::Function(f), _) => {
+                        self.fn_returns_collection(&f.return_type)
+                            || self.typedef_fixed_nd_dims(&f.return_type).is_some()
+                    }
                     _ => false,
                 };
                 self.fn_ret_collection_stack.push(method_ret_collection);
@@ -3862,7 +3866,8 @@ impl Simulator {
                     match &method.kind {
                         ClassMethodKind::Function(f)
                             if fn_ret_name.is_some()
-                                && self.fn_ret_coll_dims(&f.return_type).is_some() =>
+                                && (self.fn_ret_coll_dims(&f.return_type).is_some()
+                                    || self.typedef_fixed_nd_dims(&f.return_type).is_some()) =>
                         {
                             Some(f.clone())
                         }
@@ -3996,7 +4001,11 @@ impl Simulator {
                     None
                 };
                 if let Some(cval) = compiled_val {
-                    self.return_value = Some(cval);
+                    // As for a free function (`eval_user_function`): an array
+                    // left in the return variable is read below.
+                    if method_ret_coll.is_none() || self.pending_ret_collection.is_some() {
+                        self.return_value = Some(cval);
+                    }
                 } else {
                     if aliased_formals
                         && let Some(aliases) = self.ref_alias_stack.last()
@@ -4159,6 +4168,8 @@ impl Simulator {
                             self.copy_whole_queue(RET_SNAP, &n);
                             self.pending_ret_collection = Some(RET_SNAP.to_string());
                         }
+                        self.return_value = Some(Value::zero(32));
+                    } else if self.snapshot_ret_fixed(&n) {
                         self.return_value = Some(Value::zero(32));
                     }
                 }

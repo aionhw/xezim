@@ -855,6 +855,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   variable's stores, also for a port with several packed dimensions and in a
   concatenation target (§10.6.2, §23.3.3.2). A force of a whole port updates
   the gates the port drives, and reports `cbForce` and `cbRelease` (§38.36.1).
+- A function result that is a fixed array of two or more dimensions can be
+  indexed (`f()[1][2]`), passed as an argument, returned by a class method and
+  written through the name of the function (§13.4.1, §7.4.5).
 - A force of a whole signal from `vpi_put_value` or `uvm_hdl_force`, or of a
   whole unpacked struct, replaces a part force, and a later part force replaces
   it on its own bits only. A procedural `assign` below a force from C drives
