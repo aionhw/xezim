@@ -658,12 +658,20 @@ impl Simulator {
     }
 
     /// §8.9, §8.13: the specialization that class `class_name`, not
-    /// parameterized itself, extends, when it brings in static fixed arrays.
-    pub(super) fn inherited_array_spec(&self, class_name: &str) -> Option<(String, String)> {
+    /// parameterized itself, extends, when it brings in statics to set up
+    /// before they are used: collections, fixed arrays, and those whose
+    /// initializer calls a function or constructs an object.
+    pub(super) fn inherited_setup_spec(&self, class_name: &str) -> Option<(String, String)> {
         let mut cur = self.get_class_def(class_name)?.extends.as_deref();
         for _ in 0..64 {
             let cd = self.get_class_def(cur?)?;
-            if !cd.static_fixed_arrays.is_empty() && self.class_is_parameterized(&cd.name) {
+            let set_up = !cd.static_fixed_arrays.is_empty()
+                || !cd.static_collections.is_empty()
+                || cd.property_inits.iter().any(|(prop, init)| {
+                    cd.static_properties.contains(prop)
+                        && (Self::expr_contains_call(init) || Self::static_new_args(init).is_some())
+                });
+            if set_up && self.class_is_parameterized(&cd.name) {
                 return self.inherited_param_spec(class_name);
             }
             cur = cd.extends.as_deref();
