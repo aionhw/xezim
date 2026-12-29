@@ -12,6 +12,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
   accumulating-variable counting idiom keeps its count.
+- **Correctness** — A failed `vpi_handle_by_name` (no such object) and a
+  `vpi_get` on a NULL handle are now reported by `vpi_chk_error` instead
+  of failing silently (§36.10.1, §38.2).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
