@@ -1672,7 +1672,10 @@ impl Simulator {
                         // packed container value.
                         Value::zero(32)
                     } else {
-                        match self.struct_elem_type(e) {
+                        match self
+                            .struct_elem_type(e)
+                            .or_else(|| self.class_nested_struct_read(e))
+                        {
                             Some(su) => self.pack_struct_elem_ref(e, &su),
                             None => match self.frame_struct_local(e) {
                                 Some((name, su)) => self
@@ -1723,7 +1726,10 @@ impl Simulator {
                                 | ExprKind::MemberAccess(_)
                                 | ExprKind::Index { .. }
                         )
-                        && self.root_may_hold_struct(e)
+                        && (self.root_may_hold_struct(e)
+                            || (!self.no_class_objects()
+                                && self.chain_may_name_struct_prop(e)
+                                && Self::cond_expr_is_effect_free(e, false)))
                     {
                         self.stage_ret_struct_colls(e);
                     }
