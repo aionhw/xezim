@@ -2898,11 +2898,15 @@ impl Simulator {
             src = i;
         }
         if matches!(src.kind, ExprKind::Call(_)) {
+            self.pending_ret_struct = None;
             let v = self.eval_expr(src);
             for (key, mv) in self.split_packed_struct("X", &su, &v) {
                 if let Some(lv) = Self::leaf_lvalue_of(lvalue, &key[1..]) {
                     self.assign_value(&lv, &mv);
                 }
+            }
+            if self.pending_ret_struct.is_some() {
+                self.copy_ret_struct_colls(&format!("{handle}#{prop}"), &su);
             }
             return Some(());
         }
@@ -3015,14 +3019,71 @@ impl Simulator {
             }
         }
         // A queue or dynamic member is the collection, not one scalar cell.
-        if let Some(kind) = Self::coll_kind_of(dims)
-            && let (Some(dst), Some(src)) = (self.expr_assoc_name(lhs), self.expr_assoc_name(rhs))
-        {
-            if dst != src { self.clear_coll(&dst, kind); self.copy_coll(&dst, &src, kind); }
+        if self.copy_struct_coll_member(lhs, rhs, dims) {
             return;
         }
         let v = self.eval_expr(rhs);
         self.assign_value(lhs, &v);
+    }
+
+    /// `e` with each member step of a dotted name as a `MemberAccess`.
+    fn split_member_steps(e: &Expression) -> Expression {
+        match &e.kind {
+            ExprKind::Ident(h) if h.path.len() > 1 => Self::hier_select_chain(h, e.span),
+            _ => e.clone(),
+        }
+    }
+
+    /// The type of the unpacked struct `e` reads when it is a struct member
+    /// below an object's struct property (`o.s.inner`, `s.inner` in a method).
+    pub(super) fn class_nested_struct_read(
+        &mut self,
+        e: &Expression,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        let leaf = Self::receiver_prop_name(e)?;
+        if self.no_class_objects()
+            || !self.struct_member_name_possible(leaf)
+            || !self.chain_may_name_struct_prop(e)
+            || !Self::cond_expr_is_effect_free(e, false)
+        {
+            return None;
+        }
+        let chain = Self::split_member_steps(e);
+        let su = self.class_nested_struct_type(&chain, 0)?;
+        Self::spreads_member_wise(&su).then_some(su)
+    }
+
+    /// §7.2.1: the storage of the queue, dynamic or associative array that
+    /// the struct member `e` names, in an object or in a variable or local
+    /// (`v.d`), registered on first use.
+    pub(super) fn struct_coll_storage(&mut self, e: &Expression) -> Option<String> {
+        if let Some(name) = self.expr_assoc_name(e) {
+            return Some(name);
+        }
+        let name = self.flat_member_name(e)?;
+        self.ensure_struct_member_coll(&name).then_some(name)
+    }
+
+    /// §7.2.1, §7.6: copy the member `rhs` of dimensions `dims` to `lhs` as a
+    /// whole collection. `false`, copying nothing, for any other member.
+    fn copy_struct_coll_member(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+        dims: &[crate::ast::types::UnpackedDimension],
+    ) -> bool {
+        let Some(kind) = Self::coll_kind_of(dims) else {
+            return false;
+        };
+        let (Some(dst), Some(src)) = (self.struct_coll_storage(lhs), self.struct_coll_storage(rhs))
+        else {
+            return false;
+        };
+        if dst != src {
+            self.clear_coll(&dst, kind);
+            self.copy_coll(&dst, &src, kind);
+        }
+        true
     }
 
     /// Mirror of `try_decompose_struct_class_prop_assign` for the READ side:
@@ -3063,6 +3124,12 @@ impl Simulator {
             }
             _ => {}
         }
+        // §7.2: a nested struct of the property (`v = o.s.inner`) is not a
+        // property itself.
+        if let Some(su) = self.class_nested_struct_read(rvalue) {
+            self.assign_struct_memberwise(lvalue, &Self::split_member_steps(rvalue), &su, 0);
+            return Some(());
+        }
         if !Self::receiver_prop_name(rvalue).is_some_and(|p| self.struct_prop_name_possible(p)) {
             return None;
         }
@@ -3097,11 +3164,13 @@ impl Simulator {
                     let lhs_f = Self::append_member_expr(lvalue, mname);
                     let rhs_f = Self::append_member_expr(rvalue, mname);
                     if let (Some(dst), Some(src)) = (
-                        self.expr_assoc_name(&lhs_f),
+                        self.struct_coll_storage(&lhs_f),
                         self.class_struct_coll_name(&rhs_f),
                     ) {
-                        self.clear_coll(&dst, kind);
-                        self.copy_coll(&dst, &src, kind);
+                        if dst != src {
+                            self.clear_coll(&dst, kind);
+                            self.copy_coll(&dst, &src, kind);
+                        }
                         continue;
                     }
                 }
@@ -5266,6 +5335,74 @@ impl Simulator {
         }
     }
 
+    /// §7.2.1, §7.4: the storage `<handle>#s.arr` of the fixed array of unpacked
+    /// structs `e` names inside an object's struct (`o.s.arr`, `s.in.arr` in a
+    /// method).
+    fn class_member_struct_array(&mut self, e: &Expression) -> Option<String> {
+        if self.no_class_objects()
+            || !self.chain_may_name_struct_prop(e)
+            || !Self::cond_expr_is_effect_free(e, false)
+        {
+            return None;
+        }
+        let chain = Self::split_member_steps(e);
+        let mut tail = String::new();
+        let mut cur = &chain;
+        while let ExprKind::MemberAccess(m) = &cur.kind {
+            tail.insert_str(0, &m.member.name);
+            tail.insert(0, '.');
+            cur = &m.expr;
+            if !Self::receiver_prop_name(cur).is_some_and(|p| self.struct_prop_name_possible(p)) {
+                continue;
+            }
+            let Some((h, prop)) = self.class_prop_receiver(cur) else {
+                continue;
+            };
+            let Some(su) = self.class_prop_struct(h, &prop) else {
+                continue;
+            };
+            if !Self::spreads_member_wise(&su) || self.whole_class_array_prop(cur, h, &prop) {
+                continue;
+            }
+            let name = format!("{h}#{prop}{tail}");
+            let (dt, dims, used) = self.struct_member_path_decl(&name)?;
+            return (used == 0
+                && self.member_elem_indices(&dims).is_some()
+                && self.unpacked_struct_of(&dt).is_some())
+            .then_some(name);
+        }
+        None
+    }
+
+    /// Whether the scalar members of the struct element `path` are cells of the
+    /// object, as in a fixed array. The elements of a queue, dynamic or
+    /// associative array are kept by name.
+    pub(super) fn elem_kept_in_object(&self, path: &str) -> bool {
+        !path.match_indices('[').any(|(i, _)| {
+            self.has_dynamic_array(&path[..i]) || self.has_assoc_entry(&path[..i])
+        })
+    }
+
+    /// The storage and type of the unpacked struct `e` selects in an array
+    /// that is a member of an object's struct (`o.s.arr[1]`, `o.s.q[0].in`).
+    pub(super) fn class_member_struct_elem(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(String, crate::ast::types::StructUnionType)> {
+        if self.no_class_objects()
+            || !self.chain_may_name_struct_prop(e)
+            || !Self::is_struct_elem_ref(e)
+        {
+            return None;
+        }
+        let path = self.class_struct_element_path(e)?;
+        let (dt, dims, used) = self.struct_member_path_decl(&path)?;
+        if used != dims.len() {
+            return None;
+        }
+        Some((path, self.unpacked_struct_of(&dt)?))
+    }
+
     /// Resolve the storage of a selected class struct and any nested
     /// members below that element (§7.2.1).
     pub(super) fn class_struct_element_path(&mut self, e: &Expression) -> Option<String> {
@@ -5301,7 +5438,8 @@ impl Simulator {
                             })
                         }
                         _ => None,
-                    })?;
+                    })
+                    .or_else(|| self.class_member_struct_array(&base))?;
                 for index in &indices {
                     let index = if self.is_associative_array(&key)
                         || self.assoc_struct_key_type(&key).is_some()
@@ -5323,7 +5461,7 @@ impl Simulator {
                             self.eval_expr(index)
                         };
                         let label = value.to_index()?;
-                        if key.contains("].")
+                        if key.contains('.')
                             && let Some((_, dims, used)) = self.struct_member_path_decl(&key)
                             && let Some((l, r)) =
                                 dims.get(used).and_then(|d| self.fixed_dim_bounds(d))
@@ -6956,6 +7094,9 @@ impl Simulator {
                             .collect(),
                         // Dynamic member: whole-member copy.
                         None => {
+                            if self.copy_struct_coll_member(&lhs_f, &rhs_f, &dims) {
+                                continue;
+                            }
                             let v = self.eval_expr(&rhs_f);
                             self.assign_value(&lhs_f, &v);
                             continue;
@@ -6980,7 +7121,9 @@ impl Simulator {
     /// (`arr[0].inner = '{a: 5, b: 6}`, `q[1].inner = mk(7)`,
     /// `one.inner = '{1, 2}`). Its leaves live in the object, so the source
     /// is evaluated once into leaf values and each leaf is stored through
-    /// its own member path. Returns whether the assignment was done.
+    /// its own member path. A struct variable, element or property
+    /// (`one.inner = p`) is copied member by member (§7.2). Returns whether
+    /// the assignment was done.
     pub(super) fn assign_class_nested_struct_value(
         &mut self,
         lvalue: &Expression,
@@ -7005,8 +7148,16 @@ impl Simulator {
         while let ExprKind::Paren(inner) = &call.kind {
             call = inner;
         }
+        // §11.4.11: a conditional is the arm its predicate selects.
+        let computed = matches!(call.kind, ExprKind::Conditional { .. });
+        let named = matches!(
+            call.kind,
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
+        ) && Self::cond_expr_is_effect_free(call, false);
         let pattern = !matches!(call.kind, ExprKind::Call(_));
         if pattern
+            && !named
+            && !computed
             && !matches!(
                 self.unpacked_pattern(rvalue).kind,
                 ExprKind::AssignmentPattern(_)
@@ -7026,6 +7177,17 @@ impl Simulator {
         let Some(su) = self.class_nested_struct_type(lvalue, 0) else {
             return false;
         };
+        if named {
+            self.assign_struct_memberwise(lvalue, &Self::split_member_steps(call), &su, 0);
+            return true;
+        }
+        // §7.2.1: the leaf values below leave out queue, dynamic and
+        // associative members.
+        if computed || (self.struct_colls_possible() && !self.struct_coll_members(&su).is_empty()) {
+            let held = self.hold_struct_value(call, &su);
+            self.assign_struct_memberwise(lvalue, &held, &su, 0);
+            return true;
+        }
         let layout = self.struct_leaf_layout("X", &su);
         let leaves: Vec<(String, Value)> = if pattern {
             let keys: Vec<(String, u32, bool)> = layout

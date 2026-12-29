@@ -148,6 +148,31 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   dimensions (`int n[][][]`) keeps its innermost rows, which were stored
   empty and rejected later writes. Items and rows copied from whole arrays
   (`c.n = '{z, z}`, `c.n[0] = z`) keep their rows too (§7.5, §7.6, §10.9.1).
+- Copying a whole unpacked struct out of a class object (`v = c.s`,
+  `v = c.arr[1]`, `v = c.s.inner`, `return s`) copies its queue, dynamic
+  and associative array members. The target kept its old contents (§7.2.1, §7.6).
+- A nonblocking assignment of a whole unpacked struct (`v <= w`, `c.s <= v`,
+  `v <= f()`) updates its queue, dynamic and associative array members, with
+  the values they had when the statement ran (§7.2.1, §10.4.2).
+- A struct argument of a class method, and an object's struct passed to any
+  subroutine, carries its queue, dynamic and associative array members in and
+  out. They arrived empty and were not copied back (§7.2.1, §13.5).
+- An array, queue or associative array of structs that is a member of a
+  class object's struct keeps the dynamic members of its elements
+  (`c.s.arr[1].d.push_back(1)`, `c.s.q.push_back(v)`), also when the whole
+  struct is copied. `c.s.q[0].k = 1` is stored, and `v = c.q.pop_front()`
+  brings the popped element's dynamic members (§7.2.1, §7.6, §7.10.2).
+- Unpacked structs compare member by member wherever they are stored
+  (`c.s == v`, `c.q[0] == v`, `v == f()`), with their queues, dynamic,
+  associative and fixed arrays and nested structs; so do whole arrays of
+  structs. Such a comparison gave x or 0, or ignored the queues (§7.2, §11.4.5).
+- A struct used as an item of an assignment pattern (`q = '{v, w}`,
+  `f = '{default: v}`, `n = '{i: v, z: 1}`, `q <= '{v}`) keeps its queue,
+  dynamic and associative array members. They arrived empty (§7.2.1, §10.9).
+- Assigning a whole struct to a struct member of a class object's struct
+  (`c.n.i = p`, `c.n.i <= p`, `n.i = o.n.i`) stores it. Only a pattern or a
+  call was stored, without its queue, dynamic and associative array members
+  (§7.2, §7.2.1, §10.4.2).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
