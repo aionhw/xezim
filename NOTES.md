@@ -113,6 +113,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `extends` clause, and class arguments that read parameters of the module, a
   string expression or a type are bound for each instance (xezim-core, §8.25,
   §23.9, §26.3). The class used its default.
+- `$rose`, `$fell`, `$stable`, `$changed` and `$past` in procedural code
+  follow a clock of their own of any form, such as `@(posedge ack iff en)`,
+  a list or a clocking block, and work in a declaration, an immediate
+  assertion and a loop condition (§16.9.3). They gave 0 there.
+- `$global_clock` is the whole event of the global clocking, with its guard
+  and every term (§14.14).
 - Clocking blocks honor event lists and guards. Edge-skewed output drives
   follow the original clock. Concurrent assertions can use a block or its
   sampled inputs as clocks (§14.3, §14.4, §16.13).

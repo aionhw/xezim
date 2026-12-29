@@ -938,11 +938,12 @@ impl Simulator {
             }
             if edge_code.is_none() {
                 let (clk_str, _) = self.clocking_meta.get("__xz_default_clocking")?.clone();
-                // clocking_meta stores the bare clock SIGNAL name (the parser
-                // drops the event's edge); default clocking events are
-                // overwhelmingly posedge — same assumption the `##N` cycle-delay
-                // machinery makes.
-                edge_code = Some(1);
+                edge_code = Some(match self.clocking_edge.get("__xz_default_clocking") {
+                    Some(EdgeKind::Negedge) => 2,
+                    Some(EdgeKind::LsbEdge) => 3,
+                    Some(EdgeKind::AnyEdge) => 0,
+                    _ => 1,
+                });
                 clk_id = self.signal_name_to_id.get(clk_str.trim()).copied();
             }
         }
@@ -1735,11 +1736,23 @@ impl Simulator {
     /// inside a statement — the key `sampled_site_clock` and
     /// `sampled_watch_site` both use.
     pub(super) fn collect_sampled_sites_stmt(st: &Statement, out: &mut Vec<usize>) {
-        use crate::ast::stmt::StatementKind as SK;
+        Self::for_each_procedural_expr(st, &mut |e| Self::collect_sampled_sites_expr(e, out));
+    }
+
+    /// The expressions that `st` and the statements in it evaluate where the
+    /// procedure runs. An event control's are not among them, nor is a
+    /// concurrent assertion, whose own clock its sampled-value calls take.
+    pub(super) fn for_each_procedural_expr(st: &Statement, f: &mut dyn FnMut(&Expression)) {
+        use crate::ast::stmt::{ForInit, StatementKind as SK};
         match &st.kind {
             SK::SeqBlock { stmts, .. } | SK::ParBlock { stmts, .. } => {
                 for s in stmts {
-                    Self::collect_sampled_sites_stmt(s, out);
+                    Self::for_each_procedural_expr(s, f);
+                }
+            }
+            SK::VarDecl { declarators, .. } => {
+                for init in declarators.iter().filter_map(|d| d.init.as_ref()) {
+                    f(init);
                 }
             }
             SK::If {
@@ -1748,28 +1761,57 @@ impl Simulator {
                 else_stmt,
                 ..
             } => {
-                Self::collect_sampled_sites_expr(condition, out);
-                Self::collect_sampled_sites_stmt(then_stmt, out);
+                f(condition);
+                Self::for_each_procedural_expr(then_stmt, f);
                 if let Some(e) = else_stmt {
-                    Self::collect_sampled_sites_stmt(e, out);
+                    Self::for_each_procedural_expr(e, f);
                 }
             }
-            SK::TimingControl { stmt, .. } => Self::collect_sampled_sites_stmt(stmt, out),
-            SK::For { body, .. }
-            | SK::While { body, .. }
-            | SK::DoWhile { body, .. }
-            | SK::Repeat { body, .. }
-            | SK::Forever { body }
-            | SK::Foreach { body, .. } => Self::collect_sampled_sites_stmt(body, out),
+            SK::TimingControl { stmt, .. } => Self::for_each_procedural_expr(stmt, f),
+            SK::For {
+                init,
+                condition,
+                step,
+                body,
+            } => {
+                for i in init {
+                    match i {
+                        ForInit::VarDecl { init, .. } => f(init),
+                        ForInit::Assign { rvalue, .. } => f(rvalue),
+                    }
+                }
+                condition.iter().chain(step.iter()).for_each(&mut *f);
+                Self::for_each_procedural_expr(body, f);
+            }
+            SK::While { condition, body } | SK::DoWhile { body, condition } => {
+                f(condition);
+                Self::for_each_procedural_expr(body, f);
+            }
+            SK::Repeat { count, body } => {
+                f(count);
+                Self::for_each_procedural_expr(body, f);
+            }
+            SK::Forever { body } | SK::Foreach { body, .. } => {
+                Self::for_each_procedural_expr(body, f)
+            }
             SK::Case { expr, items, .. } => {
-                Self::collect_sampled_sites_expr(expr, out);
+                f(expr);
                 for it in items {
-                    Self::collect_sampled_sites_stmt(&it.stmt, out);
+                    it.patterns
+                        .iter()
+                        .chain(it.guard.as_deref())
+                        .for_each(&mut *f);
+                    Self::for_each_procedural_expr(&it.stmt, f);
                 }
             }
-            SK::BlockingAssign { rvalue, .. } => Self::collect_sampled_sites_expr(rvalue, out),
-            SK::NonblockingAssign { rvalue, .. } => Self::collect_sampled_sites_expr(rvalue, out),
-            SK::Expr(e) => Self::collect_sampled_sites_expr(e, out),
+            SK::Assertion(a) if !a.is_property && !a.is_sequence => {
+                f(&a.expr);
+                for action in a.action.iter().chain(&a.else_action) {
+                    Self::for_each_procedural_expr(action, f);
+                }
+            }
+            SK::BlockingAssign { rvalue, .. } | SK::NonblockingAssign { rvalue, .. } => f(rvalue),
+            SK::Expr(e) => f(e),
             _ => {}
         }
     }
@@ -1878,43 +1920,7 @@ impl Simulator {
     }
 
     pub(super) fn scan_sampled_stmt(&mut self, st: &Statement) {
-        use crate::ast::stmt::StatementKind as SK;
-        match &st.kind {
-            SK::SeqBlock { stmts, .. } | SK::ParBlock { stmts, .. } => {
-                for s in stmts {
-                    self.scan_sampled_stmt(s);
-                }
-            }
-            SK::If {
-                condition,
-                then_stmt,
-                else_stmt,
-                ..
-            } => {
-                self.scan_sampled_expr(condition);
-                self.scan_sampled_stmt(then_stmt);
-                if let Some(e) = else_stmt {
-                    self.scan_sampled_stmt(e);
-                }
-            }
-            SK::TimingControl { stmt, .. } => self.scan_sampled_stmt(stmt),
-            SK::For { body, .. }
-            | SK::While { body, .. }
-            | SK::DoWhile { body, .. }
-            | SK::Repeat { body, .. }
-            | SK::Forever { body }
-            | SK::Foreach { body, .. } => self.scan_sampled_stmt(body),
-            SK::Case { expr, items, .. } => {
-                self.scan_sampled_expr(expr);
-                for it in items {
-                    self.scan_sampled_stmt(&it.stmt);
-                }
-            }
-            SK::BlockingAssign { rvalue, .. } => self.scan_sampled_expr(rvalue),
-            SK::NonblockingAssign { rvalue, .. } => self.scan_sampled_expr(rvalue),
-            SK::Expr(e) => self.scan_sampled_expr(e),
-            _ => {}
-        }
+        Self::for_each_procedural_expr(st, &mut |e| self.scan_sampled_expr(e));
     }
 
     pub(super) fn scan_sampled_expr(&mut self, e: &Expression) {
