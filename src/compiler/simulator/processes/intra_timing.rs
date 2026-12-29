@@ -871,15 +871,21 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) -> Option<(Expression, Option<Statement>)> {
+        // §7.2, §10.4.2: a nested struct in an object has no value of its own
+        // to schedule, with or without collection members.
+        let nested = self.class_nested_struct_read(lvalue);
+        if nested.is_none() && !self.struct_colls_possible() {
+            return None;
+        }
+        let whole = nested.is_some();
         let in_object = !self.no_class_objects() && self.chain_may_name_struct_prop(lvalue);
         if !in_object && !self.root_may_hold_struct(lvalue) {
             return None;
         }
-        let mut target = None;
-        if in_object {
+        let mut target = nested;
+        if in_object && target.is_none() {
             target = self
                 .class_struct_nba_target(lvalue)
-                .or_else(|| self.class_nested_struct_read(lvalue))
                 .or_else(|| self.class_member_struct_elem(lvalue).map(|(_, su)| su));
         }
         if target.is_none() && self.root_may_hold_struct(lvalue) {
@@ -895,7 +901,7 @@ impl Simulator {
             // A whole array of such structs is captured from a plain name.
             return self.delayed_struct_collections_snapshot(rhs, rhs.span);
         };
-        if !self.struct_has_collection_member(&su) {
+        if !whole && !self.struct_has_collection_member(&su) {
             return None;
         }
         let selected;
