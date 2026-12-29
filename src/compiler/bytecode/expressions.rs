@@ -3747,6 +3747,35 @@ impl<'a> BytecodeCompiler<'a> {
                         return Some(dest);
                     }
                 }
+                // §7.2, §7.4.2: `s.e[1].dw[0].value` with constant indices
+                // is one static range of `s`, as `compile_packed_member_read`
+                // reads a plain member path. Checked before
+                // `compile_indexed_packed_member` so nested constant-indexed
+                // packed-struct member reads fuse directly to `LoadSignalRange`
+                // instead of materializing an oversized intermediate slice.
+                // §7.2.1: the member keeps its declared type's sign (the
+                // element selects on the way only pick the element), so the
+                // read compiles only when that type is known.
+                if let Some((base_id, key, path, off, w)) =
+                    self.packed_const_member_path_target(expr)
+                    && let Some(signed) = self.packed_member_signed(
+                        &key,
+                        &path
+                            .split('.')
+                            .map(|seg| seg.split('[').next().unwrap_or(seg))
+                            .collect::<Vec<_>>()
+                            .join("."),
+                    )
+                {
+                    let root = self.alloc_reg();
+                    self.emit(Insn::LoadSignal(root, as_sig_id(base_id)));
+                    let dest = self.alloc_reg();
+                    self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, root, off + w - 1, off)));
+                    if signed {
+                        self.emit(Insn::SetSigned(dest));
+                    }
+                    return Some(dest);
+                }
                 let member_start = self.insns.len();
                 let member_reg = self.next_reg;
                 if let Some(dest) = self.compile_indexed_packed_member(base, &member.name) {
@@ -3836,32 +3865,6 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::LoadConst(r, Box::new(v)));
                         return Some(r);
                     }
-                }
-                // §7.2, §7.4.2: `s.e[1].dw[0].value` with constant indices
-                // is one static range of `s`, as `compile_packed_member_read`
-                // reads a plain member path.
-                // §7.2.1: the member keeps its declared type's sign (the
-                // element selects on the way only pick the element), so the
-                // read compiles only when that type is known.
-                if let Some((base_id, key, path, off, w)) =
-                    self.packed_const_member_path_target(expr)
-                    && let Some(signed) = self.packed_member_signed(
-                        &key,
-                        &path
-                            .split('.')
-                            .map(|seg| seg.split('[').next().unwrap_or(seg))
-                            .collect::<Vec<_>>()
-                            .join("."),
-                    )
-                {
-                    let root = self.alloc_reg();
-                    self.emit(Insn::LoadSignal(root, as_sig_id(base_id)));
-                    let dest = self.alloc_reg();
-                    self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, root, off + w - 1, off)));
-                    if signed {
-                        self.emit(Insn::SetSigned(dest));
-                    }
-                    return Some(dest);
                 }
                 let start = self.insns.len();
                 let reg = self.next_reg;
