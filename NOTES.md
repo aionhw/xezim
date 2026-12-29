@@ -459,6 +459,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   it stores anything goes back to the four-state VM, which computes the x.
   Such a block always ran on the VM, at about twice the time for a multiplexer
   that never takes that arm.
+- A name declared twice in a module, interface, package, class, generate block or
+  structure is an error, whatever the two declarations are (§3.13). One of
+  them was dropped without a message. `--relax-duplicate-decls` accepts it as before.
 - A nonblocking assignment of an x or z constant to a bit or part select in a
   clocked block (`u[6] <= 1'bx`, `m[7:4] <= 4'b1x0z`) stores the x and z bits
   (§10.4.2, §11.5.1). When the block ran on the two-state executor it stored

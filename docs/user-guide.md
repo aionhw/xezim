@@ -691,7 +691,7 @@ relaxed run's design. Every switch also has an environment variable,
 
 | Switch | Accepts | Read as |
 |---|---|---|
-| `--relax-duplicate-decls` | a name declared twice in a task, function, method or block (§3.13) | the first declaration; the second is ignored |
+| `--relax-duplicate-decls` | a name declared twice in a task, function, method or block (§3.13) | the first declaration; the second is ignored. In any other scope a name declared twice is not reported |
 | `--relax-enum-no-base` | `enum [1:0] {...}` (§6.19) | `enum bit [1:0] {...}` |
 | `--relax-static-const` | `static const int k = 3;` in a subroutine or block (§6.20.6) | `const static int k = 3;` |
 | `--relax-event-this` | `@this.ev;` (§9.4.2) | `@(this.ev);` |
