@@ -710,7 +710,7 @@ impl<'a> BytecodeCompiler<'a> {
             .get(raw.as_str())
             .map(|s| (raw.clone(), *s))
             .or_else(|| {
-                self.scope_hint.as_ref().and_then(|sc| {
+                self.scope_of(hier).and_then(|sc| {
                     let q = cat_dot(sc, &raw);
                     arrays_2d.get(q.as_str()).map(|s| (q, *s))
                 })
@@ -959,7 +959,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
 
         if !raw.contains('.') {
-            if let Some(scope) = &self.scope_hint {
+            if let Some(scope) = self.scope_of(hier) {
                 if let Some(&id) = self
                     .signal_name_to_id
                     .get(format!("{}.{}", scope, indexed).as_str())
@@ -971,7 +971,7 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some(&id) = self.signal_name_to_id.get(indexed.as_str()) {
             return Some(id);
         }
-        if let Some(scope) = &self.scope_hint {
+        if let Some(scope) = self.scope_of(hier) {
             if let Some(&id) = self
                 .signal_name_to_id
                 .get(format!("{}.{}", scope, indexed).as_str())
@@ -1053,7 +1053,7 @@ impl<'a> BytecodeCompiler<'a> {
         if set.contains(raw.as_str()) {
             return true;
         }
-        if let Some(scope) = &self.scope_hint {
+        if let Some(scope) = self.scope_of(hier) {
             if set.contains(cat_dot(scope, &raw).as_str()) {
                 return true;
             }
@@ -1160,7 +1160,7 @@ impl<'a> BytecodeCompiler<'a> {
         let raw = Self::hier_raw_name(hier);
         let suffix: String = subs.iter().map(|i| format!("[{}]", i)).collect();
         let mut candidates = vec![format!("{}{}", raw, suffix)];
-        if let Some(scope) = &self.scope_hint {
+        if let Some(scope) = self.scope_of(hier) {
             candidates.push(format!("{}.{}{}", scope, raw, suffix));
         }
         if let Some(leaf) = hier.path.last() {
@@ -1204,7 +1204,7 @@ impl<'a> BytecodeCompiler<'a> {
         if self.arrays.contains_key(&raw) {
             return dense(&raw).then_some(raw);
         }
-        if let Some(scope) = &self.scope_hint {
+        if let Some(scope) = self.scope_of(hier) {
             let qualified = cat_dot(scope, &raw);
             if self.arrays.contains_key(&qualified) {
                 return dense(&qualified).then_some(qualified);

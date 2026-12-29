@@ -827,6 +827,9 @@ impl Simulator {
                 || self.has_dynamic_array(raw.as_str())
                 || self.has_assoc_entry(raw.as_str())
                 || self.module.struct_members.contains_key(raw.as_str())
+                // §7.2.1: a member of a packed structure is a part of its
+                // variable, not a signal.
+                || hier.path.len() > 1 && self.packed_leaf_of_hier(&raw).is_some()
             {
                 let _ = hier.cached_resolved_name.set(raw.clone());
                 return raw;

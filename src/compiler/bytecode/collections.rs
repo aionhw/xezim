@@ -87,7 +87,7 @@ impl<'a> BytecodeCompiler<'a> {
         if d.contains(&raw) || q.contains(&raw) {
             return true;
         }
-        if let Some(scope) = &self.scope_hint {
+        if let Some(scope) = self.scope_of(hier) {
             let qual = cat_dot(scope, &raw);
             if d.contains(&qual) || q.contains(&qual) {
                 return true;
@@ -114,7 +114,7 @@ impl<'a> BytecodeCompiler<'a> {
         if m.contains_key(raw.as_ref()) {
             return true;
         }
-        if let Some(scope) = &self.scope_hint {
+        if let Some(scope) = self.scope_of(hier) {
             if with_dotted(scope, &raw, |k| m.contains_key(k)) {
                 return true;
             }
