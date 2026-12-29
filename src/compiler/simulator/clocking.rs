@@ -257,6 +257,7 @@ impl Simulator {
             Some(s) => s,
         };
         if s.elements.is_some()
+            || s.struct_pattern.is_some()
             || s.static_key.is_some()
             || s.static_slice.is_some()
             || s.this_handle.is_some()

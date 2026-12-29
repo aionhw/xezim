@@ -5119,6 +5119,7 @@ impl Simulator {
                 slow: Some(Box::new(NbaSlow {
                     specialization: self.current_spec.clone(),
                     elements: None,
+                    struct_pattern: None,
                     root_frame: None,
                     lhs: key.is_none().then(|| root.into_owned()),
                     static_key: key,
@@ -5848,6 +5849,15 @@ impl Simulator {
                     lhs.span,
                 );
                 self.exec_stmt_blocking_assign(&stmt, &lhs, &rhs);
+            } else if let Some(captured) = slow.struct_pattern {
+                let (rhs, release) = *captured;
+                let stmt = Statement::new(StatementKind::BlockingAssign {
+                    lvalue: lhs.clone(), rvalue: rhs.clone(),
+                }, lhs.span);
+                self.exec_stmt_blocking_assign(&stmt, &lhs, &rhs);
+                if let Some(release) = release {
+                    self.exec_statement(&release);
+                }
             } else if let Some(elements) = slow.elements {
                 let rhs = self.saved_array_pattern(elements, lhs.span);
                 let stmt = Statement::new(StatementKind::BlockingAssign {
