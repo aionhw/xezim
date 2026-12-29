@@ -150,14 +150,63 @@ impl Simulator {
 
     /// Whether storing `val` in the member cell `cell` of width `w` keeps the
     /// value whole: a text longer than the placeholder width of a `string`
-    /// cell (§6.16). Every other value is fitted to the cell.
+    /// cell (§6.16), or any text over one a cell without a declared width
+    /// holds. Every other value is fitted to the cell.
     #[inline]
     pub(super) fn member_text_overflows(&self, cell: &str, w: u32, val: &Value) -> bool {
-        w == STRING_CELL_WIDTH
-            && val.width > w
-            && !val.is_real
-            && !self.string_member_names.is_empty()
-            && self.member_cell_is_string(cell)
+        if val.is_real || self.string_member_names.is_empty() {
+            return false;
+        }
+        if w == STRING_CELL_WIDTH {
+            val.width > w && self.member_cell_is_string(cell)
+        } else {
+            val.width != w && self.member_cell_declared_string(cell)
+        }
+    }
+
+    /// Whether the declaration of the member cell `cell` makes it a `string`.
+    /// The cell of a struct in a class collection is as wide as its present
+    /// text, so its width does not tell; a member name alone does not either,
+    /// as a signal or a packed member can have the same one.
+    fn member_cell_declared_string(&self, cell: &str) -> bool {
+        if !Self::cell_member_name(cell).is_some_and(|m| self.string_member_names.contains_key(m)) {
+            return false;
+        }
+        if let Some(dt) = self
+            .coll_elem_leaf_decl(cell)
+            .or_else(|| self.flat_path_type_ref(cell))
+        {
+            return self.typedef_chain_is_string(dt);
+        }
+        // §8.25: an element typed by a type parameter has the struct the
+        // object binds to it.
+        cell.find("].").is_some_and(|close| {
+            let coll = cell[..close].split('[').next().unwrap_or(cell);
+            self.queue_elem_struct_cow(coll)
+                .is_some_and(|su| self.struct_leaf_is_string(&su, &cell[close + 1..]))
+        })
+    }
+
+    /// §6.16, §10.4.2: whether a non-blocking write of `val` to `lv`, sized
+    /// `w`, targets a `string` member of an unpacked struct or an element of
+    /// a `string` array member, so the queued text keeps its own length.
+    pub(super) fn nba_member_text_kept(&mut self, lv: &Expression, w: u32, val: &Value) -> bool {
+        if val.is_real || val.width == w || self.string_member_names.is_empty() {
+            return false;
+        }
+        let mut root = lv;
+        while let ExprKind::Index { expr, .. } = &root.kind {
+            root = expr;
+        }
+        let member = match &root.kind {
+            ExprKind::MemberAccess(m) => m.member.name.as_str(),
+            ExprKind::Ident(h) if h.path.len() >= 2 => match h.path.last() {
+                Some(seg) => seg.name.name.as_str(),
+                None => return false,
+            },
+            _ => return false,
+        };
+        self.string_member_names.contains_key(member) && self.lvalue_is_string_target(lv)
     }
 
     /// §6.16, §10.4.2: whether the target `lv` of a non-blocking write is a

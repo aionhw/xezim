@@ -687,6 +687,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   or through a `ref` formal (§7.4.5, §9.4.3, §13.5.2, §23.6).
 - Resolve string collection writes by the selected class property, even
   when a struct field has the same name (§6.16, §7.4).
+- A `string` member of a struct in a queue, dynamic array or
+  static array of a class takes the whole text assigned to it. The text was
+  cut or padded to the length of the member's present one (`c.q[0].s = "abc"`
+  over `"z"` stored `"c"`), as was a nonblocking write to one in any
+  associative array (§6.16, §7.2, §10.4.2).
 - Keep nested interface global clocks in their declaring scope, resolve
   constant-function fields using the local declaration, and lower fixed
   unpacked array conditionals element by element (§7.6, §11.4.11, §13.4.3,
