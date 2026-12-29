@@ -275,6 +275,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   a static collection named bare in a method prints it instead of `null`.
   Copying one member collection of arrays to another copies the rows
   (§7.4.5, §7.6, §8.9).
+- A static class collection and an object's collection of the same name in
+  another class are separate: struct elements written in the other class's
+  methods are no longer lost or stored in the static one. `foreach` over a
+  static queue in a method of a parameterized or package class visits its
+  elements, and `first`, `next` and string-queue concatenation find a static
+  collection whose name two classes declare. A package struct variable named
+  like a class keeps its queue members (§8.6, §8.9, §8.25, §23.9, §26.3).
 - UPF isolation with `-isolation_supply {}` checks the primary rails at
   the cell location, including `-location parent` (IEEE 1801 §6.48).
   Cyclic supply handle references now produce a diagnostic.

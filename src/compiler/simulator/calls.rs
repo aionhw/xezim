@@ -2828,13 +2828,8 @@ impl Simulator {
                             if handle == 0 {
                                 break;
                             }
-                            handle = self
-                                .heap
-                                .get(handle)
-                                .and_then(|o| o.as_ref())
-                                .and_then(|i| i.read_prop(&seg.name.name))
-                                .and_then(|v| v.to_u64())
-                                .unwrap_or(0) as usize;
+                            // §8.9: through a static handle too.
+                            handle = self.member_handle(handle, &seg.name.name).unwrap_or(0);
                         }
                         // §8.9: a static collection of the object's class
                         // is the class's one store (`handle_collection_name`).
@@ -2886,17 +2881,24 @@ impl Simulator {
                 // CLASS name (not an object) and path[1] is a static assoc-
                 // array collection, route the builtin method to the
                 // collection's bare name (static collections are stored
-                // globally by bare name). Without this, obj_name resolves to
+                // globally by bare name, or under their class when the name
+                // is not unique, §8.9). Without this, obj_name resolves to
                 // the class name and first()/next() iteration silently fails.
                 if hier.path.len() >= 3
                     && self.module.classes.contains_key(obj_name)
-                    && self.is_associative_array(&hier.path[1].name.name)
+                    && let Some(coll) = if self
+                        .static_coll_name_collides(&hier.path[1].name.name)
+                    {
+                        self.class_scoped_static_coll(obj_name, &hier.path[1].name.name)
+                    } else {
+                        Some(hier.path[1].name.name.clone())
+                    }
+                    && self.is_associative_array(&coll)
                     && matches!(
                         method_name.as_str(),
                         "first" | "last" | "next" | "prev" | "num" | "size" | "exists" | "delete"
                     )
                 {
-                    let coll = hier.path[1].name.name.clone();
                     if let Some(res) = self.eval_builtin_method(&coll, method_name, args) {
                         return res;
                     }

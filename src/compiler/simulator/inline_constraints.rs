@@ -2163,11 +2163,28 @@ impl Simulator {
                     !vdt.contains_key(parent) && !parent.contains(['[', ':', '#'])
                 })
         }
+        // §26.3: a package variable whose bare name is contested has storage
+        // of its own, named with the package.
+        let own_pkg_vars: HashSet<String> = if self.contested_pkg_vars.is_empty() {
+            HashSet::default()
+        } else {
+            self.module
+                .pkg_var_decls
+                .keys()
+                .filter(|k| {
+                    k.split_once("::")
+                        .is_some_and(|(_, base)| self.contested_pkg_vars.contains(base))
+                })
+                .cloned()
+                .collect()
+        };
         let roots: Vec<(String, DataType)> = self
             .module
             .var_decl_types
             .iter()
-            .filter(|(k, _)| is_root(&self.module.var_decl_types, k, &[]))
+            .filter(|(k, _)| {
+                is_root(&self.module.var_decl_types, k, &[]) || own_pkg_vars.contains(*k)
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let params = &self.module.parameters;
@@ -2269,7 +2286,9 @@ impl Simulator {
             .module
             .var_decl_types
             .iter()
-            .filter(|(k, _)| is_root(&self.module.var_decl_types, k, &['#']))
+            .filter(|(k, _)| {
+                is_root(&self.module.var_decl_types, k, &['#']) || own_pkg_vars.contains(*k)
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (root, dt) in roots2.iter() {
