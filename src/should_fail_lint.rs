@@ -4627,6 +4627,27 @@ fn check_replication_legality(
         vars: &std::collections::HashSet<String>,
         params: &std::collections::HashSet<String>,
     ) -> bool {
+        // §11.4.12.1: a replication multiplier must be a constant expression.
+        // `$bits(v)` / `$size(v)` / `$left(v)` &c are constant over a declared
+        // variable's TYPE (only its declared shape, not its value), so a
+        // variable referenced only inside such a size-query argument is still
+        // constant and does not make the multiplier non-constant.
+        const SIZE_QUERY: &[&str] = &[
+            "$bits", "$size", "$left", "$right", "$high", "$low", "$dimensions",
+            "$unpacked_dimensions", "$increment",
+        ];
+        // Spans of size-query operands, e.g. `v` in `$bits(v)`; idents inside
+        // them are constant and must not be counted as variable references.
+        let mut query_operand_spans: Vec<(u32, u32)> = Vec::new();
+        for_each_expr(e, &mut |q| {
+            if let ExprKind::SystemCall(sc) = &q.kind
+                && SIZE_QUERY.contains(&sc.name.as_str())
+            {
+                if let Some(a) = sc.args.first() {
+                    query_operand_spans.push((a.span.start, a.span.end));
+                }
+            }
+        });
         let mut found = false;
         for_each_expr(e, &mut |x| {
             if let ExprKind::Ident(h) = &x.kind {
@@ -4635,6 +4656,9 @@ fn check_replication_legality(
                     && h.path[0].selects.is_empty()
                     && vars.contains(&h.path[0].name.name)
                     && !params.contains(&h.path[0].name.name)
+                    && !query_operand_spans
+                        .iter()
+                        .any(|&(s, e)| s <= x.span.start && x.span.end <= e)
                 {
                     found = true;
                 }

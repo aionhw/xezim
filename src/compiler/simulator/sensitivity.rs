@@ -2152,55 +2152,61 @@ impl Simulator {
             }
         }
         // §27.6: `gen[1].cb.v` reads the block of copy 1.
-        let Some(segs) = Self::flatten_member_path(base)
-            .or_else(|| Self::clocking_term_segs(base))
-            .or_else(|| Self::member_chain_names(base))
-        else {
-            return false;
-        };
-        let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
-        // The sampled expression can select a packed member of the clockvar.
-        // Resolve the longest block prefix and watch the full sample so
-        // writes to its fields wake dependent logic.
-        for clockvar in (1..refs.len()).rev() {
-            let Some(block) = Self::rooted_clocking_key(module, &refs[..clockvar]) else {
-                continue;
-            };
-            let member = refs[clockvar];
-            let Some(sig) = module.clocking_blocks[&block]
-                .signals
-                .iter()
-                .find(|signal| signal.name.name.rsplit('.').next() == Some(member))
-            else {
-                continue;
-            };
-            let sample = Self::clocking_mirror_name(module, &block, member);
-            // §7.4: an unpacked-array input has one sample per element.
-            match Self::clocking_array_selects(module, &Self::clocking_signal_net(sig)) {
-                None => {
-                    reads.insert(sample);
-                }
-                Some(elements) => {
-                    let mut wanted = String::new();
-                    for index in indices.iter().rev() {
-                        let Some(i) = Self::constant_array_index(index, module) else {
-                            break;
-                        };
-                        use std::fmt::Write as _;
-                        let _ = write!(wanted, "[{i}]");
+        // Try each path shape in turn: `clocking_term_segs` also matches
+        // `cb.st[1].x` (putting `[1]` into the member name `st[1]`), so
+        // fall through to `member_chain_names` when no block+signal matches.
+        for segs in [
+            Self::flatten_member_path(base),
+            Self::clocking_term_segs(base),
+            Self::member_chain_names(base),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+            // The sampled expression can select a packed member of the clockvar.
+            // Resolve the longest block prefix and watch the full sample so
+            // writes to its fields wake dependent logic.
+            for clockvar in (1..refs.len()).rev() {
+                let Some(block) = Self::rooted_clocking_key(module, &refs[..clockvar]) else {
+                    continue;
+                };
+                let member = refs[clockvar];
+                let Some(sig) = module.clocking_blocks[&block]
+                    .signals
+                    .iter()
+                    .find(|signal| signal.name.name.rsplit('.').next() == Some(member))
+                else {
+                    continue;
+                };
+                let sample = Self::clocking_mirror_name(module, &block, member);
+                // §7.4: an unpacked-array input has one sample per element.
+                match Self::clocking_array_selects(module, &Self::clocking_signal_net(sig)) {
+                    None => {
+                        reads.insert(sample);
                     }
-                    reads.extend(
-                        elements
-                            .iter()
-                            .filter(|e| wanted.starts_with(e.as_str()) || e.starts_with(&wanted))
-                            .map(|e| format!("{sample}{e}")),
-                    );
+                    Some(elements) => {
+                        let mut wanted = String::new();
+                        for index in indices.iter().rev() {
+                            let Some(i) = Self::constant_array_index(index, module) else {
+                                break;
+                            };
+                            use std::fmt::Write as _;
+                            let _ = write!(wanted, "[{i}]");
+                        }
+                        reads.extend(
+                            elements
+                                .iter()
+                                .filter(|e| wanted.starts_with(e.as_str()) || e.starts_with(&wanted))
+                                .map(|e| format!("{sample}{e}")),
+                        );
+                    }
                 }
+                for operand in operands {
+                    Self::collect_expr_reads(operand, module, reads);
+                }
+                return true;
             }
-            for operand in operands {
-                Self::collect_expr_reads(operand, module, reads);
-            }
-            return true;
         }
         false    }
 
@@ -2734,7 +2740,15 @@ impl Simulator {
                             } else if let Some(&(lo, hi, _)) = module.arrays.get(&name) {
                                 if let Some(i) = Self::constant_array_index(index, module) {
                                     if (lo..=hi).contains(&i) {
-                                        reads.insert(format!("{}[{}].{}", name, i, suffix));
+                                        let elem = format!("{}[{}]", name, i);
+                                        if module.associative_arrays.contains_key(&elem)
+                                            || module.queue_vars.contains(&elem)
+                                            || module.dynamic_arrays.contains(&elem)
+                                        {
+                                            reads.insert(format!("{elem}.size"));
+                                        } else {
+                                            reads.insert(format!("{elem}.{suffix}"));
+                                        }
                                         already_pinned_field = true;
                                     }
                                 } else {
@@ -2742,7 +2756,11 @@ impl Simulator {
                                         reads.insert(format!("{}[{}].{}", name, i, suffix));
                                     }
                                 }
-                            } else if let Some(i) = Self::constant_array_index(index, module) {
+                            } else if let Some(i) = Self::constant_array_index(index, module)
+                                && !module.var_decl_types.contains_key(&name)
+                                && !module.packed_full_dims.contains_key(&name)
+                                && !module.packed_struct_fields.contains_key(&name)
+                            {
                                 // `gl[1].v` — a FOR-generate scope member
                                 // (§27.6) or instance-array leaf: the storage
                                 // key carries the rendered index. `gl` is
