@@ -282,6 +282,9 @@ reviewed patches and added regression tests.
   and TRUE || ERROR is TRUE.
 - **Correctness** — `$swrite`/`$sformat` into an unpacked `byte`
   array writes the characters left-justified (§21.3.3).
+- **Correctness** — A cross `with` bin over wide implicit coverpoints
+  (`cross a, b` with `int a, b`) completes in `get_coverage` instead of
+  enumerating automatic-bin values product by product (§19.6.1.2).
 
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
