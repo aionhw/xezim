@@ -91,6 +91,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A `default disable iff` extends to assertions in nested
   module declarations, with its signals resolving in the declaring scope
   (§16.15). Child instances keep their own defaults.
+- **Randomization** — `super.member` in a class or inline constraint now
+  names the inherited random variable, so `randomize() with {super.x < 5}`
+  solves like the plain and `this.` spellings (§8.15, §18.7).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs

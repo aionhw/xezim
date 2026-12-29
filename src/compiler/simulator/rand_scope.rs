@@ -2246,6 +2246,181 @@ impl Simulator {
 
     /// §8.14: spell a collection that `class`'s constraint items name, but a
     /// more derived class of the object hides, by its storage key.
+    /// §8.15/§18.7: `super.member` in a constraint names the inherited
+    /// member of the randomized object. The solver identifies a random
+    /// variable by its plain member name, so a `super.`-qualified operand
+    /// was not recognized as one: it was treated as a state variable and
+    /// the item could never be satisfied by solving (the call reported
+    /// "no solution" even though the same item written `member` or
+    /// `this.member` solves). Rewrite `super.member` to the plain member
+    /// when exactly one class in the object's hierarchy declares it, so
+    /// both spellings denote the same storage. When a derived class
+    /// redeclares the member, `super.member` is the base class's separate
+    /// storage and the operand is left as written.
+    pub(super) fn normalize_super_constraint_items(
+        &self,
+        obj_class: &str,
+        items: &mut [ConstraintItem],
+    ) {
+        fn declared_once(sim: &Simulator, obj_class: &str, member: &str) -> bool {
+            let mut count = 0;
+            let mut cur = Some(obj_class.to_string());
+            while let Some(cn) = cur {
+                let Some(cd) = sim.module.classes.get(&cn) else {
+                    break;
+                };
+                if cd.properties.contains_key(member)
+                    || cd.properties.contains_key(&format!("{}::{}", cd.name, member))
+                {
+                    count += 1;
+                }
+                cur = cd.extends.clone();
+            }
+            count == 1
+        }
+        fn norm_expr(sim: &Simulator, obj_class: &str, e: &mut Expression) {
+            // `super.member...` as a hierarchical identifier path.
+            if let ExprKind::Ident(h) = &mut e.kind
+                && h.root.is_none()
+                && h.path.len() >= 2
+                && h.path[0].name.name == "super"
+                && h.path[0].selects.is_empty()
+                && declared_once(sim, obj_class, &h.path[1].name.name)
+            {
+                h.path.remove(0);
+                h.cached_signal_id.set(None);
+                h.cached_resolved_name = crate::ast::cache::NameCache::new();
+                h.bound = crate::ast::binding::Bound::UNSET;
+            }
+            // `super.member` as a member access on the `super` identifier.
+            let plain = match &e.kind {
+                ExprKind::MemberAccess(m)
+                    if matches!(&m.expr.kind, ExprKind::Ident(h)
+                        if h.root.is_none()
+                            && h.path.len() == 1
+                            && h.path[0].name.name == "super"
+                            && h.path[0].selects.is_empty())
+                        && declared_once(sim, obj_class, &m.member.name) =>
+                {
+                    Some(Simulator::chain_expr(&[m.member.name.clone()], e.span))
+                }
+                _ => None,
+            };
+            if let Some(plain) = plain {
+                *e = plain;
+                return;
+            }
+            let mut sub = |x: &mut Expression| norm_expr(sim, obj_class, x);
+            match &mut e.kind {
+                ExprKind::Ident(h) => {
+                    for seg in &mut h.path {
+                        seg.selects.iter_mut().for_each(&mut sub);
+                    }
+                }
+                ExprKind::Unary { operand, .. } => sub(operand),
+                ExprKind::Binary { left, right, .. } => {
+                    sub(left);
+                    sub(right);
+                }
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    sub(condition);
+                    sub(then_expr);
+                    sub(else_expr);
+                }
+                ExprKind::Concatenation(parts) => parts.iter_mut().for_each(&mut sub),
+                ExprKind::Index { expr, index } => {
+                    sub(expr);
+                    sub(index);
+                }
+                ExprKind::RangeSelect(r) => {
+                    sub(&mut r.expr);
+                    sub(&mut r.left);
+                    sub(&mut r.right);
+                }
+                ExprKind::MemberAccess(m) => sub(&mut m.expr),
+                ExprKind::Call(c) => {
+                    sub(&mut c.func);
+                    c.args.iter_mut().for_each(&mut sub);
+                }
+                ExprKind::Paren(inner) => sub(inner),
+                _ => {}
+            }
+        }
+        fn norm_item(sim: &Simulator, obj_class: &str, it: &mut ConstraintItem) {
+            match it {
+                ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => {
+                    norm_expr(sim, obj_class, e)
+                }
+                ConstraintItem::Inside {
+                    expr,
+                    range,
+                    dist_weights,
+                    ..
+                } => {
+                    norm_expr(sim, obj_class, expr);
+                    for r in range.iter_mut() {
+                        r.for_each_expr_mut(&mut |e| norm_expr(sim, obj_class, e));
+                    }
+                    for w in dist_weights.iter_mut().flatten() {
+                        match w {
+                            DistWeight::Each(e)
+                            | DistWeight::Total(e)
+                            | DistWeight::Default(e) => norm_expr(sim, obj_class, e),
+                        }
+                    }
+                }
+                ConstraintItem::Implication {
+                    condition,
+                    constraint,
+                    ..
+                } => {
+                    norm_expr(sim, obj_class, condition);
+                    norm_item(sim, obj_class, constraint);
+                }
+                ConstraintItem::IfElse {
+                    condition,
+                    then_item,
+                    else_item,
+                    ..
+                } => {
+                    norm_expr(sim, obj_class, condition);
+                    norm_item(sim, obj_class, then_item);
+                    if let Some(e) = else_item {
+                        norm_item(sim, obj_class, e);
+                    }
+                }
+                ConstraintItem::Foreach { array, item, .. } => {
+                    norm_expr(sim, obj_class, array);
+                    norm_item(sim, obj_class, item);
+                }
+                ConstraintItem::Soft(x) => norm_item(sim, obj_class, x),
+                ConstraintItem::Block(xs) => {
+                    for x in xs {
+                        norm_item(sim, obj_class, x);
+                    }
+                }
+                ConstraintItem::Unique { exprs, .. } => {
+                    exprs.iter_mut().for_each(|e| norm_expr(sim, obj_class, e))
+                }
+                ConstraintItem::Solve {
+                    before_paths,
+                    after_paths,
+                    ..
+                } => before_paths
+                    .iter_mut()
+                    .chain(after_paths.iter_mut())
+                    .for_each(|e| norm_expr(sim, obj_class, e)),
+            }
+        }
+        for it in items.iter_mut() {
+            norm_item(self, obj_class, it);
+        }
+    }
+
     pub(super) fn scope_constraint_items(
         &self,
         handle: usize,
