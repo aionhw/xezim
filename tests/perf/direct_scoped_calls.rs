@@ -535,3 +535,51 @@ endmodule
         &["cursor.next"],
     );
 }
+
+#[test]
+fn inherited_fields_and_static_aliases() {
+    let src = r#"
+package defs;
+  typedef enum logic [3:0] { MAGIC=4'hb } code;
+endpackage
+class provider;
+  static function int add(int v); return v+defs::MAGIC; endfunction
+endclass
+class root;
+  typedef provider api;
+  int id=2;
+  function int from_root(); return id; endfunction
+  function string label(); return "root"; endfunction
+endclass
+class middle extends root;
+  function int inherited(); return id; endfunction
+  function string describe(); return {label(),":",$sformatf("%0d",api::add(1))}; endfunction
+endclass
+class leaf extends middle;
+  int id=7;
+  function int own(); return id; endfunction
+endclass
+class unrelated;
+  int id=99;
+  function string label(); return "other"; endfunction
+  function int own(); return id; endfunction
+endclass
+module top;
+  leaf l=new;
+  unrelated u=new;
+  middle m=new;
+  initial begin
+    repeat(3) begin
+      $display("T|%0d %0d %0d %0d %s",l.from_root(),l.inherited(),l.own(),u.own(),m.describe());
+      l.id++;
+    end
+  end
+endmodule
+"#;
+    check_method_paths(
+        "inherited_fields",
+        src,
+        &["2 2 7 99 root:12", "2 2 8 99 root:12", "2 2 9 99 root:12"],
+        &["root.from_root", "middle.inherited", "leaf.own", "unrelated.own"],
+    );
+}

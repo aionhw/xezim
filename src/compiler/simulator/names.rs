@@ -843,8 +843,8 @@ mod tests {
 
     /// A subroutine call's own storage key (`@q#17`) is not kept in the
     /// interface-alias cache, which would otherwise grow by one entry per
-    /// call for the whole run; every other answer still is, and the lookups
-    /// return the same ids either way.
+    /// call for the whole run. A spelling with no possible alias prefix
+    /// also bypasses the cache, even when it is a plain identifier.
     #[test]
     fn call_storage_keys_stay_out_of_the_interface_cache() {
         let mut m = NameMap::default();
@@ -856,6 +856,8 @@ mod tests {
         m.set_interface_aliases("top".to_string(), aliases);
         assert_eq!(m.get("u.p.d"), Some(&0), "an aliased name resolves");
         assert_eq!(m.get("other"), None);
+        assert_eq!(m.get("top.u.p.d"), Some(&0));
+        assert_eq!(m.get("unrelated"), None);
         for k in 9..200 {
             assert_eq!(m.get(&format!("@q#{k}")), None);
             assert_eq!(m.get(&format!("@q#{k}[2]")), None);
@@ -863,7 +865,10 @@ mod tests {
         assert_eq!(m.get("@q#7"), Some(&1));
         assert_eq!(m.get("@q#8[0]"), Some(&2));
         let cache = m.interface_cache.read().unwrap();
-        assert!(cache.contains_key("u.p.d") && cache.contains_key("other"));
+        assert!(cache.contains_key("u.p.d"));
+        assert!(cache.contains_key("top.u.p.d"));
+        assert!(cache.contains_key("unrelated"));
+        assert!(!cache.contains_key("other"));
         assert!(
             cache.keys().all(|k| !k.starts_with('@')),
             "call storage keys were cached: {:?}",
