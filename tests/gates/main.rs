@@ -89,6 +89,7 @@ mod sdf_timing_check_instances;
 mod path_delay_output_reg;
 mod resistive_mos_strength;
 mod resistive_tran_strength;
+mod specify_logic_output_path;
 mod trireg_charge_decay;
 mod trireg_charge_strength;
 mod terminal_const_index;

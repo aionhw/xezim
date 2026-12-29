@@ -15,6 +15,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Performance** — Partial nonblocking assignments build and merge write
   masks in 64-bit chunks. Unselected bits keep their live values when the
   assignment commits (§10.4.2).
+- A specify module path into an `output logic` driven by a continuous
+  assignment or gate now delays the output (§30.4, §30.5); it was ignored.
 
 - **Performance** — Signal reads in RTL and memory models skip redundant
   function and class parameter lookups. Unqualified names still resolve
