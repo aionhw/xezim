@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — An increment or decrement match item (`x++`, `++x`,
+  `x--`) on a `local output` formal now flows its updated value out into
+  the actual argument, as an assignment match item does (§16.10). The
+  accumulating-variable counting idiom keeps its count.
+
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
   with large compiled blocks.
