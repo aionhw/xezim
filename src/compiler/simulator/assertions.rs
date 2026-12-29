@@ -81,6 +81,163 @@ impl Simulator {
         Some((site_events, e.clone()))
     }
 
+    /// §16.16.1: the unique semantic leading clock of a multiclocked
+    /// sequence or property, with that clocking event removed from the
+    /// body it led: `(@(c) a) ##1 (@(d) b)` leads with `c`, as do
+    /// `(@(c) a ##1 @(d) b) |=> e` and `strong(@(c) a ##1 @(d) b)`.
+    /// `None` when the leading clock is inherited or not unique.
+    pub(super) fn sva_semantic_leading_clock(
+        &self,
+        e: &Expression,
+    ) -> Option<(Vec<crate::ast::stmt::EventExpr>, Expression)> {
+        use crate::ast::expr::BinaryOp;
+        let (events, body) = match &e.kind {
+            ExprKind::Paren(inner) => return self.sva_semantic_leading_clock(inner),
+            ExprKind::SvaClocked(bx) => {
+                // §16.13.3: a juxtaposed clock nullifies the first.
+                let mut events = bx.events.clone();
+                let mut body = (*bx.body).clone();
+                loop {
+                    let mut inner = &body;
+                    while let ExprKind::Paren(p) = &inner.kind {
+                        inner = p;
+                    }
+                    match &inner.kind {
+                        ExprKind::SvaClocked(bx_inner) => {
+                            events = bx_inner.events.clone();
+                            body = (*bx_inner.body).clone();
+                        }
+                        _ => break,
+                    }
+                }
+                (events, body)
+            }
+            ExprKind::Binary { op, left, right }
+                if matches!(
+                    op,
+                    BinaryOp::SeqAnd | BinaryOp::OrMinusArrow | BinaryOp::OrFatArrow
+                ) =>
+            {
+                let (events, left) = self.sva_semantic_leading_clock(left)?;
+                (
+                    events,
+                    Expression::new(
+                        ExprKind::Binary {
+                            op: op.clone(),
+                            left: Box::new(left),
+                            right: right.clone(),
+                        },
+                        e.span,
+                    ),
+                )
+            }
+            ExprKind::Binary {
+                op: BinaryOp::SvaDisableIff,
+                left,
+                right,
+            } => {
+                let (events, right) = self.sva_semantic_leading_clock(right)?;
+                (
+                    events,
+                    Expression::new(
+                        ExprKind::Binary {
+                            op: BinaryOp::SvaDisableIff,
+                            left: left.clone(),
+                            right: Box::new(right),
+                        },
+                        e.span,
+                    ),
+                )
+            }
+            ExprKind::Binary { op, left, right }
+                if matches!(op, BinaryOp::SvaAnd | BinaryOp::SeqOr) =>
+            {
+                // The set of leading clocks is the union of the operands';
+                // unique only when both lead with the identical clock.
+                let (events, left) = self.sva_semantic_leading_clock(left)?;
+                let (other, right) = self.sva_semantic_leading_clock(right)?;
+                let key = |evs: &[crate::ast::stmt::EventExpr]| {
+                    evs.iter()
+                        .map(|ev| Self::sva_event_key(ev) + ";")
+                        .collect::<String>()
+                };
+                if key(&events) != key(&other) {
+                    return None;
+                }
+                (
+                    events,
+                    Expression::new(
+                        ExprKind::Binary {
+                            op: op.clone(),
+                            left: Box::new(left),
+                            right: Box::new(right),
+                        },
+                        e.span,
+                    ),
+                )
+            }
+            ExprKind::SystemCall(bx)
+                if matches!(
+                    bx.name.as_str(),
+                    "$sva_strong" | "$sva_weak" | "$sva_not"
+                ) && bx.args.len() == 1 =>
+            {
+                let (events, arg) = self.sva_semantic_leading_clock(&bx.args[0])?;
+                (
+                    events,
+                    Expression::new(
+                        ExprKind::SystemCall(Box::new(SystemCallData {
+                            name: bx.name.clone(),
+                            args: vec![arg],
+                        })),
+                        e.span,
+                    ),
+                )
+            }
+            ExprKind::Unary {
+                op: crate::ast::expr::UnaryOp::LogNot,
+                operand,
+            } => {
+                let (events, operand) = self.sva_semantic_leading_clock(operand)?;
+                (
+                    events,
+                    Expression::new(
+                        ExprKind::Unary {
+                            op: crate::ast::expr::UnaryOp::LogNot,
+                            operand: Box::new(operand),
+                        },
+                        e.span,
+                    ),
+                )
+            }
+            // A named instance: the leading clock of its declaration body
+            // with actuals substituted (§16.16.1, last rule).
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) => {
+                let name = self.sva_named_key(e)?;
+                let body = self.sva_body_with_defaults(&name)?;
+                return self.sva_semantic_leading_clock(&body);
+            }
+            ExprKind::Call(bx) => {
+                let name = self.sva_named_key(&bx.func)?;
+                let decl = self.module.property_decls.get(&name)?.clone();
+                let map = self.sva_bind_actuals(&name, &bx.args);
+                let body = super::elaborate::rewrite_expr(
+                    &decl,
+                    "",
+                    &map,
+                    &std::collections::HashSet::new(),
+                    &HashMap::default(),
+                );
+                return self.sva_semantic_leading_clock(&body);
+            }
+            _ => return None,
+        };
+        if events.is_empty() || events.iter().any(Self::sva_is_inferred_clock) {
+            return None;
+        }
+        Some((events, body))
+    }
+
     /// Collect every clock event vector reachable from `e` as a
     /// canonical-keyed entry in `lists`: literal `SvaClocked` subtrees and
     /// the top-level clock of each referenced named sequence/property. The
@@ -3167,6 +3324,31 @@ impl Simulator {
         }
     }
 
+    /// §16.16.1: the clock a property node's evaluation starts on (an
+    /// index into the site's clocks, 0 the leading one).
+    fn sva_node_leading_clock(node: &SvaNode) -> u8 {
+        match node {
+            SvaNode::Seq(nfa, _) => nfa.clock_of(nfa.start),
+            SvaNode::Not(inner) | SvaNode::Abort { body: inner, .. } => {
+                Self::sva_node_leading_clock(inner)
+            }
+            SvaNode::Impl { ante, .. } | SvaNode::Followed { ante, .. } => {
+                ante.clock_of(ante.start)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Whether a consequent attempt has begun stepping.
+    fn sva_state_started(st: &SvaState) -> bool {
+        match st {
+            SvaState::Seq(run) => run.started,
+            SvaState::Impl { ante, .. } | SvaState::Followed { ante, .. } => ante.started,
+            SvaState::Not(inner) => Self::sva_state_started(inner),
+            _ => true,
+        }
+    }
+
     /// Advance one attempt by one clock tick; `Some` when it is decided.
     pub(super) fn sva_advance(&mut self, node: &SvaNode, st: &mut SvaState) -> Option<SvaOutcome> {
         // §16.12.14: between ticks (`sva_abort_step`) only an asynchronous
@@ -3224,11 +3406,24 @@ impl Simulator {
                 let mut keep: Vec<(u32, SvaState)> = Vec::new();
                 for (mut delay, mut cst) in cons.drain(..) {
                     // A consequent waiting for its first tick has not
-                    // started: an abort step leaves it alone.
-                    if delay > 0 && !abort_step {
+                    // started: an abort step leaves it alone. §16.13.2:
+                    // a nonoverlapped consequent starts at the nearest
+                    // strictly future tick of its own leading clock.
+                    if delay > 0
+                        && !abort_step
+                        && self.sva_clk_mask
+                            & (1u64 << Self::sva_node_leading_clock(cons_node))
+                            != 0
+                    {
                         delay -= 1;
                     }
-                    if delay > 0 {
+                    if delay > 0
+                        || (!abort_step
+                            && !Self::sva_state_started(&cst)
+                            && self.sva_clk_mask
+                                & (1u64 << Self::sva_node_leading_clock(cons_node))
+                                == 0)
+                    {
                         keep.push((delay, cst));
                         continue;
                     }
@@ -3249,7 +3444,16 @@ impl Simulator {
                     }
                 }
                 for mut cst in fresh {
-                    if *overlap {
+                    if *overlap
+                        && self.sva_clk_mask
+                            & (1u64 << Self::sva_node_leading_clock(cons_node))
+                            == 0
+                    {
+                        // §16.13.2: the consequent's clock has not ticked
+                        // at the antecedent's end point; it starts at
+                        // that clock's next tick.
+                        keep.push((0, cst));
+                    } else if *overlap {
                         match self.sva_advance(cons_node, &mut cst) {
                             Some(SvaOutcome::Fail) => {
                                 failed = true;
@@ -3310,10 +3514,20 @@ impl Simulator {
                 let mut vacuous = false;
                 let mut keep = Vec::new();
                 for (mut delay, mut cst) in cons.drain(..) {
-                    if !abort_step {
+                    if !abort_step
+                        && self.sva_clk_mask
+                            & (1u64 << Self::sva_node_leading_clock(cons_node))
+                            != 0
+                    {
                         delay = delay.saturating_sub(1);
                     }
-                    if delay > 0 {
+                    if delay > 0
+                        || (!abort_step
+                            && !Self::sva_state_started(&cst)
+                            && self.sva_clk_mask
+                                & (1u64 << Self::sva_node_leading_clock(cons_node))
+                                == 0)
+                    {
                         keep.push((delay, cst));
                         continue;
                     }
@@ -3332,7 +3546,16 @@ impl Simulator {
                     }
                 }
                 for mut cst in fresh {
-                    if *overlap {
+                    if *overlap
+                        && self.sva_clk_mask
+                            & (1u64 << Self::sva_node_leading_clock(cons_node))
+                            == 0
+                    {
+                        // §16.13.2: the consequent's clock has not ticked
+                        // at the antecedent's end point; it starts at
+                        // that clock's next tick.
+                        keep.push((0, cst));
+                    } else if *overlap {
                         match self.sva_advance(cons_node, &mut cst) {
                             Some(SvaOutcome::Pass) => return Some(SvaOutcome::Pass),
                             Some(SvaOutcome::Vacuous) => vacuous = true,
@@ -3744,6 +3967,12 @@ impl Simulator {
         use crate::ast::expr::BinaryOp;
         match &e.kind {
             ExprKind::Paren(x) => Self::sva_multiclock_shape(x),
+            ExprKind::SvaClocked(bx) => Self::sva_multiclock_shape(&bx.body),
+            ExprKind::Binary {
+                op: BinaryOp::OrMinusArrow | BinaryOp::OrFatArrow,
+                left,
+                right,
+            } => Self::sva_multiclock_shape(left) && Self::sva_multiclock_shape(right),
             ExprKind::Binary {
                 op: BinaryOp::SvaDisableIff,
                 left,
@@ -4291,7 +4520,12 @@ impl Simulator {
             .take()
             .map(|c| c.into_iter().skip(1).collect())
             .unwrap_or_default();
-        if multiclock && (!matches!(node, SvaNode::Seq(..)) || sub_events.len() > 63) {
+        if multiclock
+            && (!matches!(
+                node,
+                SvaNode::Seq(..) | SvaNode::Impl { .. } | SvaNode::Followed { .. }
+            ) || sub_events.len() > 63)
+        {
             Self::sva_strip_inner_clocks(&mut body_expanded);
             self.sva_lv_types = lv_types;
             (disable, node) = self.sva_compile_site(&body_expanded);

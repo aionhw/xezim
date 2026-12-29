@@ -2239,6 +2239,18 @@ impl Simulator {
                     let mut clocked: Option<(Vec<EventExpr>, Expression)> = None;
                     if !matches!(resolved_expr.kind, ExprKind::SvaClocked(_)) {
                         clocked = self.sva_lift_embedded_clock(&resolved_expr);
+                        // §16.16.1: with no explicit, inferred or default
+                        // leading clock, a multiclocked property attempts
+                        // on its unique semantic leading clock
+                        // (`(@(c) a) ##1 (@(d) b)`, `strong(...)`, an
+                        // implication whose antecedent leads with `c`).
+                        if clocked.is_none()
+                            && self
+                                .sva_assertion_clock(a.inferred_clock.as_deref(), a.span)
+                                .is_none()
+                        {
+                            clocked = self.sva_semantic_leading_clock(&resolved_expr);
+                        }
                     }
                     if clocked.is_none() {
                         clocked = match &resolved_expr.kind {

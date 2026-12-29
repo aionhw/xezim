@@ -382,6 +382,10 @@ reviewed patches and added regression tests.
   code as well as the interpreter.
 - **Correctness** — `always @(q.size())` and other collection-method event
   controls refire when the collection resizes or an element changes (§9.4.2).
+- **Correctness** — A multiclocked property with a unique semantic
+  leading clock (§16.16.1) attempts on that clock: the first
+  concatenation arm, an implication antecedent, or `strong(...)`
+  supplies it when no other leading clock is given.
 
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled
