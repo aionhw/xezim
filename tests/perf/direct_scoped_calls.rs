@@ -184,3 +184,155 @@ endmodule
         }
     }
 }
+
+/// §6.18, §7.6, §8.25 and §21.2. Repeated calls exercise the warm
+/// direct-call cache and must still see the lexical method name.
+#[test]
+fn scoped_format_queue_and_alias_calls() {
+    let src = r#"
+package p;
+  function automatic string path();
+    $swrite(path, "%m");
+  endfunction
+  class item;
+    int x;
+  endclass
+  class maker #(int ID=0);
+    static function string label(string n, int x=7);
+      return $sformatf("%s_%0d_%0d", n, ID, x);
+    endfunction
+  endclass
+  class left; typedef maker#(2) factory; endclass
+  class right; typedef maker#(3) factory; endclass
+  class writer;
+    item jobs[$];
+    function string make(string n);
+      return {left::factory::label(n), right::factory::label("b",4)};
+    endfunction
+    function string describe(int n);
+      string s;
+      $swrite(s,"%m");
+      return $sformatf("%M:%s:%0d:%%m",s,n);
+    endfunction
+    function string indirect(int n); return describe(n); endfunction
+    function int replace(int n);
+      item tmp[$];
+      item v;
+      for(int i=0;i<n;i++) begin
+        v=new; v.x=i+7; tmp.push_back(v);
+      end
+      jobs=tmp;
+      tmp.delete();
+      return jobs.size();
+    endfunction
+  endclass
+endpackage
+module top;
+  import p::*;
+  writer w=new;
+  initial begin
+    for(int i=0;i<3;i++) begin
+      $display("T|%s|%s|%s",path(),w.indirect(i),w.make("a"));
+      if (w.replace(2-i)!=2-i) $fatal(1,"queue size");
+      if (i<2 && w.jobs[0].x!=7) $fatal(1,"queue copy");
+    end
+  end
+endmodule
+"#;
+    for compiled in [false, true] {
+        let text = run("scope_queue", src, compiled);
+        let values: Vec<_> = text.lines().filter(|l| l.starts_with("T|")).collect();
+        assert_eq!(values.len(), 3, "{text}");
+        for (i, value) in values.iter().enumerate() {
+            assert_eq!(
+                *value,
+                format!("T|p.path|p.writer.describe:p.writer.describe:{i}:%m|a_2_7b_3_4")
+            );
+        }
+        if compiled {
+            for scope in [
+                "writer.describe",
+                "writer.make",
+                "writer.replace",
+                "__free_fn__p.path",
+            ] {
+                assert!(
+                    text.contains(&format!("runs-compiled scope={scope}")),
+                    "{text}"
+                );
+            }
+            assert!(
+                !text
+                    .lines()
+                    .any(|l| l.starts_with("[FALLBACK]") && l.contains("reason=")),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// §8.25: static state is shared only within a specialization.
+#[test]
+fn static_queue_and_symbolic_specialization() {
+    let src = r#"
+class names #(int ID=1);
+  static string words[$];
+  static function string collect(string word);
+    string s="";
+    words.push_back(word);
+    foreach(words[i]) s={s,words[i]};
+    return s;
+  endfunction
+  function string gather();
+    string s="";
+    foreach(words[i]) s={s,words[i]};
+    return s;
+  endfunction
+endclass
+class counter #(type T=int);
+  static int n;
+  static function int tick(); return ++n; endfunction
+endclass
+class user #(type T=int);
+  function int tick(); return counter#(T)::tick(); endfunction
+  function int other(); return counter#(string)::tick(); endfunction
+endclass
+module top;
+  user #(int) a=new;
+  user #(byte) b=new;
+  names#(1) x=new;
+  names#(2) y=new;
+  initial for(int i=1;i<=3;i++) begin
+    if (a.tick()!=i || b.tick()!=i) $fatal(1,"type parameter");
+    if (a.other()!=2*i-1) $fatal(1,"shared static");
+    if (b.other()!=2*i) $fatal(1,"shared static");
+    void'(names#(1)::collect("xy"));
+    void'(names#(2)::collect("abc"));
+    $display("T|%s %s",x.gather(),y.gather());
+  end
+endmodule
+"#;
+    for compiled in [false, true] {
+        let text = run("static_queue", src, compiled);
+        let lines: Vec<_> = text.lines().filter(|l| l.starts_with("T|")).collect();
+        assert_eq!(
+            lines,
+            ["T|xy abc", "T|xyxy abcabc", "T|xyxyxy abcabcabc"],
+            "{text}"
+        );
+        if compiled {
+            for scope in ["user.tick", "user.other", "names.gather"] {
+                assert!(
+                    text.contains(&format!("runs-compiled scope={scope}")),
+                    "{text}"
+                );
+            }
+            assert!(
+                !text
+                    .lines()
+                    .any(|l| l.starts_with("[FALLBACK]") && l.contains("reason=")),
+                "{text}"
+            );
+        }
+    }
+}
