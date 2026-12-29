@@ -727,6 +727,11 @@ impl Simulator {
         }
         let layout = std::rc::Rc::new(self.class_layout(chain, &base_props));
         let t = std::rc::Rc::new(InstTemplate {
+            root_without_initializers: chain.len() == 1
+                && chain[0].extends.is_none()
+                && chain[0].property_inits.is_empty(),
+            has_constructor: chain[0].methods.contains_key("new"),
+            scan_prop_widths: has_value_params || chain.iter().any(|c| !c.typedef_targets.is_empty()),
             chain: chain.to_vec(),
             base_props,
             property_seed_keys,
@@ -1724,6 +1729,15 @@ impl Simulator {
         }
         MethodCallPlan {
             _method: method.clone(),
+            calls_super_new: match &method.kind {
+                ClassMethodKind::Function(f) if ret_name == Some("new") => {
+                    Self::stmts_call_super_new(&f.items)
+                }
+                ClassMethodKind::Task(t) if t.name.name.name == "new" => {
+                    Self::stmts_call_super_new(&t.items)
+                }
+                _ => false,
+            },
             type_gen: self.type_tables_gen,
             ports,
             ret,
@@ -3723,7 +3737,7 @@ impl Simulator {
                                         .is_some_and(|target| std::sync::Arc::ptr_eq(target, cd))
                             })
                         })
-                        && !self.constructor_calls_super_new(cname)
+                        && !plan.calls_super_new
                     {
                         self.initialize_implicit_constructor_base(handle, cname);
                         self.initialize_pending_class_properties(handle, cname);

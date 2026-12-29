@@ -2144,6 +2144,11 @@ impl ClassInstance {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct InstTemplate {
+    /// §8.7. A root class without declaration initializers needs only
+    /// its constructor body, if present. Never cache actuals or handles.
+    pub(super) root_without_initializers: bool,
+    pub(super) has_constructor: bool,
+    pub(super) scan_prop_widths: bool,
     pub(super) chain: Vec<Arc<crate::compiler::elaborate::ElaboratedClass>>,
     /// Pre-seeded scalar/handle property map for the chain (cloned in one
     /// allocation per `new()` instead of inserting property-by-property).

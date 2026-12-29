@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Repeated class construction reuses property width and
+  base constructor checks. Classes without a base or property initializers
+  avoid building an initialization list for every object (§8.7).
+
 - **Performance** — Loops that write indexed bits of packed struct fields
   can stay in bytecode. Out-of-range writes leave adjacent fields unchanged
   (§7.4.6). The constraint solver uses each object's class parameters to
