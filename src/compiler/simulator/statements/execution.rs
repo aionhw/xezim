@@ -1203,7 +1203,11 @@ impl Simulator {
                         // clock toggles, delayed updates) whose fire time
                         // falls inside this delay window so concurrent
                         // blocks advance while we're sleeping in a task.
+                        self.park_struct_members(true);
+                        let frames = std::mem::take(&mut self.queue_frame_saves);
                         self.run_events_until(target);
+                        self.queue_frame_saves = frames;
+                        self.unpark_struct_members();
                         if self.time < target {
                             self.set_sim_time(target);
                             publish_sim_time(target);

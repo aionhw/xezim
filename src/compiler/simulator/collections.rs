@@ -6188,6 +6188,9 @@ impl Simulator {
             self.deferred_collection_cleanup.insert(key.to_string());
             return;
         }
+        if self.parked_members.remove(key).is_some() {
+            return;
+        }
         if let Some(owner) = super::heap_gc::StorageOwner::of(key) {
             self.signals.release_storage_owner(owner);
             self.widths.release_storage_owner(owner);
@@ -6310,6 +6313,24 @@ impl Simulator {
         {
             return false;
         }
+        let mut save = self.read_queue_local(name, take);
+        // §6.21: the activation's own members are set aside while its process
+        // does not run (`park_struct_members`).
+        if name.contains('.') {
+            save.owner = Some(format!("@{name}#{}", self.next_dyn_id));
+            self.next_dyn_id += 1;
+            self.has_member_owners = true;
+        }
+        let mut key = self.queue_name_pool.pop().unwrap_or_default();
+        key.clear();
+        key.push_str(name);
+        self.queue_frame_saves.last_mut().unwrap().push((key, save));
+        true
+    }
+
+    /// The storage and registration of the collection `name`, for
+    /// `write_queue_local`; `take` moves the registrations out.
+    fn read_queue_local(&mut self, name: &str, take: bool) -> QueueLocalSave {
         let mut size_key = std::mem::take(&mut self.queue_key_scratch);
         size_key.clear();
         size_key.push_str(name);
@@ -6325,7 +6346,7 @@ impl Simulator {
         self.queue_key_scratch = size_key;
         let (shape, rows) = self.member_rows_save(name, &signals);
         let cells = self.member_cells_save(name);
-        let save = if take {
+        if take {
             QueueLocalSave {
                 signals,
                 arrays_entry: class_metadata!(self.module.arrays, remove(name)),
@@ -6339,6 +6360,8 @@ impl Simulator {
                 shape,
                 rows,
                 cells,
+                run: None,
+                owner: None,
             }
         } else {
             QueueLocalSave {
@@ -6354,13 +6377,10 @@ impl Simulator {
                 shape,
                 rows,
                 cells,
+                run: None,
+                owner: None,
             }
-        };
-        let mut key = self.queue_name_pool.pop().unwrap_or_default();
-        key.clear();
-        key.push_str(name);
-        self.queue_frame_saves.last_mut().unwrap().push((key, save));
-        true
+        }
     }
 
     /// §7.4.5: the shape and rows `save_queue_local` keeps for a struct member
@@ -6413,24 +6433,54 @@ impl Simulator {
 
     /// Put back what `member_cells_save` kept. `used` is the callee's size: its
     /// further elements are emptied.
-    fn restore_member_cells(&mut self, name: &str, cells: Vec<Value>, used: u64, size: Value) {
+    fn restore_member_cells(
+        &mut self,
+        name: &str,
+        cells: Vec<Value>,
+        used: u64,
+        size: Value,
+        wake: bool,
+    ) {
         let Some(&(first, _, hi)) = self.array_first_id.get(name) else {
             return;
         };
         let kept = cells.len();
         for (i, v) in cells.into_iter().enumerate() {
-            self.store_named_cell(first + i, v);
+            self.restore_cell(first + i, v, wake);
         }
         for i in kept..used.min(hi as u64 + 1) as usize {
             let id = first + i;
             let v = Value::zero(self.signal_widths[id].max(1));
-            self.store_named_cell(id, v);
+            self.restore_cell(id, v, wake);
         }
         let size_key = Self::name_with_suffix(name, ".size");
         let size_id = self.signal_name_to_id.get(size_key.as_str()).copied();
         if let Some(id) = size_id {
-            self.store_named_cell(id, size);
+            self.restore_cell(id, size, wake);
         }
+    }
+
+    /// `store_named_cell`; without `wake` the cell changes unseen.
+    fn restore_cell(&mut self, id: usize, mut v: Value, wake: bool) {
+        if wake {
+            self.store_named_cell(id, v);
+            return;
+        }
+        let w = self.signal_widths[id];
+        if v.width != w && w != 0 && !self.signal_is_string.get(id).copied().unwrap_or(false) {
+            v = v.resize(w);
+        }
+        if !v.is_real {
+            v.is_signed = self.signal_signed[id];
+        }
+        let (bits, xz) = v.raw_bits();
+        if let Some(slot) = self.signal_has_xz.get_mut(id) {
+            *slot = u8::from(xz != 0);
+        }
+        if let Some(slot) = self.signal_inline_bits.get_mut(id) {
+            *slot = [bits, xz];
+        }
+        self.signal_table[id] = v;
     }
 
     /// Put back what `member_rows_save` kept, in place of the callee's.
@@ -6581,7 +6631,6 @@ impl Simulator {
         // The popped frame is owned, so iterating it holds no borrow of
         // `self`.
         let mut frame = frame;
-        let mut size_key = std::mem::take(&mut self.queue_key_scratch);
         for (name, save) in frame.drain(..) {
             if save.width_only {
                 match save.width {
@@ -6600,107 +6649,28 @@ impl Simulator {
                 }
                 continue;
             }
-            size_key.clear();
-            size_key.push_str(&name);
-            size_key.push_str(".size");
-            if self.has_coll_rows && name.contains('.') {
-                self.drop_seq_rows(&name);
-            }
-            let used = if save.cells.is_some() { self.get_queue_size(&name) } else { 0 };
-            for k in self.sig_elem_keys(&name) {
-                self.sig_remove(&k);
-            }
-            self.sig_remove(&size_key);
-            // Restore the caller's collection registration AND signals. A
-            // nested method that declared a local of the same name (e.g. its
-            // own `int p`) removed the caller's queue from `module.*`; without
-            // restoring it, the caller's subsequent queue operations
-            // (`delete`, element reads, `.size` fallbacks) silently no-op.
-            let QueueLocalSave {
-                signals,
-                arrays_entry,
-                was_dynamic,
-                was_descending,
-                queue_max,
-                width,
-                assoc_entry,
-                width_only: _,
-                assoc_table,
-                shape,
-                rows,
-                cells,
-            } = save;
-            if self.has_coll_rows && name.contains('.') {
-                self.restore_member_rows(&name, shape, rows);
-            }
-            if let Some(cells) = cells {
-                let size = signals
-                    .iter()
-                    .find(|(k, _)| *k == size_key)
-                    .map_or_else(|| Self::int_count(cells.len() as u64), |(_, v)| v.clone());
-                self.restore_member_cells(&name, cells, used, size);
-            }
-            for (k, v) in signals {
-                self.sig_insert(k, v);
-            }
-            match arrays_entry {
-                Some(entry) => {
-                    class_metadata!(self.module.arrays, insert(name.clone(), entry));
+            if let Some(owner) = &save.owner {
+                // A fork child still running keeps the activation's members.
+                let shared = self.fork_capture_refs.contains_key(owner);
+                if shared {
+                    self.deferred_collection_cleanup.insert(owner.clone());
                 }
-                None => {
-                    class_metadata!(self.module.arrays, remove(&name));
-                }
-            }
-            if was_dynamic {
-                class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
-            } else {
-                class_metadata!(self.module.dynamic_arrays, remove(&name));
-            }
-            if was_descending {
-                class_metadata!(self.module.descending_arrays, insert(name.clone()));
-            } else {
-                class_metadata!(self.module.descending_arrays, remove(&name));
-            }
-            match queue_max {
-                Some(m) => {
-                    class_metadata!(self.module.queue_max_sizes, insert(name.clone(), m));
-                }
-                None => {
-                    class_metadata!(self.module.queue_max_sizes, remove(&name));
-                }
-            }
-            match width {
-                Some(w) => match self.widths.get_mut(name.as_str()) {
-                    Some(slot) => *slot = w,
-                    None => {
-                        self.widths.insert(name.clone(), w);
+                if self.parked_members.contains_key(owner) {
+                    if !shared {
+                        self.parked_members.remove(owner);
                     }
-                },
-                None => {
-                    self.widths.remove(&name);
+                    continue;
+                }
+                if shared {
+                    let own = self.read_queue_local(&name, false);
+                    self.parked_members.insert(owner.clone(), own);
                 }
             }
-            match assoc_entry {
-                Some(k) => {
-                    class_metadata!(self.module.associative_arrays, insert(name.clone(), k));
-                }
-                None => {
-                    class_metadata!(self.module.associative_arrays, remove(&name));
-                }
-            }
-            match assoc_table {
-                Some(t) => {
-                    class_metadata!(self.assoc_tables, insert(name.clone(), t));
-                }
-                None => {
-                    class_metadata!(self.assoc_tables, remove(&name));
-                }
-            }
+            self.write_queue_local(&name, save, true);
             if self.queue_name_pool.len() < 64 {
                 self.queue_name_pool.push(name);
             }
         }
-        self.queue_key_scratch = size_key;
         if self.queue_save_pool.len() < 64 && frame.capacity() <= 32 {
             self.queue_save_pool.push(frame);
         }
@@ -6738,6 +6708,169 @@ impl Simulator {
                 self.cleanup_dyn_storage(key);
             }
         }
+    }
+
+    /// `read_queue_local` for a `name` that `write_queue_local` replaces next:
+    /// its storage is moved where that costs less, whatever its length.
+    fn move_queue_local(&mut self, name: &str) -> QueueLocalSave {
+        let run = self.signals.take_elem_run(name);
+        QueueLocalSave {
+            run,
+            ..self.read_queue_local(name, true)
+        }
+    }
+
+    /// Put back what `read_queue_local` kept for `name`, in place of what is
+    /// there. `wake` re-evaluates the readers of the elements that change.
+    fn write_queue_local(&mut self, name: &str, save: QueueLocalSave, wake: bool) {
+        let mut size_key = std::mem::take(&mut self.queue_key_scratch);
+        size_key.clear();
+        size_key.push_str(name);
+        size_key.push_str(".size");
+        if self.has_coll_rows && name.contains('.') {
+            self.drop_seq_rows(name);
+        }
+        let used = if save.cells.is_some() { self.get_queue_size(name) } else { 0 };
+        for k in self.sig_elem_keys(name) {
+            self.sig_remove(&k);
+        }
+        self.sig_remove(&size_key);
+        // Restore the caller's collection registration AND signals. A
+        // nested method that declared a local of the same name (e.g. its
+        // own `int p`) removed the caller's queue from `module.*`; without
+        // restoring it, the caller's subsequent queue operations
+        // (`delete`, element reads, `.size` fallbacks) silently no-op.
+        let QueueLocalSave {
+            signals,
+            arrays_entry,
+            was_dynamic,
+            was_descending,
+            queue_max,
+            width,
+            assoc_entry,
+            width_only: _,
+            assoc_table,
+            shape,
+            rows,
+            cells,
+            run,
+            owner: _,
+        } = save;
+        if self.has_coll_rows && name.contains('.') {
+            self.restore_member_rows(name, shape, rows);
+        }
+        if let Some(cells) = cells {
+            let size = signals
+                .iter()
+                .find(|(k, _)| *k == size_key)
+                .map_or_else(|| Self::int_count(cells.len() as u64), |(_, v)| v.clone());
+            self.restore_member_cells(name, cells, used, size, wake);
+        }
+        for (k, v) in signals {
+            self.sig_insert(k, v);
+        }
+        if let Some((start, items)) = run {
+            self.signals.put_elem_run(name, start, items);
+        }
+        match arrays_entry {
+            Some(entry) => {
+                class_metadata!(self.module.arrays, insert(name.to_string(), entry));
+            }
+            None => {
+                class_metadata!(self.module.arrays, remove(name));
+            }
+        }
+        if was_dynamic {
+            class_metadata!(self.module.dynamic_arrays, insert(name.to_string()));
+        } else {
+            class_metadata!(self.module.dynamic_arrays, remove(name));
+        }
+        if was_descending {
+            class_metadata!(self.module.descending_arrays, insert(name.to_string()));
+        } else {
+            class_metadata!(self.module.descending_arrays, remove(name));
+        }
+        match queue_max {
+            Some(m) => {
+                class_metadata!(self.module.queue_max_sizes, insert(name.to_string(), m));
+            }
+            None => {
+                class_metadata!(self.module.queue_max_sizes, remove(name));
+            }
+        }
+        match width {
+            Some(w) => match self.widths.get_mut(name) {
+                Some(slot) => *slot = w,
+                None => {
+                    self.widths.insert(name.to_string(), w);
+                }
+            },
+            None => {
+                self.widths.remove(name);
+            }
+        }
+        match assoc_entry {
+            Some(k) => {
+                class_metadata!(self.module.associative_arrays, insert(name.to_string(), k));
+            }
+            None => {
+                class_metadata!(self.module.associative_arrays, remove(name));
+            }
+        }
+        match assoc_table {
+            Some(t) => {
+                class_metadata!(self.assoc_tables, insert(name.to_string(), t));
+            }
+            None => {
+                class_metadata!(self.assoc_tables, remove(name));
+            }
+        }
+        self.queue_key_scratch = size_key;
+        if wake && name.contains('.') {
+            self.touch_queue(name);
+        }
+    }
+
+    /// §6.21, §13.3.1: a struct formal or local keeps its queue, dynamic and
+    /// associative members under its bare name (`v.q`), as a module variable
+    /// or another activation's struct of that name does. While its process
+    /// does not run, set them aside and put back what they shadow. `wake` when
+    /// the process ran, so readers may have seen its members.
+    pub(super) fn park_struct_members(&mut self, wake: bool) {
+        if !self.has_member_owners || self.queue_frame_saves.is_empty() {
+            return;
+        }
+        let mut frames = std::mem::take(&mut self.queue_frame_saves);
+        for (name, save) in frames.iter_mut().rev().flat_map(|f| f.iter_mut().rev()) {
+            let Some(owner) = save.owner.clone() else { continue };
+            if self.parked_members.contains_key(&owner) {
+                continue;
+            }
+            let own = self.move_queue_local(name);
+            let mut shadowed = std::mem::take(save);
+            save.owner = shadowed.owner.take();
+            self.write_queue_local(name, shadowed, wake);
+            self.parked_members.insert(owner, own);
+        }
+        self.queue_frame_saves = frames;
+    }
+
+    /// Undo `park_struct_members` for the process about to run.
+    pub(super) fn unpark_struct_members(&mut self) {
+        if self.parked_members.is_empty() || self.queue_frame_saves.is_empty() {
+            return;
+        }
+        let mut frames = std::mem::take(&mut self.queue_frame_saves);
+        for (name, save) in frames.iter_mut().flatten() {
+            let Some(own) = save.owner.as_ref().and_then(|o| self.parked_members.remove(o)) else {
+                continue;
+            };
+            let owner = save.owner.take();
+            *save = self.move_queue_local(name);
+            save.owner = owner;
+            self.write_queue_local(name, own, false);
+        }
+        self.queue_frame_saves = frames;
     }
 
     /// Whether the storage key `key` is `owner` itself or one of its rows,
