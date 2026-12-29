@@ -6804,6 +6804,18 @@ impl Simulator {
                     self.sva_resolve_signals(a);
                 }
             }
+            // §16.10: the operand of a match item's `++` / `--` is an
+            // lvalue (a local variable, or the actual a local output
+            // formal flows out into), not a read: it stays a name so the
+            // increment writes it, as an assignment's lvalue does.
+            ExprKind::Unary { op, .. }
+                if matches!(
+                    op,
+                    crate::ast::expr::UnaryOp::PostIncr
+                        | crate::ast::expr::UnaryOp::PreIncr
+                        | crate::ast::expr::UnaryOp::PostDecr
+                        | crate::ast::expr::UnaryOp::PreDecr
+                ) => {}
             ExprKind::Unary { operand, .. } | ExprKind::Paren(operand) => {
                 self.sva_resolve_signals(operand)
             }
