@@ -419,6 +419,7 @@ mod sva_empty_repetition;
 
 mod inferred_clock_default_argument;
 
+mod global_clocking_event;
 mod global_clocking_future_functions;
 mod global_clocking_sampled_functions;
 
