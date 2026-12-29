@@ -460,26 +460,74 @@ impl Simulator {
     /// reference to a name two packages declare), so each package keeps its
     /// own body.
     pub(super) fn sva_named_key(&self, e: &Expression) -> Option<String> {
-        let qualified = |pkg: &str, leaf: &str| {
-            let q = format!("{pkg}::{leaf}");
-            self.module.property_decls.contains_key(&q).then_some(q)
-        };
+        Self::sva_named_key_in(&self.module, e)
+    }
+
+    pub(super) fn sva_named_key_in(module: &ElaboratedModule, e: &Expression) -> Option<String> {
+        if let ExprKind::Ident(h) = &e.kind
+            && let [one] = h.path.as_slice()
+        {
+            return one.selects.is_empty().then(|| one.name.name.clone());
+        }
+        let decls = &module.property_decls;
+        if decls.is_empty() {
+            return None;
+        }
+        if let ExprKind::Ident(h) = &e.kind
+            && let [pkg, leaf] = h.path.as_slice()
+            && pkg.selects.is_empty()
+            && leaf.selects.is_empty()
+        {
+            let q = format!("{}::{}", pkg.name.name, leaf.name.name);
+            if decls.contains_key(&q) {
+                return Some(q);
+            }
+        }
+        if let ExprKind::MemberAccess(m) = &e.kind
+            && let ExprKind::Ident(h) = &m.expr.kind
+            && let [pkg] = h.path.as_slice()
+            && pkg.selects.is_empty()
+        {
+            let q = format!("{}::{}", pkg.name.name, m.member.name);
+            if decls.contains_key(&q) {
+                return Some(q);
+            }
+        }
+        // §23.6: one that an instance, an interface or a generate block
+        // declares is keyed by its path (`u.s`, `g[1].s`).
+        let mut path = String::new();
+        Self::sva_path_text(module, e, &mut path)?;
+        decls.contains_key(path.as_str()).then_some(path)
+    }
+
+    /// `e` as the hierarchical name of a declaration, its selects constant.
+    fn sva_path_text(module: &ElaboratedModule, e: &Expression, out: &mut String) -> Option<()> {
+        use std::fmt::Write as _;
         match &e.kind {
-            ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
-                match h.path.as_slice() {
-                    [one] => Some(one.name.name.clone()),
-                    [pkg, leaf] => qualified(&pkg.name.name, &leaf.name.name),
-                    _ => None,
+            ExprKind::Paren(x) => Self::sva_path_text(module, x, out)?,
+            ExprKind::Ident(h) => {
+                for (i, seg) in h.path.iter().enumerate() {
+                    if i > 0 {
+                        out.push('.');
+                    }
+                    out.push_str(&seg.name.name);
+                    for select in &seg.selects {
+                        let _ = write!(out, "[{}]", Self::constant_array_index(select, module)?);
+                    }
                 }
             }
-            ExprKind::MemberAccess(bx_member_access3) => { let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); match &expr.kind {
-                ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                    qualified(&h.path[0].name.name, &member.name)
-                }
-                _ => None,
-            } },
-            _ => None,
+            ExprKind::MemberAccess(m) => {
+                Self::sva_path_text(module, &m.expr, out)?;
+                out.push('.');
+                out.push_str(&m.member.name);
+            }
+            ExprKind::Index { expr, index } => {
+                Self::sva_path_text(module, expr, out)?;
+                let _ = write!(out, "[{}]", Self::constant_array_index(index, module)?);
+            }
+            _ => return None,
         }
+        Some(())
     }
 
     /// §16.9.11 / §16.13.5 / §16.13.6: what a `head.triggered` /
@@ -648,7 +696,17 @@ impl Simulator {
         // declaration key, so the standalone-sequence monitor
         // (`register_sequence_monitors`) and the end-point site are one.
         let scope = self.active_instance_scope();
-        let key = match named_key {
+        // An instance with actuals that an event control declared
+        // (`declare_sequence_events`) is keyed by that declaration, so
+        // its monitor and this end-point site are one evaluation.
+        let declared_instance = if flow.is_empty() {
+            self.seq_ref(head)
+                .map(|seq| seq.key)
+                .filter(|k| self.module.property_decls.contains_key(k.as_str()))
+        } else {
+            None
+        };
+        let key = match declared_instance.or(named_key) {
             Some(k)
                 if flow.is_empty()
                     && matches!(
@@ -1482,8 +1540,15 @@ impl Simulator {
         key: &str,
         args: &[Expression],
     ) -> HashMap<String, Expression> {
-        let formals: &[String] = self
-            .module
+        Self::sva_bind_actuals_in(&self.module, key, args)
+    }
+
+    pub(super) fn sva_bind_actuals_in(
+        module: &ElaboratedModule,
+        key: &str,
+        args: &[Expression],
+    ) -> HashMap<String, Expression> {
+        let formals: &[String] = module
             .property_params
             .get(key)
             .map_or(&[], |v| v.as_ref());
@@ -1505,7 +1570,7 @@ impl Simulator {
                 }
             }
         }
-        if let Some(defaults) = self.module.property_param_defaults.get(key) {
+        if let Some(defaults) = module.property_param_defaults.get(key) {
             for (f, d) in formals.iter().zip(defaults) {
                 if let Some(d) = d
                     && !map.contains_key(f)
@@ -1774,15 +1839,14 @@ impl Simulator {
                     // §16.10 / §16.11 `(seq, item...)`: the items run when
                     // `seq` matches.
                     ("$sva_match", Some(s)) => {
-                        let items = args[1..].iter().map(|a| self.sva_match_item(a)).collect();
+                        let items = self.sva_match_items(&args[1..]);
                         Self::sva_concat(self.sva_seq_from_expr(s), SvaSeq::Assign(items))
                     }
                     // §16.10: a sequence's local variable initialisers run
                     // when its evaluation starts.
                     ("$sva_locals", Some(_)) => {
                         let (body, inits) = args.split_last().unwrap();
-                        let items: Vec<SvaMatchItem> =
-                            inits.iter().map(|a| self.sva_match_item(a)).collect();
+                        let items = self.sva_match_items(inits);
                         Self::sva_concat(SvaSeq::Assign(items), self.sva_seq_from_expr(body))
                     }
                     _ => SvaSeq::Bool(e.clone()),
@@ -1877,6 +1941,17 @@ impl Simulator {
             ExprKind::SystemCall(bx_system_call4) => { let name = &bx_system_call4.name; name.starts_with("$sva_") },
             _ => false,
         }
+    }
+
+    /// The match items of a sequence. A monitor that no event control waits on
+    /// runs no subroutine calls (§16.11): the assertion that evaluates the
+    /// sequence does.
+    fn sva_match_items(&self, items: &[Expression]) -> Vec<SvaMatchItem> {
+        let mut items: Vec<_> = items.iter().map(|a| self.sva_match_item(a)).collect();
+        if self.sva_calls_off {
+            items.retain(|i| i.slot.is_some());
+        }
+        items
     }
 
     /// A §16.10 / §16.11 match item: an assignment (`v = e`, `v += e`,
@@ -1990,8 +2065,7 @@ impl Simulator {
             // at the start of each evaluation.
             ExprKind::SystemCall(bx_system_call6) if bx_system_call6.name == "$sva_locals" && !bx_system_call6.args.is_empty() => {let (_name, args) = (&bx_system_call6.name, &bx_system_call6.args);
                 let (body, inits) = args.split_last().unwrap();
-                let items: Vec<SvaMatchItem> =
-                    inits.iter().map(|a| self.sva_match_item(a)).collect();
+                let items = self.sva_match_items(inits);
                 let mut node = self.sva_compile_node(body);
                 if !items.is_empty() {
                     Self::sva_inject_init(&mut node, &items);
@@ -3943,6 +4017,19 @@ impl Simulator {
                 &mut seq_reads,
                 &flow_types,
             );
+            // An action block's reads are no part of the property, but the
+            // sequence is tracked from the first tick for them too.
+            let mut action_refs = Vec::new();
+            for action in [&a.action, &a.else_action].into_iter().flatten() {
+                self.seq_method_refs_stmt(action, &mut action_refs);
+            }
+            for head in action_refs {
+                if let Some(spec) =
+                    self.seq_endpoint_spec(&head, Some(&events), &HashMap::default())
+                {
+                    self.ensure_seq_endpoint_spec(spec);
+                }
+            }
         }
         let mut lv_init: Vec<Value> = Vec::new();
         let mut pre_names: HashMap<String, usize> = HashMap::default();
@@ -4254,18 +4341,18 @@ impl Simulator {
     /// `kind == 3` marks a monitor so assertion-only bookkeeping (reporting,
     /// `$assertoff`, VPI, `$finish` open-thread checks) skips it.
     pub(super) fn register_sequence_monitors(&mut self) {
-        use crate::ast::expr::ExprKind;
         let keys: Vec<(String, usize)> = self
             .module
             .property_decls
             .keys()
             .filter(|k| {
                 !self.module.property_params.contains_key(k.as_str())
-                    && !k.contains("::")
-                    && !k.contains('.')
+                    && (!k.contains("::") && !k.contains('.')
+                        || self.module.events.contains(k.as_str()))
             })
             .map(|k| (k.clone(), 0))
             .collect();
+        self.await_sequences_of_subroutines();
         for (name, _) in keys {
             // A pre-registered endpoint already evaluates this declaration.
             // Reuse its result to notify the named event (§16.13.6).
@@ -4275,207 +4362,268 @@ impl Simulator {
                 self.seq_monitor_names.insert(site.stat_key, name);
                 continue;
             }
-            let Some(body) = self.module.property_decls.get(name.as_str()) else {
+            // The names of a sequence of an instance resolve in that instance,
+            // not in the scope the last process left.
+            let path = name.split('(').next().and_then(|k| k.rsplit_once('.'));
+            let Some(path) = path.map(|(path, _)| path.to_string()) else {
+                self.register_sequence_monitor(name);
                 continue;
             };
-            // A later subroutine can read the endpoint after start-up.
-            // Record it on this monitor so that read does not start another.
-            let seq_endpoint = matches!(body.kind, ExprKind::SvaClocked(_)).then(|| {
-                Box::new(SeqEndpoint {
-                    key: name.clone(),
-                    last_end: None,
-                    ends: Vec::new(),
-                    consumed: Vec::new(),
-                })
-            });
-            let mut body = self.sva_expand_named(body, 0);
-            self.sva_fold_scopes(&mut body);
-            let mut inner = &body;
-            while let ExprKind::Paren(p) = &inner.kind {
-                inner = p;
-            }
-            // A standalone sequence carries its own clock (`@(posedge clk)`)
-            // in the body; only otherwise fall back to the module default
-            // clocking, like an unclocked declarative assertion.
-            let (events, mut seq_body) = if let ExprKind::SvaClocked(bx_sva_clocked11) =
-                &inner.kind
-            {let (events, b) = (&bx_sva_clocked11.events, &bx_sva_clocked11.body);
-                ((*events).clone(), (**b).clone())
-            } else if let Some((clk, _)) = self.clocking_meta.get("__xz_default_clocking") {
-                let edge = match self.clocking_edge.get("__xz_default_clocking") {
-                    Some(EdgeKind::Negedge) => Edge::Negedge,
-                    _ => Edge::Posedge,
-                };
-                let event = EventExpr {
-                    expr: Self::hier_ident_expr(
-                        vec![HierPathSegment {
-                            name: crate::ast::Identifier {
-                                name: clk.clone(),
-                                span: crate::ast::Span::dummy(),
-                            },
-                            selects: Vec::new(),
-                            scoped: false,
-                        }],
-                        crate::ast::Span::dummy(),
-                    ),
-                    edge: Some(edge),
-                    iff: None,
-                    span: crate::ast::Span::dummy(),
-                };
-                (vec![event], body)
-            } else {
-                // No way to clock it: it can still be `triggered`-read as a
-                // never-fired event, but no monitor can advance it.
-                continue;
-            };
-            // §16.9.11: a `triggered` / `matched` read inside the
-            // declaration tracks its instance on this monitor's clock.
-            let mut seq_reads = Vec::new();
-            {
-                let mut flow_types = HashMap::default();
-                self.sva_local_decl_types(&seq_body, &mut flow_types);
-                self.sva_transform_seq_methods(
-                    &mut seq_body,
-                    &events,
-                    &mut seq_reads,
-                    &flow_types,
-                );
-            }
-            // §16.10: each attempt of the monitor has its own local variables.
-            let mut lv_init: Vec<Value> = Vec::new();
-            let lv_types = self.sva_bind_locals(&mut seq_body, &HashMap::default(), &mut lv_init);
-            // §16.5.1 (#1717): a standalone sequence monitor samples its body
-            // signals in the Preponed region, exactly like a concurrent
-            // assertion — the match uses the slot-entry value, so a body
-            // `assign` at the clock edge earlier in the slot is ignored.
-            // Collect the ids/names from the UNRESOLVED body (plain idents, so
-            // `collect_sva_signal_ids` finds them) and seed the shared preponed
-            // home maps.
-            let mut sampled_ids = Vec::new();
-            self.collect_sva_signal_ids(&seq_body, &mut sampled_ids);
-            let mut sampled_names = Vec::new();
-            self.sva_all_cells_with_names(&seq_body, &mut sampled_ids, &mut sampled_names);
-            self.sampled_static_names(&seq_body, &mut sampled_names);
-            let fixed = sampled_ids.len();
-            let mut sampled_names_all = sampled_names.clone();
-            self.sva_cells_with_names(&seq_body, &mut sampled_ids, &mut sampled_names_all);
-            let fixed_names = sampled_names.len();
-            sampled_ids.sort_unstable();
-            sampled_ids.dedup();
-            for &id in &sampled_ids {
-                if !self.sva_preponed.contains_key(&id) {
-                    if let Some(v) = self.slot0_default(id).or_else(|| self.sva_cell_value(id)) {
-                        self.sva_preponed.insert(id, v);
-                    }
-                }
-            }
-            for name in &sampled_names {
-                if !self.sva_preponed_names.contains_key(name.as_str()) {
-                    if let Some(v) = self.sampled_name_value(name) {
-                        self.sva_preponed_names.insert(name.clone(), v);
-                    }
-                }
-            }
-            if self.sva_sites.is_empty() {
-                self.sva_preponed_slot = Some(self.time);
-            }
-            self.sva_resolve_signals(&mut seq_body);
-            self.sva_lv_types = lv_types;
-            let (disable, node) = self.sva_compile_site(&seq_body);
-            self.sva_lv_types = Vec::new();
-            let scope = self.active_instance_scope();
-            let mut clock_events = Vec::with_capacity(events.len());
-            for mut event in events {
-                self.sva_fold_scopes(&mut event.expr);
-                self.sva_resolve_clock(&mut event);
-                let signal = match &event.expr.kind {
-                    ExprKind::Ident(h)
-                        if h.path.iter().all(|p| p.selects.is_empty())
-                            && self.clocking_input_path(&event.expr).is_none() =>
-                    {
-                        Some(self.resolve_hier_name(h).into_owned())
-                    }
-                    _ => None,
-                };
-                let (scalar_clock_id, scalar_clock_bit) =
-                    self.sva_clock_cell(&event.expr, signal.as_deref());
-                let mut clock_event = SvaClockEvent {
-                    event,
-                    signal,
-                    previous: Value::all_x(1),
-                    scalar_clock_id,
-                    scalar_clock_bit,
-                };
-                clock_event.previous = self.sva_event_value(&clock_event);
-                clock_events.push(clock_event);
-            }
-            let clock_signal = clock_events
-                .first()
-                .and_then(|ev| ev.signal.clone())
-                .unwrap_or_default();
-            let edge = match clock_events.first().and_then(|ev| ev.event.edge) {
-                Some(Edge::Posedge) => 0,
-                Some(Edge::Negedge) => 1,
-                _ => 2,
-            };
-            // A deterministic, collision-free site key derived from the name;
-            // monitors never touch `assertion_stats`.
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hasher::write(&mut h, name.as_bytes());
-            let stat_key = std::hash::Hasher::finish(&h) as usize;
-            let async_abort = Self::sva_has_async_abort(&node);
-            let by_sample = self.sva_by_sample(clock_events.iter());
-            self.sva_clocked_by_sample |= by_sample;
-            self.sva_sites.push(SvaClockedSite {
-                by_sample,
-                span_key: stat_key,
-                stat_key,
-                stat_loc: (None, 0),
-                dedup_scope: scope.clone(),
-                kind: 3,
-                all_matches: true,
-                clock_signal,
-                edge,
-                events: clock_events,
-                sub_clocks: Vec::new(),
-                past_names: Vec::new(),
-                node: std::sync::Arc::new(node),
-                async_abort,
-                settled: Vec::new(),
-                quiet_disable: true,
-                guard_memo: disable.as_ref().and_then(|g| self.sva_guard_memo(g)),
-                disable,
-                fired: false,
-                clk_mask: 0,
-                attempts: Vec::new(),
-                attempt_meta: Vec::new(),
-                settled_meta: Vec::new(),
-                past_snapshots: std::collections::HashMap::default(),
-                pass_action: None,
-                fail_action: None,
-                scope,
-                action_pid: 0,
-                m_chain: Vec::new(),
-                sampled_ids,
-                sels: Vec::new(),
-                fixed,
-                sampled_names,
-                fixed_names,
-                lv_init,
-                procedural: false,
-                captured: Vec::new(),
-                matured: Vec::new(),
-                tick_time: None,
-                explicit_disable: false,
-                disable_scope: String::new(),
-                seq_endpoint,
-                seq_reads,
-                future: None,
-                ctl: assert_ctl::CtlSite::new(assert_ctl::CtlIdent::default()),
-            });
-            let stat_key_for_event = self.sva_sites.last().unwrap().stat_key;
-            self.seq_monitor_names.insert(stat_key_for_event, name);
+            let activation = self.activation_scope.replace(Some(path.clone()));
+            let block = std::mem::replace(&mut self.m_block_scope, path.clone());
+            let current = std::mem::replace(&mut self.current_scope, path);
+            self.register_sequence_monitor(name);
+            self.current_scope = current;
+            self.m_block_scope = block;
+            self.activation_scope.replace(activation);
         }
+    }
+
+    /// §16.13.6: a sequence whose `triggered` or `matched` a subroutine reads
+    /// is evaluated for that read, by its monitor.
+    fn await_sequences_of_subroutines(&mut self) {
+        let mut has_items = false;
+        for body in self.module.property_decls.values() {
+            let body = match &body.kind {
+                ExprKind::SvaClocked(clocked) => &*clocked.body,
+                _ => &**body,
+            };
+            Self::walk_operands(body, &mut |x| {
+                has_items |=
+                    matches!(&x.kind, ExprKind::SystemCall(call) if call.name == "$sva_match");
+            });
+        }
+        if !has_items {
+            return;
+        }
+        let mut refs = Vec::new();
+        let module = &self.module;
+        let bodies = module.functions.values().map(|f| &f.items);
+        let bodies = bodies.chain(module.tasks.values().map(|t| &t.items));
+        let methods = module.classes.values().flat_map(|cd| cd.methods.values());
+        let bodies = bodies.chain(methods.filter_map(|m| match &m.kind {
+            crate::ast::decl::ClassMethodKind::Function(f) => Some(&f.items),
+            crate::ast::decl::ClassMethodKind::Task(t) => Some(&t.items),
+            _ => None,
+        }));
+        for statement in bodies.flatten() {
+            self.seq_method_refs_stmt(statement, &mut refs);
+        }
+        for head in refs {
+            if let Some(seq) = self.seq_ref(&head) {
+                self.awaited_sequences.insert(seq.key);
+            }
+        }
+    }
+
+    /// The monitor of the sequence or property `name` of
+    /// `register_sequence_monitors`.
+    fn register_sequence_monitor(&mut self, name: String) {
+        use crate::ast::expr::ExprKind;
+        let Some(body) = self.module.property_decls.get(name.as_str()) else {
+            return;
+        };
+        // A later subroutine can read the endpoint after start-up.
+        // Record it on this monitor so that read does not start another.
+        let seq_endpoint = matches!(body.kind, ExprKind::SvaClocked(_)).then(|| {
+            Box::new(SeqEndpoint {
+                key: name.clone(),
+                last_end: None,
+                ends: Vec::new(),
+                consumed: Vec::new(),
+            })
+        });
+        let mut body = self.sva_expand_named(body, 0);
+        self.sva_fold_scopes(&mut body);
+        let mut inner = &body;
+        while let ExprKind::Paren(p) = &inner.kind {
+            inner = p;
+        }
+        // A standalone sequence carries its own clock (`@(posedge clk)`)
+        // in the body; only otherwise fall back to the module default
+        // clocking, like an unclocked declarative assertion.
+        let (events, mut seq_body) = if let ExprKind::SvaClocked(bx_sva_clocked11) =
+            &inner.kind
+        {let (events, b) = (&bx_sva_clocked11.events, &bx_sva_clocked11.body);
+            ((*events).clone(), (**b).clone())
+        } else if let Some((clk, _)) = self.clocking_meta.get("__xz_default_clocking") {
+            let edge = match self.clocking_edge.get("__xz_default_clocking") {
+                Some(EdgeKind::Negedge) => Edge::Negedge,
+                _ => Edge::Posedge,
+            };
+            let event = EventExpr {
+                expr: Self::hier_ident_expr(
+                    vec![HierPathSegment {
+                        name: crate::ast::Identifier {
+                            name: clk.clone(),
+                            span: crate::ast::Span::dummy(),
+                        },
+                        selects: Vec::new(),
+                        scoped: false,
+                    }],
+                    crate::ast::Span::dummy(),
+                ),
+                edge: Some(edge),
+                iff: None,
+                span: crate::ast::Span::dummy(),
+            };
+            (vec![event], body)
+        } else {
+            // No way to clock it: it can still be `triggered`-read as a
+            // never-fired event, but no monitor can advance it.
+            return;
+        };
+        // §16.8: the sequences that the body under its clock instantiates.
+        seq_body = self.sva_expand_named(&seq_body, 0);
+        // §16.9.11: a `triggered` / `matched` read inside the
+        // declaration tracks its instance on this monitor's clock.
+        let mut seq_reads = Vec::new();
+        {
+            let mut flow_types = HashMap::default();
+            self.sva_local_decl_types(&seq_body, &mut flow_types);
+            self.sva_transform_seq_methods(
+                &mut seq_body,
+                &events,
+                &mut seq_reads,
+                &flow_types,
+            );
+        }
+        // §16.10: each attempt of the monitor has its own local variables.
+        let mut lv_init: Vec<Value> = Vec::new();
+        let lv_types = self.sva_bind_locals(&mut seq_body, &HashMap::default(), &mut lv_init);
+        // §16.5.1 (#1717): a standalone sequence monitor samples its body
+        // signals in the Preponed region, exactly like a concurrent
+        // assertion — the match uses the slot-entry value, so a body
+        // `assign` at the clock edge earlier in the slot is ignored.
+        // Collect the ids/names from the UNRESOLVED body (plain idents, so
+        // `collect_sva_signal_ids` finds them) and seed the shared preponed
+        // home maps.
+        let mut sampled_ids = Vec::new();
+        self.collect_sva_signal_ids(&seq_body, &mut sampled_ids);
+        let mut sampled_names = Vec::new();
+        self.sva_all_cells_with_names(&seq_body, &mut sampled_ids, &mut sampled_names);
+        self.sampled_static_names(&seq_body, &mut sampled_names);
+        let fixed = sampled_ids.len();
+        let mut sampled_names_all = sampled_names.clone();
+        self.sva_cells_with_names(&seq_body, &mut sampled_ids, &mut sampled_names_all);
+        let fixed_names = sampled_names.len();
+        sampled_ids.sort_unstable();
+        sampled_ids.dedup();
+        for &id in &sampled_ids {
+            if !self.sva_preponed.contains_key(&id) {
+                if let Some(v) = self.slot0_default(id).or_else(|| self.sva_cell_value(id)) {
+                    self.sva_preponed.insert(id, v);
+                }
+            }
+        }
+        for name in &sampled_names {
+            if !self.sva_preponed_names.contains_key(name.as_str()) {
+                if let Some(v) = self.sampled_name_value(name) {
+                    self.sva_preponed_names.insert(name.clone(), v);
+                }
+            }
+        }
+        if self.sva_sites.is_empty() {
+            self.sva_preponed_slot = Some(self.time);
+        }
+        self.sva_resolve_signals(&mut seq_body);
+        self.sva_lv_types = lv_types;
+        self.sva_calls_off = !self.awaited_sequences.contains(name.as_str());
+        let (disable, node) = self.sva_compile_site(&seq_body);
+        self.sva_calls_off = false;
+        self.sva_lv_types = Vec::new();
+        let scope = self.active_instance_scope();
+        let mut clock_events = Vec::with_capacity(events.len());
+        for mut event in events {
+            self.sva_fold_scopes(&mut event.expr);
+            self.sva_resolve_clock(&mut event);
+            let signal = match &event.expr.kind {
+                ExprKind::Ident(h)
+                    if h.path.iter().all(|p| p.selects.is_empty())
+                        && self.clocking_input_path(&event.expr).is_none() =>
+                {
+                    Some(self.resolve_hier_name(h).into_owned())
+                }
+                _ => None,
+            };
+            let (scalar_clock_id, scalar_clock_bit) =
+                self.sva_clock_cell(&event.expr, signal.as_deref());
+            let mut clock_event = SvaClockEvent {
+                event,
+                signal,
+                previous: Value::all_x(1),
+                scalar_clock_id,
+                scalar_clock_bit,
+            };
+            clock_event.previous = self.sva_event_value(&clock_event);
+            clock_events.push(clock_event);
+        }
+        let clock_signal = clock_events
+            .first()
+            .and_then(|ev| ev.signal.clone())
+            .unwrap_or_default();
+        let edge = match clock_events.first().and_then(|ev| ev.event.edge) {
+            Some(Edge::Posedge) => 0,
+            Some(Edge::Negedge) => 1,
+            _ => 2,
+        };
+        // A deterministic, collision-free site key derived from the name;
+        // monitors never touch `assertion_stats`.
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hasher::write(&mut h, name.as_bytes());
+        let stat_key = std::hash::Hasher::finish(&h) as usize;
+        let async_abort = Self::sva_has_async_abort(&node);
+        let by_sample = self.sva_by_sample(clock_events.iter());
+        self.sva_clocked_by_sample |= by_sample;
+        self.sva_sites.push(SvaClockedSite {
+            by_sample,
+            span_key: stat_key,
+            stat_key,
+            stat_loc: (None, 0),
+            dedup_scope: scope.clone(),
+            kind: 3,
+            all_matches: true,
+            clock_signal,
+            edge,
+            events: clock_events,
+            sub_clocks: Vec::new(),
+            past_names: Vec::new(),
+            node: std::sync::Arc::new(node),
+            async_abort,
+            settled: Vec::new(),
+            quiet_disable: true,
+            guard_memo: disable.as_ref().and_then(|g| self.sva_guard_memo(g)),
+            disable,
+            fired: false,
+            clk_mask: 0,
+            attempts: Vec::new(),
+            attempt_meta: Vec::new(),
+            settled_meta: Vec::new(),
+            past_snapshots: std::collections::HashMap::default(),
+            pass_action: None,
+            fail_action: None,
+            scope,
+            action_pid: 0,
+            m_chain: Vec::new(),
+            sampled_ids,
+            sels: Vec::new(),
+            fixed,
+            sampled_names,
+            fixed_names,
+            lv_init,
+            procedural: false,
+            captured: Vec::new(),
+            matured: Vec::new(),
+            tick_time: None,
+            explicit_disable: false,
+            disable_scope: String::new(),
+            seq_endpoint,
+            seq_reads,
+            future: None,
+            ctl: assert_ctl::CtlSite::new(assert_ctl::CtlIdent::default()),
+        });
+        let stat_key_for_event = self.sva_sites.last().unwrap().stat_key;
+        self.seq_monitor_names.insert(stat_key_for_event, name);
     }
 
     /// Tally one finished attempt on a site: cover sites count matches only.

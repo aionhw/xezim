@@ -360,6 +360,14 @@ impl Simulator {
         {
             return None;
         }
+        // §9.4.2.4: a sequence with formals names its instance, and one of a
+        // clocking block is keyed by the block (`cb::s`).
+        if !self.module.property_decls.is_empty()
+            && let Some(seq) = self.seq_ref(e)
+            && self.module.events.contains(seq.key.as_str())
+        {
+            return Some(seq.key);
+        }
         let name = self.hier_expr_to_string(e)?;
         if let Some(key) = self.package_event_key(&name) {
             return Some(key);
