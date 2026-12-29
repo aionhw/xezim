@@ -583,3 +583,38 @@ endmodule
         &["root.from_root", "middle.inherited", "leaf.own", "unrelated.own"],
     );
 }
+
+#[test]
+fn pinned_ref_visibility_across_specializations() {
+    let src = r#"
+class slot;
+  logic [3:0] bits = 4'hf;
+endclass
+class writer #(int STEP = 1);
+  static function logic [3:0] change(ref logic [3:0] x, input slot other);
+    x += STEP;
+    return other.bits;
+  endfunction
+endclass
+class derived extends writer#(3);
+endclass
+module top;
+  slot a = new;
+  slot b = new;
+  initial begin
+    $display("T|wrap %h", writer#(1)::change(a.bits, a));
+    $display("T|inherited %h", derived::change(a.bits, a));
+    $display("T|separate %h", writer#(2)::change(a.bits, b));
+    $display("T|final %h %h", a.bits, b.bits);
+    a.bits = 4'bx0z1;
+    $display("T|unknown %b", writer#(1)::change(a.bits, a));
+  end
+endmodule
+"#;
+    check_method_paths(
+        "pinned_ref",
+        src,
+        &["wrap 0", "inherited 3", "separate f", "final 5 f", "unknown xxxx"],
+        &[],
+    );
+}
