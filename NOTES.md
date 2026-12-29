@@ -876,6 +876,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A release of a port-connected net by `uvm_hdl_release` or `vpi_put_value`
   gives every name of the net its driven value at once. Reads in the same time
   step saw the forced value (§10.6.2, §23.3.3.7, §38.34).
+- A whole array assigned to or from an array member of a structure in a block, a
+  subroutine or an object pairs the elements from the left, for descending and
+  for multi-dimensional members (§7.6, §7.4.2).
+- `d = obj.s.f;` copies such a member into a dynamic array or a queue (§7.6). The
+  target was empty.
 - A release from `vpi_put_value` of a net that nothing drives gives it `z`, or
   the pull of a `tri0` or `tri1`. It kept the forced value (§6.6.1, §10.6.2,
   §38.34, #2582).

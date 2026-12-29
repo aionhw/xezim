@@ -1371,9 +1371,9 @@ impl Simulator {
         dims
     }
 
-    /// §7.2, §7.4: the shape of each fixed one-dimensional unpacked array
-    /// member of the procedural-block unpacked structure `base`, whose leaves
-    /// live by name, as a module-scope variable's members get theirs at
+    /// §7.2, §7.4: the shape of each fixed unpacked array member of the
+    /// procedural-block unpacked structure `base`, whose leaves live by
+    /// name, as a module-scope variable's members get theirs at
     /// elaboration: a whole-array write (`s.m = '{default: 2.5}`) finds its
     /// elements through it.
     pub(super) fn register_local_struct_member_arrays(
@@ -1395,11 +1395,14 @@ impl Simulator {
                         let inner = inner.clone();
                         self.register_local_struct_member_arrays(&key, &inner, depth + 1);
                     }
-                    (None, [_]) => {
+                    (None, [_, ..]) => {
                         let Some(lists) = self.member_dim_indices(&dims) else {
                             continue;
                         };
-                        let (Some(&lo), Some(&hi)) = (lists[0].iter().min(), lists[0].iter().max())
+                        // Each dimension's bounds as declared.
+                        let bounds: Option<Vec<(i64, i64)>> =
+                            lists.iter().map(|l| Some((*l.first()?, *l.last()?))).collect();
+                        let Some(bounds) = bounds.filter(|_| !self.has_array_entry(&key) && !self.has_array_2d_or_nd(&key))
                         else {
                             continue;
                         };
@@ -1409,9 +1412,28 @@ impl Simulator {
                             Some(&self.module.typedefs),
                         )
                         .max(1);
-                        if !self.has_array_entry(&key) {
-                            self.meta_note(&key);
-                            class_metadata!(self.module.arrays, insert(key, (lo, hi, w)));
+                        self.meta_note(&key);
+                        if bounds.iter().any(|&(l, r)| l > r) {
+                            class_metadata!(
+                                self.module.unpacked_decl_dims,
+                                insert(key.clone(), bounds.clone())
+                            );
+                        }
+                        if bounds[0].0 > bounds[0].1 {
+                            class_metadata!(self.module.descending_arrays, insert(key.clone()));
+                        }
+                        let ranges: Vec<(i64, i64)> =
+                            bounds.iter().map(|&(l, r)| (l.min(r), l.max(r))).collect();
+                        match ranges[..] {
+                            [(lo, hi)] => {
+                                class_metadata!(self.module.arrays, insert(key, (lo, hi, w)));
+                            }
+                            [first, second] => {
+                                class_metadata!(self.module.arrays_2d, insert(key, (first, second, w)));
+                            }
+                            _ => {
+                                class_metadata!(self.module.arrays_nd, insert(key, (ranges, w)));
+                            }
                         }
                     }
                     _ => {}

@@ -4226,7 +4226,7 @@ pub struct Simulator {
     struct_capable_prop_names: std::cell::OnceCell<HashSet<String>>,
     /// See `struct_member_name_possible`.
     #[serde(skip)]
-    struct_typed_member_names: std::cell::OnceCell<HashSet<String>>,
+    struct_member_names: std::cell::OnceCell<(HashSet<String>, HashSet<String>)>,
     /// Member names that appear as dynamic/queue/associative members of a
     /// struct type a class property (or a type-parameter binding, which can
     /// only name a typedef) can resolve to — the cheap gate in front of
