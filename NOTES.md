@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A method formal whose type names an unpacked array, a
+  queue, a dynamic or an associative array (`typedef int row_t [3];`) keeps
+  its elements in every call (§6.18, §13.5). They read zero once the method
+  had been compiled, after some 30 calls.
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
