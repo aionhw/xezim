@@ -1553,7 +1553,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         self.params?
             .get(key.as_str())
-            .or_else(|| self.pkg_enum_consts.get(&key))
+            .or_else(|| self.pkg_enum_consts.and_then(|m| m.get(&key)))
             .filter(|v| !v.is_real)
             .cloned()
     }

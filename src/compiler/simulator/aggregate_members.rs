@@ -8741,6 +8741,7 @@ impl Simulator {
         let (base, indices) = Self::split_row_selects(cur);
         let leaf = Self::receiver_prop_name(&base)?;
         if indices.is_empty()
+            || !self.class_member_names().constant_arrays.contains(leaf)
             || !self
                 .module
                 .classes

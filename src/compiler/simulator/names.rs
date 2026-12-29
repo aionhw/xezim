@@ -49,7 +49,7 @@ pub struct NameMap {
     /// caller can tell the map is untouched since it last looked.
     generation: u64,
     /// Interface port prefixes share the actual instance's signal IDs.
-    interface_aliases: Option<Arc<(String, HashMap<String, String>)>>,
+    interface_aliases: Option<Arc<(String, HashMap<String, String>, u64)>>,
     /// Memoized `interface_id` answers: input name -> canonical resolved name,
     /// or None when no interface alias rewrites the name.
     interface_cache: Arc<std::sync::RwLock<HashMap<String, Option<String>>>>,
@@ -127,7 +127,18 @@ impl NameMap {
 
     pub fn set_interface_aliases(&mut self, top: String, aliases: HashMap<String, String>) {
         if !aliases.is_empty() {
-            self.interface_aliases = Some(Arc::new((top, aliases)));
+            // Only a prefix of the flat spelling can be an interface port.
+            // Also admit top-qualified names. Collisions just take the
+            // normal resolver path, including its cache and cycle checks.
+            let mut first = 0u64;
+            for name in aliases.keys().chain(std::iter::once(&top)) {
+                let Some(&byte) = name.as_bytes().first() else {
+                    first = u64::MAX;
+                    break;
+                };
+                first |= 1 << (byte % 64);
+            }
+            self.interface_aliases = Some(Arc::new((top, aliases, first)));
             if let Ok(mut g) = self.interface_cache.write() {
                 g.clear();
             }
@@ -311,7 +322,12 @@ impl NameMap {
 
     #[inline(never)]
     fn interface_id(&self, name: &str) -> Option<&usize> {
-        self.interface_aliases.as_ref()?;
+        let aliases = self.interface_aliases.as_ref()?;
+        if let Some(byte) = name.as_bytes().first()
+            && aliases.2 & (1 << (byte % 64)) == 0
+        {
+            return None;
+        }
         if let Ok(g) = self.interface_cache.read() {
             if let Some(res) = g.get(name) {
                 return match res {
@@ -827,8 +843,8 @@ mod tests {
 
     /// A subroutine call's own storage key (`@q#17`) is not kept in the
     /// interface-alias cache, which would otherwise grow by one entry per
-    /// call for the whole run; every other answer still is, and the lookups
-    /// return the same ids either way.
+    /// call for the whole run. A spelling with no possible alias prefix
+    /// also bypasses the cache, even when it is a plain identifier.
     #[test]
     fn call_storage_keys_stay_out_of_the_interface_cache() {
         let mut m = NameMap::default();
@@ -840,6 +856,8 @@ mod tests {
         m.set_interface_aliases("top".to_string(), aliases);
         assert_eq!(m.get("u.p.d"), Some(&0), "an aliased name resolves");
         assert_eq!(m.get("other"), None);
+        assert_eq!(m.get("top.u.p.d"), Some(&0));
+        assert_eq!(m.get("unrelated"), None);
         for k in 9..200 {
             assert_eq!(m.get(&format!("@q#{k}")), None);
             assert_eq!(m.get(&format!("@q#{k}[2]")), None);
@@ -847,7 +865,10 @@ mod tests {
         assert_eq!(m.get("@q#7"), Some(&1));
         assert_eq!(m.get("@q#8[0]"), Some(&2));
         let cache = m.interface_cache.read().unwrap();
-        assert!(cache.contains_key("u.p.d") && cache.contains_key("other"));
+        assert!(cache.contains_key("u.p.d"));
+        assert!(cache.contains_key("top.u.p.d"));
+        assert!(cache.contains_key("unrelated"));
+        assert!(!cache.contains_key("other"));
         assert!(
             cache.keys().all(|k| !k.starts_with('@')),
             "call storage keys were cached: {:?}",
