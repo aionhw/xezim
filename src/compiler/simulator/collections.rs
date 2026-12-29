@@ -6001,7 +6001,7 @@ impl Simulator {
     /// Record a local's declared shape under its storage name: a per-call
     /// key (`@l#n`) replaces any earlier one; a bare name never overrides a
     /// same-named module-scope collection's own shape.
-    fn register_local_shape(&mut self, name: &str, shape: CollShape) {
+    pub(super) fn register_local_shape(&mut self, name: &str, shape: CollShape) {
         // A one-dimensional local (`int q[$]`) has no rows to type.
         if shape.dims.len() < 2 {
             return;

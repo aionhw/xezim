@@ -296,3 +296,4 @@ mod push_row_sources;
 mod queue_element_semantics;
 mod queue_of_queues_concat;
 mod three_level_member_patterns;
+mod queue_of_struct_arrays;
