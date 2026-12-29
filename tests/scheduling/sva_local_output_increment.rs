@@ -33,7 +33,11 @@ fn increment_match_item_flows_out_of_a_local_output_formal() {
  sequence s(local output int x);
    ($rose(a), x = 1) ##1 (a, {item})[*0:$] ##1 !a;
  endsequence
- a1: assert property (@(posedge clk) $rose(a) |-> s(outv)) pc++; else fc++;
+ function void capture(int value); outv=value; endfunction
+ property p; int count;
+   @(posedge clk) $rose(a) |-> s(count) ##0 (1, capture(count));
+ endproperty
+ a1: assert property (p) pc++; else fc++;
  initial begin
    @(negedge clk); a = 1;
    repeat (3) @(negedge clk); a = 0;
@@ -56,7 +60,11 @@ fn sequential_increment_and_decrement_match_items_flow_out() {
  sequence s(local output int x);
    (b, x = 5) ##1 (b, x++) ##1 (b, ++x) ##1 (b, x--);
  endsequence
- a1: assert property (@(posedge clk) $rose(a) |-> s(outv)) pc++; else fc++;
+ function void capture(int value); outv=value; endfunction
+ property p; int count;
+   @(posedge clk) $rose(a) |-> s(count) ##0 (1, capture(count));
+ endproperty
+ a1: assert property (p) pc++; else fc++;
  initial begin
    @(negedge clk); a = 1;
    repeat (7) @(posedge clk); #1;
@@ -76,7 +84,11 @@ fn increment_match_item_flows_out_of_a_cover() {
  sequence s(local output int x);
    ($rose(a), x = 1) ##1 (a, x++)[*0:$] ##1 !a;
  endsequence
- c1: cover property (@(posedge clk) s(outv)) ncov++;
+ function void capture(int value); outv=value; endfunction
+ property p; int count;
+   @(posedge clk) $rose(a) ##0 s(count) ##0 (1, capture(count));
+ endproperty
+ c1: cover property (p) ncov++;
  initial begin
    @(negedge clk); a = 1;
    repeat (3) @(negedge clk); a = 0;
