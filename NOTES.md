@@ -12,6 +12,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   collection of its class with the same name (§23.9). In a parameterized
   class, and when another class or the module had a collection of that name
   too, writes to its members were lost and they read 0.
+- **Correctness** — Returning an unpacked struct directly from a class
+  property preserves its scalar fields alongside collection members, including
+  X and Z bits. Restoring a checkpoint keeps distinct captured values in
+  pending nonblocking assignments.
+
+- **Performance** — Compiled package functions can load parameters from
+  their declaring package. Compiled methods can call static functions with
+  fixed-width input arguments and resolve zero-argument calls through type
+  parameters. Calls that need reference writeback retain interpreter binding.
+
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
