@@ -136,6 +136,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `extends` clause, and class arguments that read parameters of the module, a
   string expression or a type are bound for each instance (xezim-core, §8.25,
   §23.9, §26.3). The class used its default.
+- An object of a class whose type argument is a typedef named through its
+  package (`G#(p::st)`) shares the statics of `G#(p::st)::` and of a typedef
+  of that specialization; it had a store of its own (§8.25, §26.3).
 - `$rose`, `$fell`, `$stable`, `$changed` and `$past` in procedural code
   follow a clock of their own of any form, such as `@(posedge ack iff en)`,
   a list or a clocking block, and work in a declaration, an immediate
