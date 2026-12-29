@@ -82,7 +82,7 @@ fn a_generated_mux_chain_settles() {
 fn a_generated_case_chain_settles() {
     let mux = "case (i) 0: m[0] = sel[0] ? q[0] : 0;
       default: m[i] = (sel[i] ? q[i] : 0) | m[i-1]; endcase";
-    chain("case", 4, 8, false, mux);
+    chain("case_chain", 4, 8, false, mux);
 }
 
 /// Only `w` changes, and only its own process drives it.
