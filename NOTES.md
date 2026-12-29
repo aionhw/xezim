@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Signal reads in RTL and memory models skip redundant
+  function and class parameter lookups. Unqualified names still resolve
+  in the active instance (§23.8).
+
 - **Performance** — Repeated class construction reuses property width and
   base constructor checks. Classes without a base or property initializers
   avoid building an initialization list for every object (§8.7).

@@ -1331,6 +1331,9 @@ impl Simulator {
     }
 
     pub(super) fn resolve_value_param_in_current(&mut self, name: &str) -> Option<Value> {
+        // Ordinary RTL reads have no specialization. Avoid allocating a
+        // recursion-guard key for every such signal or memory address.
+        self.current_spec.as_ref()?;
         // Cycle guard: a value param's specialization argument can itself
         // be a bare name that resolves back into value-param resolution for
         // the same class/specialization (e.g. class factories, where a
