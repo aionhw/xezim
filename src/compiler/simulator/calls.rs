@@ -117,7 +117,7 @@ impl Simulator {
 
     /// Run static method `method` of class `base` in specialization `sig`
     /// (none when empty), with the specialization's statics in place.
-    fn exec_static_in_spec(
+    pub(super) fn exec_static_in_spec(
         &mut self,
         base: &str,
         sig: String,

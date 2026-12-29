@@ -4,6 +4,23 @@ use super::*;
 use super::instructions::RangeSelectData;
 
 impl<'a> BytecodeCompiler<'a> {
+    /// §8.23: global declarations are shared, but shadowing depends
+    /// on the method. Free functions cannot resolve module aliases in
+    /// a caller's specialization.
+    pub(super) fn is_static_receiver(&self, name: &str) -> bool {
+        let Some(class) = self.method_class.as_deref() else {
+            return false;
+        };
+        (self.scope_static_receivers.contains(name)
+            || self.classes.is_some_and(|classes| classes.contains_key(name))
+            || (!class.starts_with("__free_fn__")
+                && matches!(self.typedef_types.and_then(|types| types.get(name)),
+                    Some(crate::ast::types::DataType::TypeReference { .. }))))
+            && !self.class_shadow_names.contains(name)
+            && !self.bare_member_names.contains(name)
+            && !self.signal_name_to_id.contains_key(name)
+    }
+
     /// Compile whole unpacked-struct `==`, `!=`, `===`, `!==` leaf-by-leaf.
     /// Returns `None` if neither side names a registered unpacked struct,
     /// `Some(Some(reg))` on success, or `Some(None)` (after bailing) when an
@@ -142,7 +159,7 @@ impl<'a> BytecodeCompiler<'a> {
         // does, rather than reading a class-scope name.
         if !matches!(expr.kind, ExprKind::Call(_))
             && let Some((prefix, _)) = crate::compiler::simulator::Simulator::typed_ctor_call(expr)
-            && self.scope_static_receivers.contains(prefix)
+            && self.is_static_receiver(prefix)
         {
             let call = Expression::new(
                 ExprKind::Call(Box::new(CallData {
@@ -538,7 +555,7 @@ impl<'a> BytecodeCompiler<'a> {
                     && hier.path.iter().all(|seg| seg.selects.is_empty())
                 {
                     let key = format!("{}::{}", hier.path[0].name.name, hier.path[1].name.name);
-                    if let Some(v) = self.pkg_enum_consts.get(&key).cloned() {
+                    if let Some(v) = self.pkg_enum_consts.and_then(|m| m.get(&key)).cloned() {
                         let r = self.alloc_reg();
                         self.emit(Insn::LoadConst(r, Box::new(v)));
                         return Some(r);
@@ -3084,7 +3101,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // §21.3.3 `$sformatf` with a LITERAL template and specs the
                 // native filler covers exactly — parsed once here, filled
                 // from register Values at exec. Anything else (non-literal
-                // fmt, %t/%p/%m/…, arg-count mismatch) keeps the AST path.
+                // fmt, %t/%p/…, arg-count mismatch) keeps the AST path.
                 "$urandom" if self.method_mode && args.is_empty() => {
                     let dest = self.alloc_reg();
                     self.emit(Insn::Urandom(dest));
@@ -3093,7 +3110,7 @@ impl<'a> BytecodeCompiler<'a> {
                 "$sformatf" | "$psprintf" => {
                     let mut native: Option<(Vec<FmtSeg>, Vec<RegId>)> = None;
                     if let Some(ExprKind::StringLiteral(fmt)) = args.first().map(|a| &a.kind) {
-                        if let Some((segs, nargs)) = Self::parse_format_template(fmt) {
+                        if let Some((segs, nargs)) = self.parse_format_template(fmt) {
                             if nargs == args.len() - 1 {
                                 let start = self.insns.len();
                                 let start_reg = self.next_reg;
@@ -3527,6 +3544,21 @@ impl<'a> BytecodeCompiler<'a> {
                 // the time unit of the executing scope, which the runtime
                 // knows (the interpreter's own read); a read with arguments
                 // stays on the interpreter.
+                "$__xz_time_at" | "$__xz_stime_at" | "$__xz_realtime_at"
+                    if self.method_mode && args.len() == 1 =>
+                {
+                    // Elaboration attaches the lexical unit as a real literal.
+                    let ExprKind::Number(n) = &args[0].kind else { return None };
+                    let crate::ast::expr::NumberLiteral::Real(unit) = **n else { return None };
+                    let kind = match name.as_str() {
+                        "$__xz_time_at" => TimeReadKind::Time,
+                        "$__xz_stime_at" => TimeReadKind::STime,
+                        _ => TimeReadKind::RealTime,
+                    };
+                    let r = self.alloc_reg();
+                    self.emit(Insn::ScopedTime(r, kind, unit as i32));
+                    Some(r)
+                }
                 "$time" | "$stime" | "$realtime" if args.is_empty() => {
                     let kind = match name.as_str() {
                         "$time" => TimeReadKind::Time,
@@ -3825,7 +3857,7 @@ impl<'a> BytecodeCompiler<'a> {
                     && h.path[0].selects.is_empty()
                 {
                     let key = format!("{}::{}", h.path[0].name.name, member.name);
-                    if let Some(v) = self.pkg_enum_consts.get(&key).cloned() {
+                    if let Some(v) = self.pkg_enum_consts.and_then(|m| m.get(&key)).cloned() {
                         let r = self.alloc_reg();
                         self.emit(Insn::LoadConst(r, Box::new(v)));
                         return Some(r);
@@ -4836,9 +4868,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // stale spec (the `uvm_report_server::get_server()`
                     // string corruption), so for a free function the
                     // simulator admits only elaborated class names here.
-                    && self
-                        .scope_static_receivers
-                        .contains(h.path[0].name.name.as_str())
+                    && self.is_static_receiver(h.path[0].name.name.as_str())
                     && !args.iter().any(arg_could_be_ref_bound)
                 {let (_rx, member) = (&bx_member_access8.expr, &bx_member_access8.member);
                     let call_start = self.insns.len();
@@ -5577,22 +5607,38 @@ impl BytecodeCompiler<'_> {
 
 impl BytecodeCompiler<'_> {
     /// §8.10, §8.23. Keep explicit class calls on the VM when the
-    /// arguments can be passed by value. The enclosing call checkpoint
+    /// arguments are values or live instance properties. The call checkpoint
     /// rolls back all argument instructions if any operand declines.
     fn compile_scoped_static(&mut self, func: &Expression, args: &[Expression]) -> Option<RegId> {
         if !self.method_mode || !self.inlining_stack.is_empty() {
             return None;
         }
-        let (class, method) = match &func.kind {
+        use crate::ast::types::DataType;
+        let (class, receiver, method) = match &func.kind {
             ExprKind::MemberAccess(m) if m.scoped => {
-                let ExprKind::Ident(h) = &m.expr.kind else {
+                let (base, receiver) = match &m.expr.kind {
+                    ExprKind::MemberAccess(a) if a.scoped => (
+                        &a.expr.kind,
+                        StaticReceiver::MemberTypedef(a.member.name.as_str().into()),
+                    ),
+                    ExprKind::Specialization(spec)
+                        if !spec.type_args_text.is_empty() =>
+                    {
+                        (
+                            &spec.base.kind,
+                            StaticReceiver::Specialized(spec.type_args_text.as_str().into()),
+                        )
+                    }
+                    other => (other, StaticReceiver::Plain),
+                };
+                let ExprKind::Ident(h) = base else {
                     return None;
                 };
                 let [c] = h.path.as_slice() else { return None };
                 if h.root.is_some() || !c.selects.is_empty() {
                     return None;
                 }
-                (&c.name.name, &m.member.name)
+                (&c.name.name, receiver, &m.member.name)
             }
             ExprKind::Ident(h) if h.root.is_none() => {
                 let [c, m] = h.path.as_slice() else {
@@ -5601,11 +5647,11 @@ impl BytecodeCompiler<'_> {
                 if !m.scoped || !c.selects.is_empty() || !m.selects.is_empty() {
                     return None;
                 }
-                (&c.name.name, &m.name.name)
+                (&c.name.name, StaticReceiver::Plain, &m.name.name)
             }
             _ => return None,
         };
-        if !self.scope_static_receivers.contains(class)
+        if !self.is_static_receiver(class)
             || self.local_var_regs.contains_key(class)
             || self.local_array_regs.contains_key(class)
             || class.contains("::")
@@ -5622,28 +5668,113 @@ impl BytecodeCompiler<'_> {
             // A type parameter is resolved at execution in the active
             // specialization. No class of the same spelling may take the
             // direct call path, and no argument can need a live alias.
-            if !args.is_empty() || classes.contains_key(class) {
+            if !matches!(receiver, StaticReceiver::Plain)
+                || !args.is_empty()
+                || classes.contains_key(class)
+            {
                 return None;
             }
             &[][..]
         } else {
-            let cd = classes.get(class)?;
-            if !cd.static_methods.contains(method)
-                || !cd.type_param_names.is_empty()
-                || !cd.param_order.is_empty()
-            {
+            // A typedef in the caller may point at a specialization
+            // containing the caller's own parameters. Check its declaration
+            // here but resolve its arguments in the active frame.
+            let owner = if let Some(owner) = classes.get(class) {
+                if !matches!(receiver, StaticReceiver::Specialized(_))
+                    && (!owner.param_order.is_empty() || !owner.type_param_names.is_empty())
+                {
+                    return None;
+                }
+                owner
+            } else {
+                if !matches!(receiver, StaticReceiver::Plain) {
+                    return None;
+                }
+                let DataType::TypeReference { name, dimensions, .. } =
+                    caller?.typedef_targets.get(class)?
+                else {
+                    return None;
+                };
+                if !dimensions.is_empty() || !name.scopes.is_empty() {
+                    return None;
+                }
+                classes.get(&name.name.name)?
+            };
+            // §6.18: validate the target's declaration, but leave the
+            // specialization and its static storage to the runtime.
+            let cd = if let StaticReceiver::MemberTypedef(alias) = &receiver {
+                let alias = alias.as_ref();
+                let DataType::TypeReference {
+                    name,
+                    dimensions,
+                    type_args,
+                    ..
+                } = owner.typedef_targets.get(alias)?
+                else {
+                    return None;
+                };
+                if classes.contains_key(alias)
+                    || !dimensions.is_empty()
+                    || !name.scopes.is_empty()
+                    || type_args.is_empty()
+                {
+                    return None;
+                }
+                classes.get(&name.name.name)?
+            } else {
+                owner
+            };
+            if !cd.static_methods.contains(method) {
                 return None;
             }
             let crate::ast::decl::ClassMethodKind::Function(f) = &cd.methods.get(method)?.kind
             else {
                 return None;
             };
-            if f.ports.len() != args.len()
+            // §13.5.2: a ref formal must alias its actual throughout the
+            // call. Keep bare instance properties in the caller frame and
+            // let the shared binder resolve them before entering the callee.
+            if let StaticReceiver::Specialized(text) = &receiver
+                && f.ports.iter().any(|p| p.direction == crate::ast::types::PortDirection::Ref)
+            {
+                use crate::ast::types::PortDirection;
+                let caller = caller?;
+                if args.len() != f.ports.len()
+                    || f.ports.iter().any(|p| !p.dimensions.is_empty()
+                        || !matches!(p.direction, PortDirection::Ref | PortDirection::Input))
+                {
+                    return None;
+                }
+                let mut members = Vec::with_capacity(args.len());
+                for arg in args {
+                    let name = self.loop_collection_name(arg)?;
+                    if self.method_bound_names.contains(name)
+                        || !caller.property_types.contains_key(name)
+                        || caller.static_properties.contains(name)
+                        || caller.prop_coll_shapes.contains_key(name)
+                        || caller.queue_property_names.contains(name)
+                    {
+                        return None;
+                    }
+                    members.push(Name(name.into()));
+                }
+                let dest = self.alloc_reg();
+                let mut data = CallStaticScopedData::boxed(
+                    dest,
+                    Box::new(NamePair(class.as_str().into(), method.as_str().into())),
+                    dest,
+                    0,
+                );
+                data.receiver = StaticReceiver::SpecializedMembers(text.clone(), members.into());
+                self.emit(Insn::CallStaticScoped(data));
+                return Some(dest);
+            }
+            if args.len() > f.ports.len()
                 || f.ports.iter().any(|p| {
                     p.direction != crate::ast::types::PortDirection::Input
                         || !p.dimensions.is_empty()
-                        || !crate::compiler::simulator::Simulator::actual_ctx_fixed(p)
                 })
+                || f.ports[args.len()..].iter().any(|p| p.default.is_none())
                 || self.call_has_coll_formal_actual(func, args)
             {
                 return None;
@@ -5659,25 +5790,38 @@ impl BytecodeCompiler<'_> {
         }
         for (i, arg) in args.iter().enumerate() {
             // §13.5.1: size arithmetic and unbased literals at the formal width.
-            let width = self.port_effective_width(ports, i, Some(class));
+            // A class input passes the object handle by value. An
+            // integral resize would change its identity.
+            let is_handle = matches!(&ports[i].data_type,
+                DataType::TypeReference { name, dimensions, type_args, .. }
+                    if dimensions.is_empty() && type_args.is_empty()
+                        && name.scopes.is_empty() && classes.contains_key(&name.name.name)
+                        && (matches!(arg.kind, ExprKind::This | ExprKind::Null)
+                            || self.method_handle_chain_class(arg).is_some()));
+            let width = if is_handle || Self::dt_is_string(&ports[i].data_type) {
+                0
+            } else if crate::compiler::simulator::Simulator::actual_ctx_fixed(&ports[i]) {
+                self.port_effective_width(ports, i, Some(class))
+            } else {
+                return None;
+            };
             let r = self.compile_expr(arg, width)?;
             let slot = (start as usize + i) as RegId;
             self.emit(Insn::Move(slot, r));
             // Materialize a one-bit fill before the dispatcher converts
             // the slot to a sized literal (§5.7.1).
-            if Self::case_fill(arg).is_some() {
+            if width != 0 && Self::case_fill(arg).is_some() {
                 self.emit(Insn::Resize(slot, width));
             }
         }
-        self.emit(Insn::CallStaticScoped(CallStaticScopedData::boxed(
+        let mut data = CallStaticScopedData::boxed(
             dest,
-            Box::new(NamePair(
-                class.clone().into_boxed_str(),
-                method.clone().into_boxed_str(),
-            )),
+            Box::new(NamePair(class.as_str().into(), method.as_str().into())),
             start,
             args.len() as u32,
-        )));
+        );
+        data.receiver = receiver;
+        self.emit(Insn::CallStaticScoped(data));
         Some(dest)
     }
 
