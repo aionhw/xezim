@@ -3703,6 +3703,24 @@ impl Simulator {
         constraints.iter().any(|con| con.items.iter().any(contains))
     }
 
+    /// §18.5.13 (Fig. 18-3): evaluate a constraint guard, returning
+    /// `None` for ERROR. A subexpression that errors (a read through a
+    /// null handle) makes the guard ERROR unless a definite operand
+    /// overrides it — FALSE && ERROR is FALSE and TRUE || ERROR is TRUE,
+    /// while FALSE || ERROR, TRUE && ERROR and !ERROR are ERROR. The
+    /// errored subexpression evaluates to x, so the x-propagation of
+    /// `&&`/`||`/`!` already yields a definite value exactly in the
+    /// override cases; ERROR is an errored evaluation whose result is
+    /// still unknown.
+    pub(super) fn eval_constraint_guard(&mut self, condition: &Expression) -> Option<bool> {
+        let errors_before = self.null_deref_errors;
+        let value = self.eval_expr(condition);
+        if self.null_deref_errors != errors_before && value.has_xz() {
+            return None;
+        }
+        Some(value.is_true())
+    }
+
     pub(super) fn rand_item_accept(
         &mut self,
         handle: usize,
@@ -3727,7 +3745,11 @@ impl Simulator {
                 else_item,
                 ..
             } => {
-                return if self.eval_expr(condition).is_true() {
+                // §18.5.13: an ERROR guard fails the constraint.
+                let Some(guard) = self.eval_constraint_guard(condition) else {
+                    return false;
+                };
+                return if guard {
                     self.rand_item_accept(handle, then_item, rand_colls, fe_failed)
                 } else {
                     else_item.as_ref().is_none_or(|item| {
@@ -3740,7 +3762,12 @@ impl Simulator {
                 constraint,
                 ..
             } => {
-                return !self.eval_expr(condition).is_true()
+                // §18.5.13: an ERROR guard fails the constraint; it does
+                // not make the implication vacuously true.
+                let Some(guard) = self.eval_constraint_guard(condition) else {
+                    return false;
+                };
+                return !guard
                     || self.rand_item_accept(handle, constraint, rand_colls, fe_failed);
             }
             _ => {}

@@ -2042,6 +2042,7 @@ impl Simulator {
             || !self.local_stack.is_empty();
         let key = format!("{}.{}", vname, prop);
         if in_method {
+            self.null_deref_errors += 1;
             if self.reported_null_derefs.insert(key.clone()) {
                 let m = format!(
                     "[xezim][error] null object dereference: '{}' read through \
