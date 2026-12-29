@@ -18,6 +18,7 @@ mod array_query_of_declared_variable;
 mod array_query_packed_element_select;
 mod array_read_unknown_index_is_x;
 mod ascending_indexed_part_select;
+mod reversed_part_select;
 mod assoc_of_queue_enumeration;
 mod bits_builtin_type_in_instance;
 mod bits_of_signal_in_const_expr;
