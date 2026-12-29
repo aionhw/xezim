@@ -2179,6 +2179,81 @@ impl Simulator {
             .unwrap_or(sub)
     }
 
+    /// `carry_spec_arg_names` for a specialization `head#(args)tail`, with
+    /// each argument that names a bound parameter folded to its value:
+    /// `H#(U + 1)` with `U` = 6 is `H#(7)` (§8.25), at any depth.
+    fn bind_nested_spec_args(
+        &self,
+        arg: &str,
+        carried: &std::collections::HashMap<String, String>,
+    ) -> String {
+        // The first `#(` outside a string, and its closing parenthesis.
+        let (mut open, mut close) = (None, None);
+        let (mut depth, mut in_string, mut prev) = (0usize, false, ' ');
+        for (i, c) in arg.char_indices() {
+            match c {
+                '"' if prev != '\\' => in_string = !in_string,
+                '(' if !in_string => {
+                    if open.is_none() && prev == '#' {
+                        open = Some(i + 1);
+                        depth = 0;
+                    }
+                    depth += 1;
+                }
+                ')' if !in_string => {
+                    depth = depth.saturating_sub(1);
+                    if open.is_some() && depth == 0 {
+                        close = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            prev = c;
+        }
+        let (Some(open), Some(close)) = (open, close) else {
+            return arg.to_string();
+        };
+        let (head, args) = (&arg[..open], &arg[open..close]);
+        // `C#(U)::D#(U)`: the rest may hold another list.
+        let tail = self.bind_nested_spec_args(&arg[close..], carried);
+        let bound: Vec<String> = Self::split_spec_args(args)
+            .iter()
+            .map(|a| {
+                let a = a.trim();
+                if let Some((name, value)) = Self::named_spec_arg(a) {
+                    let value = self.bind_nested_spec_arg(value, carried);
+                    return format!(".{name}({value})");
+                }
+                self.bind_nested_spec_arg(a, carried)
+            })
+            .collect();
+        format!("{head}{}{tail}", bound.join(","))
+    }
+
+    fn bind_nested_spec_arg(
+        &self,
+        arg: &str,
+        carried: &std::collections::HashMap<String, String>,
+    ) -> String {
+        if arg.contains("#(") {
+            return self.bind_nested_spec_args(arg, carried);
+        }
+        // The text of a string names no parameter.
+        if arg.contains('"') {
+            return arg.to_string();
+        }
+        // One pass over the names, as in a list of one argument.
+        let list = Self::carry_spec_arg_names(&format!("#({arg})"), carried);
+        let bound = &list[2..list.len() - 1];
+        if bound == arg {
+            return arg.to_string();
+        }
+        self.fold_vector_frag_ranges(bound)
+            .or_else(|| self.fold_const_spec_text(bound))
+            .unwrap_or_else(|| bound.to_string())
+    }
+
     /// §8.25: the `i`th argument `arg` of `cd`'s `extends` clause, not a bare
     /// parameter name, with the parameters of `cd` bound. `extends B #(U + 1)`
     /// names the specialization by its value. A form without a text
@@ -2191,7 +2266,7 @@ impl Simulator {
         carried: &std::collections::HashMap<String, String>,
     ) -> String {
         if arg.contains("#(") {
-            return Self::carry_spec_arg_names(arg, carried);
+            return self.bind_nested_spec_args(arg, carried);
         }
         if arg == "<unknown>"
             && cd.extends_args.len() == cd.extends_type_args.len()
@@ -2313,7 +2388,15 @@ impl Simulator {
                 if !has_proj && cd.extends_args.len() == cd.extends_type_args.len() {
                     cd.extends_args
                         .iter()
-                        .map(|e| {
+                        .zip(&cd.extends_type_args)
+                        .map(|(e, text)| {
+                            // A parameter inside a nested `#(...)`.
+                            if text.contains("#(") && !text.contains("<unknown>") {
+                                let bound = self.bind_nested_spec_args(text, &bindings);
+                                if bound != *text {
+                                    return bound;
+                                }
+                            }
                             if let crate::ast::expr::ExprKind::Ident(h) = &e.kind {
                                 if h.path.len() == 1 && h.path[0].selects.is_empty() {
                                     return name_arg(&h.path[0].name.name);
@@ -2353,6 +2436,8 @@ impl Simulator {
                             && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
                         v.push(if is_name {
                             name_arg(t)
+                        } else if t.contains("#(") {
+                            self.bind_nested_spec_args(t, &bindings)
                         } else {
                             self.bind_extends_expr(cd, t, &bindings)
                         });

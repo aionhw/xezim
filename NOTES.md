@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- A computed argument nested in the type argument of a base class
+  (`class M #(int U) extends B#(H#(U + 1))`) is folded, so `M#(6)` and the
+  classes that extend it share the statics of `B#(H#(7))`, and `T::n` in `B`
+  is that of `H#(7)`; each had a store of its own (§8.13, §8.25).
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
