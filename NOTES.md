@@ -796,6 +796,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through the callback queue (§38.36.2).
 - Extend the worker callback queue to future timed callbacks, next-time
   callbacks and registrations that only need handle metadata (§38.36).
+- `u.cfg.vif.data` reads and writes through the virtual interface of an object
+  that the instance `u` holds, also for an array of objects (§23.6, §25.9). The
+  assignment `u.cfg.vif = bus` bound nothing.
 - Validate same-slot timer registrations from workers against the published
   slot-start and read-only phase (§38.36.2).
 - Answer VPI worker queries for the simulator arguments and module default
