@@ -7312,6 +7312,92 @@ impl Simulator {
         types: &mut Vec<(u32, bool, bool)>,
     ) {
         let span = e.span;
+        // §16.5.1: when a past value of an automatic variable is referenced
+        // by a sampled value function, the current value is taken instead.
+        // The captured slot has no sample history, so `$past(av)` read the
+        // default value; rewrite it (and the edge functions, whose past
+        // and current samples then coincide) before capturing.
+        if let ExprKind::SystemCall(call) = &e.kind
+            && matches!(
+                call.name.as_str(),
+                "$past" | "$rose" | "$fell" | "$stable" | "$changed"
+            )
+            && let Some(operand) = call.args.first().cloned()
+        {
+            let call_name = call.name.clone();
+            let call_args = call.args.clone();
+            let is_auto = |n: &str| {
+                self.local_stack
+                    .last()
+                    .is_some_and(|m| m.contains_key(n))
+            };
+            let mut names: Vec<String> = Vec::new();
+            super::elaborate::for_each_sub_expr(&operand, &mut |x| {
+                if let ExprKind::Ident(h) = &x.kind
+                    && h.root.is_none()
+                    && h.path.len() == 1
+                {
+                    names.push(h.path[0].name.name.clone());
+                }
+            });
+            let bit = |v: &str| {
+                Expression::new(
+                    ExprKind::Number(Box::new(NumberLiteral::Integer {
+                        size: Some(1),
+                        signed: false,
+                        base: NumberBase::Decimal,
+                        value: v.to_string(),
+                        cached_val: crate::ast::cache::LiteralCache::new(None),
+                    })),
+                    span,
+                )
+            };
+            if !names.is_empty() && names.iter().all(|n| is_auto(n)) {
+                *e = match call_name.as_str() {
+                    "$past" => operand,
+                    "$stable" => bit("1"),
+                    _ => bit("0"),
+                };
+                self.sva_capture_proc_locals(e, captured, init, types);
+                return;
+            }
+            // `$past(b[i])` with automatic `i`: the index is current, the
+            // indexed value is past — `$past(b)[i]`.
+            if call_name == "$past"
+                && let ExprKind::Index { expr, index } = &operand.kind
+            {
+                let base = (**expr).clone();
+                let index = (**index).clone();
+                let mut idx_names: Vec<String> = Vec::new();
+                super::elaborate::for_each_sub_expr(&index, &mut |x| {
+                    if let ExprKind::Ident(h) = &x.kind
+                        && h.root.is_none()
+                        && h.path.len() == 1
+                    {
+                        idx_names.push(h.path[0].name.name.clone());
+                    }
+                });
+                if !idx_names.is_empty() && idx_names.iter().all(|n| is_auto(n)) {
+                    let mut args = call_args;
+                    args[0] = base;
+                    *e = Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(Expression::new(
+                                ExprKind::SystemCall(Box::new(SystemCallData {
+                                    name: "$past".to_string(),
+                                    args,
+                                })),
+                                span,
+                            )),
+                            index: Box::new(index),
+                        },
+                        span,
+                    );
+                    self.sva_capture_proc_locals(e, captured, init, types);
+                    return;
+                }
+            }
+        }
         match &mut e.kind {
             ExprKind::Ident(h) => {
                 if h.root.is_some() || h.path.len() != 1 {

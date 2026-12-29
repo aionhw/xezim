@@ -12,6 +12,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
   accumulating-variable counting idiom keeps its count.
+- **Correctness** — `$past` of an automatic variable in a procedural
+  concurrent assertion is its current value, and `$past(b[i])` with an
+  automatic index reads the past value of `b` at that index (§16.5.1).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
