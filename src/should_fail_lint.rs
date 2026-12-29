@@ -6621,13 +6621,51 @@ fn let_is_provably_1bit_scalar<'a>(
         return false;
     }
     let seg = &h.path[0];
-    let Some((dt, dims)) = var_types.get(seg.name.name.as_str()).copied() else {
+    let vname = seg.name.name.as_str();
+    let Some((dt, dims)) = var_types.get(vname).copied() else {
         return false;
     };
     if seg.selects.len() != dims {
         return false;
     }
-    let resolved = let_resolve_typedef(dt, local_tds, unit_tds, elab);
+    if elab.queue_vars.contains(vname)
+        || elab.dynamic_arrays.contains(vname)
+        || elab.associative_arrays.contains_key(vname)
+        || elab.arrays.contains_key(vname)
+        || elab.arrays_2d.contains_key(vname)
+        || elab.arrays_nd.contains_key(vname)
+    {
+        return false;
+    }
+    let mut cur = dt;
+    for _ in 0..16 {
+        let DataType::TypeReference {
+            name, dimensions, ..
+        } = cur
+        else {
+            break;
+        };
+        if !dimensions.is_empty()
+            || elab.typedef_unpacked_dims.contains_key(&name.name.name)
+            || elab.typedef_unpacked_dims.contains_key(&name.qualified())
+        {
+            return false;
+        }
+        let next = if name.scopes.is_empty() {
+            local_tds
+                .get(name.name.name.as_str())
+                .copied()
+                .or_else(|| unit_tds.get(name.name.name.as_str()).copied())
+                .or_else(|| elab.typedef_types.get(&name.name.name))
+        } else {
+            elab.typedef_types.get(&name.qualified())
+        };
+        match next {
+            Some(t) => cur = t,
+            None => break,
+        }
+    }
+    let resolved = let_resolve_typedef(cur, local_tds, unit_tds, elab);
     match resolved {
         DataType::IntegerVector { dimensions, .. }
         | DataType::Implicit { dimensions, .. } => dimensions.is_empty(),
@@ -6764,6 +6802,9 @@ fn check_let_legality<'a>(
                                 ctx.classes,
                                 ctx.elab,
                             )
+                            && !(sc.args[0].span != x.span
+                                && matches!(formal_cat, LetValCat::Integral)
+                                && matches!(actual_cat, LetValCat::Class(_)))
                             && !let_is_cast_compatible(formal_cat, actual_cat, ctx.classes)
                         {
                             errs.push(xezim_core::elaborate::span_error_of(
