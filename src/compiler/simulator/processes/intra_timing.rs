@@ -864,7 +864,8 @@ impl Simulator {
 
     /// §7.2.1, §10.4.2: the value of `lvalue <= rvalue` read now, when the
     /// target is an unpacked struct with queue, dynamic or associative
-    /// members, or an array of them: a pattern of the captured members and the
+    /// members, an array of them, or a struct in a static collection of a
+    /// class: a pattern of the captured members and the
     /// statement that frees them. `None`, with nothing read, for another target.
     pub(in crate::compiler::simulator) fn capture_nba_struct(
         &mut self,
@@ -873,13 +874,16 @@ impl Simulator {
     ) -> Option<(Expression, Option<Statement>)> {
         // §7.2, §10.4.2: a nested struct in an object has no value of its own
         // to schedule, with or without collection members.
-        let nested = self.class_nested_struct_read(lvalue);
+        // Nor has an element of a static collection (§8.9).
+        let nested = self
+            .class_nested_struct_read(lvalue)
+            .or_else(|| self.static_collection_struct_elem(lvalue));
         if nested.is_none() && !self.struct_colls_possible() {
             return None;
         }
         let whole = nested.is_some();
         let in_object = !self.no_class_objects() && self.chain_may_name_struct_prop(lvalue);
-        if !in_object && !self.root_may_hold_struct(lvalue) {
+        if !whole && !in_object && !self.root_may_hold_struct(lvalue) {
             return None;
         }
         let mut target = nested;

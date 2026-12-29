@@ -207,6 +207,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Copying a whole unpacked struct out of a class object (`v = c.s`,
   `v = c.arr[1]`, `v = c.s.inner`, `return s`) copies its queue, dynamic
   and associative array members. The target kept its old contents (§7.2.1, §7.6).
+- A whole struct assigned with `<=` to an element of a static queue, dynamic or
+  associative array of a class (`C::q[0] <= v`) is stored. It was dropped, and
+  a pattern for an element of a static dynamic array of structs with queue
+  members (`C::d[0] = '{1, '{2, 3}}`) stored wrong values (§8.9, §10.4.2).
 - A nonblocking assignment of a whole unpacked struct (`v <= w`, `c.s <= v`,
   `v <= f()`) updates its queue, dynamic and associative array members, with
   the values they had when the statement ran (§7.2.1, §10.4.2).
