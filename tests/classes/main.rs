@@ -687,6 +687,7 @@ mod static_routine_handle_array_s3;
 mod randc_joint_solve_s4;
 
 mod class_string_queue_concatenation;
+mod undeclared_types_in_every_declaration;
 
 mod class_queue_empty_pattern_through_handle;
 
