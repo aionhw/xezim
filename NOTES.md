@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Direct signal copies and fanout connections skip
+  unnecessary lookups during combinational settling, including in designs
+  with large compiled blocks.
+
 - **Performance** — Partial nonblocking assignments build and merge write
   masks in 64-bit chunks. Unselected bits keep their live values when the
   assignment commits (§10.4.2).
