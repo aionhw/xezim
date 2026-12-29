@@ -350,6 +350,13 @@ impl PatternTypeResolver for PlanBuildResolver<'_> {
     fn expr_type(&mut self, e: &Expression) -> Option<DataType> {
         self.sim.expr_type(e)
     }
+
+    fn typedef_unpacked(
+        &mut self,
+        name: &TypeName,
+    ) -> Option<(Vec<crate::ast::types::UnpackedDimension>, DataType)> {
+        self.sim.typedef_unpacked(name)
+    }
 }
 
 impl PatternTypeResolver for Simulator {
@@ -390,8 +397,74 @@ impl PatternTypeResolver for Simulator {
                 .param_decl_type(e)
                 .or_else(|| self.lvalue_pattern_type(e)),
             ExprKind::Index { .. } => self.lvalue_pattern_type(e),
+            // §6.24.1: a size cast's self-determined type is a packed
+            // vector of the cast size, bit elements when the operand is
+            // 2-state and logic otherwise, signedness passing through.
+            ExprKind::SystemCall(call) if call.name == "$__xz_size_cast" && call.args.len() == 2 => {
+                let n = super::elaborate::const_eval_i64_with_params(
+                    &call.args[0],
+                    Some(&self.module.parameters),
+                )?;
+                if n <= 0 {
+                    return None;
+                }
+                let (two_state, signed) = self.operand_state_signing(&call.args[1])?;
+                let kind = if two_state {
+                    IntegerVectorType::Bit
+                } else {
+                    IntegerVectorType::Logic
+                };
+                let mut dt =
+                    packed_assignment_pattern_plan::packed_dims_vector(kind, &[(n - 1, 0)]);
+                if signed && let DataType::IntegerVector { signing, .. } = &mut dt {
+                    *signing = Some(crate::ast::types::Signing::Signed);
+                }
+                Some(dt)
+            }
             _ => None,
         }
+    }
+
+    fn typedef_unpacked(
+        &mut self,
+        name: &TypeName,
+    ) -> Option<(Vec<crate::ast::types::UnpackedDimension>, DataType)> {
+        // Resolve the dims-table key the way `pattern_typedef_elem_type`
+        // does: a bare name declared in a nested scope is keyed scoped.
+        let dims = if name.has_scope() {
+            self.typedef_unpacked_dims_of(&name.qualified()).cloned()
+        } else if let Some(d) = self.typedef_unpacked_dims_of(&name.name.name) {
+            Some(d.clone())
+        } else {
+            self.lookup_hint_scoped_typedef(&name.name.name)
+                .and_then(|(scoped_key, _)| {
+                    self.typedef_unpacked_dims_of(&scoped_key).cloned()
+                })
+        };
+        if let Some(dims) = dims.filter(|d| !d.is_empty())
+            && let Some(elem) = self.pattern_typedef_elem_type(name)
+        {
+            return Some((dims, elem));
+        }
+        // A bare type literal (`type(MD_ARY)`) may carry no scope hint:
+        // a unique scoped table entry for the leaf name still identifies
+        // the typedef and its dimensions.
+        let leaf = &name.name.name;
+        let mut hits = self
+            .module
+            .typedef_unpacked_dims
+            .iter()
+            .filter(|(k, d)| {
+                !d.is_empty()
+                    && (k.rsplit('.').next() == Some(leaf.as_str())
+                        || k.rsplit("::").next() == Some(leaf.as_str()))
+            });
+        let (key, dims) = hits.next()?;
+        if hits.next().is_some() {
+            return None;
+        }
+        let elem = self.module.typedef_types.get(key)?.clone();
+        Some((dims.clone(), elem))
     }
 }
 
@@ -560,13 +633,118 @@ impl Simulator {
         Some(self.exec_packed_assignment_pattern_plan(&plan))
     }
 
-    pub(super) fn type_operator_operand(&mut self, expr: &Expression) -> Option<DataType> {
+    /// The type a `type(...)` operand refers to (§6.23), with the
+    /// declarator unpacked dimensions of a bare variable: §6.22.1(f)
+    /// matching distinguishes array kind and fixed bounds, which the
+    /// element type `expr_type` returns for a pattern target would lose.
+    pub(super) fn type_operator_operand(
+        &mut self,
+        expr: &Expression,
+    ) -> Option<(DataType, Vec<(i64, i64)>)> {
         let ExprKind::SystemCall(call) = &expr.kind else { return None };
         if call.name != "$__xz_type_op" { return None; }
         let arg = call.args.first()?;
         match &arg.kind {
-            ExprKind::TypeLiteral(dt) => Some((**dt).clone()),
-            _ => self.expr_type(arg),
+            ExprKind::TypeLiteral(dt) => Some(((**dt).clone(), Vec::new())),
+            ExprKind::Ident(h) if h.path.iter().all(|seg| seg.selects.is_empty()) => {
+                let name = self.resolve_hier_name(h).into_owned();
+                if let Some(dt) = packed_assignment_pattern_plan::declared_type(
+                    &name,
+                    &self.module.var_decl_types,
+                    Some(&self.module.port_aliases),
+                )
+                .cloned()
+                {
+                    // A typedef carrying unpacked dimensions already
+                    // contributes them through the signature; the recorded
+                    // declarator dimensions would double-count them.
+                    let typedef_dims = match &dt {
+                        DataType::TypeReference { name: tn, .. } => {
+                            self.typedef_unpacked(tn).is_some()
+                        }
+                        _ => false,
+                    };
+                    let dims = if typedef_dims {
+                        Vec::new()
+                    } else {
+                        self.unpacked_decl_dims_opt(&name)
+                            .map(|d| d.to_vec())
+                            .unwrap_or_default()
+                    };
+                    return Some((dt, dims));
+                }
+                // `type(MD_ARY)`: a typedef name, not a variable — the
+                // referred type itself (§6.23), unpacked dims included
+                // via the signature.
+                if let Some(leaf) = h.path.last().map(|seg| seg.name.name.as_str())
+                    && let Some(dt) = self.resolve_type_key_name(leaf)
+                {
+                    return Some((dt, Vec::new()));
+                }
+                self.expr_type(arg).map(|dt| (dt, Vec::new()))
+            }
+            _ => self.expr_type(arg).map(|dt| (dt, Vec::new())),
+        }
+    }
+
+    /// Whether `e` is 2-state and whether it is signed, for a size cast's
+    /// result type (§6.24.1). A based literal is 2-state unless it carries
+    /// x/z digits; an unsized decimal literal is a signed `int`.
+    fn operand_state_signing(&mut self, e: &Expression) -> Option<(bool, bool)> {
+        use crate::ast::expr::NumberLiteral;
+        match &e.kind {
+            ExprKind::Paren(inner) => self.operand_state_signing(inner),
+            ExprKind::Number(n) => match &**n {
+                NumberLiteral::Integer { signed, value, .. } => Some((
+                    !value
+                        .chars()
+                        .any(|c| matches!(c, 'x' | 'X' | 'z' | 'Z' | '?')),
+                    *signed,
+                )),
+                NumberLiteral::UnbasedUnsized(c) => {
+                    Some((matches!(c, '0' | '1'), false))
+                }
+                _ => None,
+            },
+            _ => {
+                let dt = self.expr_type(e)?;
+                let mut cur = dt;
+                for _ in 0..64 {
+                    match cur {
+                        DataType::TypeReference { ref name, .. } => {
+                            cur = self.pattern_typedef_target(name)?;
+                        }
+                        DataType::IntegerVector { kind, signing, .. } => {
+                            return Some((
+                                kind == IntegerVectorType::Bit,
+                                signing == Some(crate::ast::types::Signing::Signed),
+                            ));
+                        }
+                        DataType::Implicit { signing, .. } => {
+                            return Some((
+                                false,
+                                signing == Some(crate::ast::types::Signing::Signed),
+                            ));
+                        }
+                        DataType::IntegerAtom { kind, signing, .. } => {
+                            use crate::ast::types::IntegerAtomType as A;
+                            let two_state = matches!(
+                                kind,
+                                A::Byte | A::ShortInt | A::Int | A::LongInt
+                            );
+                            let signed = match signing {
+                                Some(s) => {
+                                    s == crate::ast::types::Signing::Signed
+                                }
+                                None => kind != A::Time,
+                            };
+                            return Some((two_state, signed));
+                        }
+                        _ => return None,
+                    }
+                }
+                None
+            }
         }
     }
 
