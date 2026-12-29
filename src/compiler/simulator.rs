@@ -379,7 +379,8 @@ thread_local! {}
 // Collection projections, fixed cells and class-member NBA operands.
 // 5f82: scale class member slices, preserve select widths and restart type inheritance at explicit directions.
 // 5f83: use declared field bounds for indexed packed stores (§7.4.6).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f83;
+// 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f84;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -2494,6 +2495,9 @@ pub struct Simulator {
     /// while an entry is live, the same node at the same depth returns the
     /// value instead of running the call again. See `recv_call_once_eval`.
     recv_call_memo: Vec<(usize, usize, Value)>,
+    /// Struct comparisons and assignments in progress that hold a value in a
+    /// scratch struct (`hold_struct_operand`): each nesting level names its own.
+    struct_cmp_depth: u32,
     /// A virtual-interface handle token has been stored in a collection
     /// element (see `queue_eval_arg`): receivers may then resolve BY VALUE.
     vif_tokens_stored: bool,

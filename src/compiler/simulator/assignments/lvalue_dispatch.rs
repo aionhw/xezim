@@ -3205,7 +3205,19 @@ impl Simulator {
                                             let f2 = format!("{}{}", sc, &flat[f..]);
                                             (sc, f2)
                                         }
-                                        _ => (cont.to_string(), flat.clone()),
+                                        // §7.2.1: the element of a queue in an
+                                        // object's struct (`o.s.q[0].m = v`).
+                                        _ => match self
+                                            .class_member_struct_elem(expr)
+                                            .filter(|(path, _)| !self.elem_kept_in_object(path))
+                                            .and_then(|(path, _)| {
+                                                let open = path.rfind('[')?;
+                                                let leaf = format!("{path}.{}", member.name);
+                                                Some((path[..open].to_string(), leaf))
+                                            }) {
+                                            Some(found) => found,
+                                            None => (cont.to_string(), flat.clone()),
+                                        },
                                     }
                                 }
                             };
