@@ -2,14 +2,7 @@
 //! declaration has that value before time 0, so it makes no edge then. A
 //! clocking block on `@(negedge clk)` took its first sample at time 0.
 
-/// The lines starting with `T|` that `src` prints.
-fn t_lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    (sim.output.iter())
-        .filter_map(|o| o.message.strip_prefix("T|"))
-        .map(|l| l.trim_end().to_string())
-        .collect()
-}
+use super::clocking_lines as t_lines;
 
 #[test]
 fn the_first_clocking_event_is_the_first_edge() {
@@ -19,25 +12,35 @@ fn the_first_clocking_event_is_the_first_edge() {
         ("logic clk = 1; always #5 clk = !clk;", "posedge", "10 20"),
         ("logic clk = 1; always #5 clk = !clk;", "edge", "5 10 15 20"),
         ("logic clk = 0; always #5 clk = !clk;", "edge", "5 10 15 20"),
-        ("logic k = 0; always #5 k = !k; wire clk = k;", "posedge", "5 15"),
+        (
+            "logic k = 0; always #5 k = !k; wire clk = k;",
+            "posedge",
+            "5 15",
+        ),
     ] {
-        // A plain `always` on the same edge gives the same times.
-        for wait in ["always @(cb)", &format!("always @({edge} clk)")] {
-            let src = format!(
-                r#"`timescale 1ns/1ns
+        // #2942. Compare both observers on the same waveform.
+        let src = format!(
+            r#"`timescale 1ns/1ns
 module top;
   {clock}
   logic a = 0;
   clocking cb @({edge} clk); input a; endclocking
-  string s = "";
-  {wait} s = {{s, $sformatf(" %0d", $time)}};
-  initial begin #2 $display("T|%b", cb.a); #20 $display("T|%s", s); $finish; end
+  string sampled = "", direct = "";
+  always @(cb) sampled = {{sampled, $sformatf(" %0d", $time)}};
+  always @({edge} clk) direct = {{direct, $sformatf(" %0d", $time)}};
+  initial begin
+    #2 $display("T|%b", cb.a);
+    #20 $display("T|%s", sampled); $display("T|%s", direct); $finish;
+  end
 endmodule
 "#
-            );
-            // Nothing is sampled before the first edge.
-            assert_eq!(t_lines(&src), ["x".to_string(), format!(" {want}")], "{src}");
-        }
+        );
+        let times = format!(" {want}");
+        assert_eq!(
+            t_lines(&src),
+            ["x".to_string(), times.clone(), times],
+            "{src}"
+        );
     }
 }
 
@@ -61,4 +64,43 @@ endmodule
         );
         assert_eq!(t_lines(&src), want, "{src}");
     }
+}
+
+/// §14.3, §14.14. #2931–2933 and #2936 share a waveform. A change of
+/// another bit or the guard alone must not wake a selected or guarded clock.
+#[test]
+fn selected_guarded_and_unqualified_clocks() {
+    let src = r#"`timescale 1ns/1ns
+module top;
+  bit clk, en;
+  bit [1:0] v;
+  always #5 clk = !clk;
+  clocking any_change @(clk); endclocking
+  clocking selected @(posedge v[1]); endclocking
+  clocking guarded @(posedge clk iff en); endclocking
+  global clocking gc @(posedge clk iff en); endclocking
+  int changes, first, second, edges, ticks, global_ticks, first_guard;
+  always @(any_change) begin
+    changes++;
+    if (changes == 1) first = $time;
+    if (changes == 2) second = $time;
+  end
+  always @(selected) begin edges++; $display("T|select %0d", $time); end
+  always @(guarded) begin
+    ticks++;
+    if (ticks == 1) first_guard = $time;
+  end
+  always @($global_clock) begin global_ticks++; $display("T|global %0d", $time); end
+  initial begin
+    #2 v[0] = 1; #10 v[1] = 1; #10 en = 1;
+    #16 $display("T|%0d %0d %0d %0d %0d %0d %0d",
+                 first, second, changes, edges, first_guard, ticks, global_ticks);
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(
+        t_lines(src),
+        ["select 12", "global 25", "global 35", "5 10 7 1 25 2 2"]
+    );
 }

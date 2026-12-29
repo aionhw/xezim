@@ -1,5 +1,8 @@
 //! Integration-test group: classes.
 
+#[path = "../fixtures/check_output.rs"]
+mod check_output;
+
 mod chained_call_static_type;
 mod class_new_receiver_rejected;
 mod struct_member_handle_method;

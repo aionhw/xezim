@@ -1842,36 +1842,42 @@ impl Simulator {
         leaf
     }
 
+    #[inline]
+    fn declared_signal_value(&self, id: usize) -> Value {
+        let mut v = self.signal_table[id].clone();
+        v.is_signed |= self.signal_signed[id];
+        v.is_real |= self.signal_real[id];
+        v
+    }
+
+    /// Resolve in the current instance on every ambiguous leaf read. A
+    /// registered spelling also rules out the unpacked-struct fallback.
+    #[inline]
+    pub(super) fn registered_leaf_read(
+        &self,
+        hier: &HierarchicalIdentifier,
+        leaf: &str,
+    ) -> Option<Value> {
+        let name = self.resolve_hier_name(hier);
+        if name.as_ref() != leaf {
+            return None;
+        }
+        let &id = self.signal_name_to_id.get(leaf)?;
+        hier.cached_signal_id.set(Some(id));
+        Some(self.declared_signal_value(id))
+    }
+
     /// Fast signal read avoiding String allocation.
-    /// Uses cached_signal_id to remember the signal name as &str key for HashMap lookup.
     #[inline]
     pub(super) fn fast_signal_read(&self, hier: &HierarchicalIdentifier) -> Value {
         let is_ambiguous_leaf = hier.path.len() == 1 && !hier.path[0].name.name.contains('.');
-        // Try cached signal ID first (O(1) Vec access)
-        if let Some(id) = hier.cached_signal_id.get() {
-            if !is_ambiguous_leaf {
-                let mut v = self.signal_table[id].clone();
-                if self.signal_signed[id] {
-                    v.is_signed = true;
-                }
-                if self.signal_real[id] {
-                    v.is_real = true;
-                }
-                return v;
-            }
+        if !is_ambiguous_leaf && let Some(id) = hier.cached_signal_id.get() {
+            return self.declared_signal_value(id);
         }
-        // First access: resolve name and cache ID
         let name = self.resolve_hier_name(hier);
         if let Some(&id) = self.signal_name_to_id.get(name.as_ref()) {
             hier.cached_signal_id.set(Some(id));
-            let mut v = self.signal_table[id].clone();
-            if self.signal_signed[id] {
-                v.is_signed = true;
-            }
-            if self.signal_real[id] {
-                v.is_real = true;
-            }
-            return v;
+            return self.declared_signal_value(id);
         }
         // Fallback
         let mut v = self.sig_get(&*name).cloned().unwrap_or_else(|| {

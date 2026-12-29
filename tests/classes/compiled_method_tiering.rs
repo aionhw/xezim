@@ -655,3 +655,30 @@ endmodule
     assert_eq!(compiled, interpreted);
     assert!(admitted > 0, "no method body was admitted");
 }
+
+/// #2617. A call that leaves the return slot unset must print an empty
+/// string, including after a successful call on the same receiver (§6.16).
+#[test]
+fn unset_string_result_is_empty_on_each_call() {
+    if !super::compiled_method_test_env::policies(&[("0", "0"), ("1", "0")]) {
+        return;
+    }
+    super::check_output::check(
+        r#"
+module top;
+  class box;
+    string v = "q";
+    function string some(bit c); if (c) some = v; endfunction
+  endclass
+  box b = new;
+  initial begin
+    repeat (2) begin
+      $display("%s", $sformatf("[%s]", b.some(0)));
+      $display("%s", $sformatf("[%s]", b.some(1)));
+    end
+  end
+endmodule
+"#,
+        &["[]", "[q]", "[]", "[q]"],
+    );
+}

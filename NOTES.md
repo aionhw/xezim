@@ -8,6 +8,19 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Signal reads in RTL and memory models skip redundant
+  function and class parameter lookups. Unqualified names still resolve
+  in the active instance (§23.8).
+
+- **Performance** — Repeated class construction reuses property width and
+  base constructor checks. Classes without a base or property initializers
+  avoid building an initialization list for every object (§8.7).
+
+- **Performance** — Loops that write indexed bits of packed struct fields
+  can stay in bytecode. Out-of-range writes leave adjacent fields unchanged
+  (§7.4.6). The constraint solver uses each object's class parameters to
+  resolve multidimensional array indices such as `a[0][N-1]` (§8.25, §18.4).
+
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled
   `foreach` respects descending class array bounds (§12.7.3). Scalar

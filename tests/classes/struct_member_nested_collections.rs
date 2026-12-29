@@ -2,13 +2,7 @@
 //! queues or dynamic arrays keeps its rows wherever the struct lives: in a
 //! class object, an element of an array, or a variable. Patterns for the
 //! member or the whole struct, and copies of the struct, carry the rows.
-use xezim::simulate;
-
-fn check(src: &str, expected: &[&str]) {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    let msgs: Vec<String> = sim.output.iter().map(|o| o.message.clone()).collect();
-    assert_eq!(msgs, expected);
-}
+use super::check_output::check;
 
 #[test]
 fn members_of_an_object() {

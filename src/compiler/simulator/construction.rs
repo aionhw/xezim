@@ -1331,6 +1331,9 @@ impl Simulator {
     }
 
     pub(super) fn resolve_value_param_in_current(&mut self, name: &str) -> Option<Value> {
+        // Ordinary RTL reads have no specialization. Avoid allocating a
+        // recursion-guard key for every such signal or memory address.
+        self.current_spec.as_ref()?;
         // Cycle guard: a value param's specialization argument can itself
         // be a bare name that resolves back into value-param resolution for
         // the same class/specialization (e.g. class factories, where a
@@ -4235,7 +4238,8 @@ impl Simulator {
         // the object is an instance of that entry, so every hierarchy walk
         // from it sees the bound base. The specialization stays keyed by
         // the declared class (statics, `$typename`).
-        let spec_entry = if self.is_dep_class(&class_name_owned) {
+        let dependent = self.is_dep_class(&class_name_owned);
+        let spec_entry = if dependent {
             self.spec_entry_for_new(&class_name_owned, type_args, computed_spec.as_ref())
         } else {
             None
@@ -4247,7 +4251,7 @@ impl Simulator {
         // spec (an explicit `#(...)` list, or `current_spec` carried by a
         // static `create()`), not the padded default of `computed_spec`, is
         // what names the interface.
-        let param_vif_entry = if self.is_dep_class(&class_name_owned) {
+        let param_vif_entry = if dependent {
             None
         } else {
             let active = self
@@ -4696,11 +4700,15 @@ impl Simulator {
         // complete now, after the loop above, so re-resolve those ranges here.
         // With no parameter anywhere on the chain the bindings gathered below
         // are always empty and every property is skipped.
-        let scan_prop_widths = classes_to_init
-            .iter()
-            .any(|c| !c.param_defaults.is_empty() || !c.typedef_targets.is_empty());
-        let mut cdef_params: Vec<Option<Option<HashMap<String, Value>>>> =
-            vec![None; classes_to_init.len()];
+        let scan_prop_widths = tpl.as_ref().map_or_else(
+            || chain_has_params || classes_to_init.iter().any(|c| !c.typedef_targets.is_empty()),
+            |t| t.scan_prop_widths,
+        );
+        let mut cdef_params: Vec<Option<Option<HashMap<String, Value>>>> = if scan_prop_widths {
+            vec![None; classes_to_init.len()]
+        } else {
+            Vec::new()
+        };
         if scan_prop_widths {
             for (ci, cdef) in classes_to_init.iter().enumerate() {
                 let pcache = &mut cdef_params[ci];
@@ -5584,16 +5592,32 @@ impl Simulator {
                 }
             }
         }
-        self.pending_class_initializers
-            .insert(handle, classes_to_init.to_vec());
         self.this_stack.pop();
+        let simple = tpl.as_ref().filter(|t| t.root_without_initializers);
+        if simple.is_some_and(|t| !t.has_constructor)
+            && args.is_empty()
+            && self.pending_vm_value_args.is_none()
+            && self.pending_call_static_class.is_none()
+        {
+            return Value::from_u64(handle as u64, 32);
+        }
+        // An empty entry still roots the receiver during argument evaluation
+        // and nested allocations. No base or property callbacks are pending.
+        let direct = simple.is_some_and(|t| t.has_constructor);
+        let pending = if direct { Vec::new() } else { classes_to_init.to_vec() };
+        self.pending_class_initializers.insert(handle, pending);
         let saved_spec = self.clone_spec_pooled();
         if let Some(caller_spec) = caller_spec {
             self.current_spec = caller_spec;
         } else if computed_spec.is_some() {
             self.current_spec = computed_spec.clone();
         }
-        self.exec_method_call(handle, "new", args);
+        if direct {
+            self.exec_method_in_class_hierarchy(handle, &class_def.name, "new", args);
+            self.pending_class_initializers.remove(&handle);
+        } else {
+            self.exec_method_call(handle, "new", args);
+        }
         // A declaration without an executable constructor still initializes
         // its fields. Normal constructor dispatch drains the pending classes.
         while let Some(class) = self

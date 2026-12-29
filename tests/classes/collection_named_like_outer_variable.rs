@@ -2,13 +2,7 @@
 //! of the same name outside the class. Element accesses to a nested class
 //! collection, and every access to a static one, used the outer variable's
 //! storage: the method read its values and overwrote them.
-use xezim::simulate;
-
-fn check(src: &str, expected: &[&str]) {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    let msgs: Vec<String> = sim.output.iter().map(|o| o.message.clone()).collect();
-    assert_eq!(msgs, expected);
-}
+use super::check_output::check;
 
 #[test]
 fn an_instance_collection_hides_the_module_variable() {

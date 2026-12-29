@@ -300,7 +300,15 @@ impl<'a> BytecodeCompiler<'a> {
                 (base_id, off, Some(mw))
             }
         };
-        let dims: Vec<(i64, i64)> = self.packed_full_dims_of(hier)?.to_vec();
+        // §7.2.1: a one-dimensional packed field can have a declared
+        // range without an entry in the multidimensional signal table.
+        let dims = match self.packed_full_dims_of(hier) {
+            Some(dims) if !dims.is_empty() => dims.to_vec(),
+            _ if member_w.is_some() && !self.frame_bound_target(cur) => {
+                self.member_chain_dims(cur)?
+            }
+            _ => return None,
+        };
         if dims.is_empty() || dims.len() < idx_nodes.len() {
             return None;
         }
@@ -356,10 +364,16 @@ impl<'a> BytecodeCompiler<'a> {
                 return None;
             }
             if let Some(k) = self.fold_select_i64(index) {
-                let lsb = Self::packed_elem_lsb(Some(dims[level]), k, elem_w);
-                if lsb < 0 {
-                    return None;
+                // §7.4.6: check the field's own labels before adding its
+                // offset. A bit beyond the field can still be in the carrier.
+                let (left, right) = dims[level];
+                if !(left.min(right)..=left.max(right)).contains(&k) {
+                    // Leave compound paths to the interpreter so that other
+                    // index expressions still run, including side effects.
+                    return (idx_nodes.len() == 1 && tail_range.is_none() && tail_member.is_none())
+                        .then_some((id, PackedPathTarget::Ignore, None));
                 }
+                let lsb = Self::packed_elem_lsb(Some(dims[level]), k, elem_w);
                 const_off = const_off.checked_add(u32::try_from(lsb).ok()?)?;
                 continue;
             }

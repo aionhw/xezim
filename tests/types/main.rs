@@ -1,6 +1,10 @@
 //! Integration-test group: types.
 
+#[path = "../fixtures/check_output.rs"]
+mod check_output;
+
 mod constant_expression_contexts;
+mod instance_type_resolution;
 mod constant_real_math_1089;
 mod deferred_type_contexts_721;
 mod signed_packed_elem_select_contexts;

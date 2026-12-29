@@ -3,16 +3,11 @@
 //! samples. They returned at any change of it. The expected times follow from
 //! Table 9-2 and the sampling edge.
 
-/// The lines starting with `T|` that `src` prints, sorted: the order in which
-/// two processes resume in one time step is not specified.
+// Independent processes can resume in either order in one time step.
 fn t_lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    let mut v: Vec<String> = (sim.output.iter())
-        .filter_map(|o| o.message.strip_prefix("T|"))
-        .map(|l| l.trim_end().to_string())
-        .collect();
-    v.sort();
-    v
+    let mut lines = super::clocking_lines(src);
+    lines.sort();
+    lines
 }
 
 /// `ack` is sampled as 1, 0, 1, 0, 1 and 0 at 5, 15, 35, 55, 75 and 95.

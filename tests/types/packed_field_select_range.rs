@@ -798,15 +798,23 @@ endmodule
     check_method_bails("classpropbail", src, &["33", "32"], "member_range_unknown");
 }
 
-/// §6.6.7 and §7.4: a user-defined net of array type keeps both elements.
+/// Core #718, §6.6.7 and §7.4. Preserve both integral and real elements.
 #[test]
 fn fixed_array_nettype_whole_array_driver() {
-    let sim = xezim::simulate(r#"module top;
-      typedef logic [3:0] row[2];
-      nettype row nt;
-      nt w;
-      assign w = '{4'h3,4'h5};
-      initial #1 $display("row=%h %h", w[0], w[1]);
-    endmodule"#, 10).expect("simulate");
-    assert!(sim.output.iter().any(|o| o.message == "row=3 5"));
+    super::check_output::check(
+        r#"
+typedef real samples[5];
+nettype samples real_net;
+module top;
+  typedef logic [3:0] row[2];
+  nettype row nt;
+  nt w;
+  real_net r;
+  assign w = '{4'h3,4'h5};
+  assign r = '{1.5,0.0,0.0,0.0,2.5};
+  initial #1 $display("row=%h %h real=%0.1f %0.1f", w[0], w[1], r[0], r[4]);
+endmodule
+"#,
+        &["row=3 5 real=1.5 2.5"],
+    );
 }

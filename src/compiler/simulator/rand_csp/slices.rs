@@ -1696,7 +1696,7 @@ impl Simulator {
         loop {
             match &cur.kind {
                 ExprKind::Index { expr, index } => {
-                    consts.push(Self::nd_const_index(index, env)?);
+                    consts.push(self.nd_const_index(csp, index, env)?);
                     cur = expr;
                 }
                 ExprKind::Paren(i) => cur = i,
@@ -1716,7 +1716,7 @@ impl Simulator {
                 let sels = std::mem::take(&mut bh.path.last_mut().unwrap().selects);
                 let mut lead: Vec<i64> = Vec::new();
                 for s in &sels {
-                    lead.push(Self::nd_const_index(s, env)?);
+                    lead.push(self.nd_const_index(csp, s, env)?);
                 }
                 lead.extend(consts);
                 consts = lead;
@@ -1739,21 +1739,44 @@ impl Simulator {
             .map(|x| x.1)
     }
 
-    /// A constant index of a multi-dimensional element reference: a
-    /// literal, or a loop variable the environment binds.
-    pub(super) fn nd_const_index(x: &Expression, env: &Env) -> Option<i64> {
+    /// A multidimensional index can depend on a foreach binding or an
+    /// immutable value parameter of the object being solved (§8.25).
+    pub(super) fn nd_const_index(&self, csp: &Csp, x: &Expression, env: &Env) -> Option<i64> {
         match &x.kind {
-            ExprKind::Paren(i) => Self::nd_const_index(i, env),
+            ExprKind::Paren(i) => self.nd_const_index(csp, i, env),
             ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  ..  } = &**bx_number else { unreachable!() };
                 let v = crate::compiler::elaborate::const_eval_i64_with_params(x, None)?;
                 Some(v)
             }
-            ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => env
-                .binds
-                .iter()
-                .rev()
-                .find(|b| b.0 == h.path[0].name.name)
-                .and_then(|b| b.1.to_i64()),
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && !h.module_scoped
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty() =>
+            {
+                let name = &h.path[0].name.name;
+                if let Some((_, v)) = env.binds.iter().rev().find(|b| b.0 == *name) {
+                    return v.to_i64();
+                }
+                // Scope randomization has no implicit object. Iterator
+                // elements and solver variables are not constants.
+                if csp.scope.is_some()
+                    || env.it.as_ref().is_some_and(|(it, ..)| it == name)
+                    || csp.scalars.contains_key(name)
+                {
+                    return None;
+                }
+                let obj = self.heap.get(csp.handle)?.as_ref()?;
+                let class = self.module.classes.get(obj.class_name.as_str())?;
+                if !class.param_defaults.iter().any(|(n, _)| n == name) {
+                    return None;
+                }
+                let v = obj.read_prop(name)?;
+                if v.is_real || v.has_xz() || v.width > 64 {
+                    return None;
+                }
+                v.to_i64()
+            }
             // `a[i-1]`, `a[i+1]` beside `a[i]` in a `foreach`.
             ExprKind::Binary {
                 op: op @ (BinaryOp::Add | BinaryOp::Sub),
@@ -1761,8 +1784,8 @@ impl Simulator {
                 right,
             } => {
                 let (l, r) = (
-                    Self::nd_const_index(left, env)?,
-                    Self::nd_const_index(right, env)?,
+                    self.nd_const_index(csp, left, env)?,
+                    self.nd_const_index(csp, right, env)?,
                 );
                 if *op == BinaryOp::Add {
                     l.checked_add(r)

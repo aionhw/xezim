@@ -4,14 +4,7 @@
 //! the raw element. A path that starts at the top module or `$root` names the
 //! same sample (§23.6).
 
-/// The lines starting with `T|` that `src` prints.
-fn t_lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    (sim.output.iter())
-        .filter_map(|o| o.message.strip_prefix("T|"))
-        .map(|l| l.trim_end().to_string())
-        .collect()
-}
+use super::clocking_lines as t_lines;
 
 /// `v[1]`, bit 1 of `w[1]` and `st[1].x` are sampled as 0, 1, 0 and 1 at 5,
 /// 15, 35 and 55, here and in the interface `i`.

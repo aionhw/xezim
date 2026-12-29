@@ -1,11 +1,7 @@
 //! §23.9, §8.25: a method of a class without parameters reads its own class's
 //! constants, whatever parameterized class calls it.
 
-fn check(src: &str, expected: &[&str]) {
-    let sim = xezim::simulate(src, 1000).unwrap_or_else(|e| panic!("{e}"));
-    let got: Vec<_> = sim.output.iter().map(|o| o.message.as_str()).collect();
-    assert_eq!(got, expected);
-}
+use super::check_output::check;
 
 #[test]
 fn called_from_a_parameterized_class() {

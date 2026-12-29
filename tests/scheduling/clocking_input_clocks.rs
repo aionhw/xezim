@@ -3,14 +3,7 @@
 //! samples the edge. The assertion followed the raw net, and the clocking
 //! block had no event at all.
 
-/// The lines starting with `T|` that `src` prints.
-fn t_lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    (sim.output.iter())
-        .filter_map(|o| o.message.strip_prefix("T|"))
-        .map(|l| l.trim_end().to_string())
-        .collect()
-}
+use super::clocking_lines as t_lines;
 
 /// `a` and `i.a` are sampled as 0, 1, 0, 1 and 0 at 5, 15, 35, 55 and 75.
 /// `NOTE` in `body` appends the time to the list the module prints at the end.

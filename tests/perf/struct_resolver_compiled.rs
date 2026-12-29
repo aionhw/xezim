@@ -139,3 +139,63 @@ endmodule
     assert!(text.contains("math=2.00 count=3 integer=-2"), "{text}");
     assert!(text.lines().any(|l| l.contains("[PROC-FSM] registered") && l.contains("run")), "{text}");
 }
+
+/// #2843, §7.2.1 and §7.4.6. The single-bit write must compile alongside
+/// the multidimensional field access in the same process loop.
+#[test]
+fn packed_member_index_stays_in_bytecode() {
+    let text = run_profiled(
+        r#"
+typedef struct packed {logic [7:0] valid; logic [7:0][5:0] dest;} sb_t;
+module top;
+  sb_t v;
+  logic [7:0] w;
+  int sum;
+  initial begin
+    w = 8'h5a; v = '0;
+    for (int r = 0; r < 100; r++) begin
+      for (int i = 0; i < 8; i++) v.valid[i] = w[i];
+      v.dest[r % 8] = 6'(r);
+      sum += v.dest[(r + 3) % 8] + v.valid;
+      w = {w[6:0], w[7]};
+    end
+    $display("packed %0d %h", sum, v);
+  end
+endmodule
+"#,
+    );
+    assert!(text.contains("packed 15306 d27de75c8e2860"), "{text}");
+    assert!(
+        text.lines().any(|l| l.contains("[PROC-LOOP]") && l.contains("compiled=true")),
+        "{text}"
+    );
+    assert!(!text.contains("compiled=false"), "{text}");
+}
+
+/// §7.4.6. A valid carrier bit outside the member is still out of bounds.
+#[test]
+fn packed_member_index_cannot_write_neighboring_bits() {
+    let text = run_profiled(
+        r#"
+module top;
+  typedef struct packed {logic hi; logic [7:0] mask; logic lo;} word;
+  word v;
+  logic signed [4:0] idx;
+  initial begin
+    v = '0;
+    for (int i = -1; i <= 8; i++) v.mask[i] = 1'b1;
+    $display("dynamic %b", v);
+    v = '0; idx = 'x;
+    for (int j = 0; j < 2; j++) begin
+      v.mask[idx] = 1'b1;
+      v.mask[8] = 1'b1;
+      v.mask[0] = 1'b1;
+    end
+    $display("constant %b", v);
+  end
+endmodule
+"#,
+    );
+    assert!(text.contains("dynamic 0111111110"), "{text}");
+    assert!(text.contains("constant 0000000010"), "{text}");
+}
