@@ -1567,17 +1567,16 @@ impl Simulator {
                 }
             }
         }
-        if hier.path.len() == 1 && !leaf.contains('.') {
+        // A name the running subroutine declares (§13.3, a task's loop variable
+        // `i`) is that local, not a design net: no search among the signals,
+        // parameters and generate iterations (§27.4) that share it.
+        let local = hier.path.len() == 1
+            && (self.local_stack.last()).is_some_and(|l| l.contains_key(leaf.as_str()));
+        if hier.path.len() == 1 && !local && !leaf.contains('.') {
             // An elided input port with this leaf could have been the match
-            // this heuristic picked before the port was left out. A name the
-            // running subroutine declares (§13.3, a task's loop variable `i`)
-            // is that local, not a design net, so it never was.
+            // this heuristic picked before the port was left out.
             if !self.module.elided_port_leaves.is_empty()
                 && self.module.elided_port_leaves.contains(leaf.as_str())
-                && !self
-                    .local_stack
-                    .last()
-                    .is_some_and(|l| l.contains_key(leaf.as_str()))
             {
                 names::report_elided_lookup(&leaf);
             }
@@ -1587,6 +1586,8 @@ impl Simulator {
                 .get(leaf.as_str())
                 .map(|ids| ids.iter().filter_map(|&id| self.name_opt(id)).collect())
                 .unwrap_or_default();
+            self.leaf_name_candidates
+                .set(self.leaf_name_candidates.get().saturating_add(candidates.len() as u64));
             if !candidates.is_empty() {
                 let hint_owned = self.name_resolve_hint.borrow().clone().unwrap_or_default();
                 let mut best: Option<&str> = None;

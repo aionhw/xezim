@@ -1347,6 +1347,10 @@ pub struct Simulator {
     /// copied (`Simulator::decl_param_rows`).
     #[serde(skip)]
     decl_param_rows: std::cell::Cell<u64>,
+    /// Signals compared to find a bare name by its last segment
+    /// (`Simulator::leaf_name_candidates`).
+    #[serde(skip)]
+    leaf_name_candidates: std::cell::Cell<u64>,
     #[serde(skip)]
     aggregate_type_generation: std::cell::Cell<u64>,
     /// Immutable class parameter names; values are always read from the object.
