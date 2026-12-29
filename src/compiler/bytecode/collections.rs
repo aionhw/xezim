@@ -147,6 +147,64 @@ impl<'a> BytecodeCompiler<'a> {
         Some(name)
     }
 
+    /// §8.9, §12.7.3: a static queue or dynamic array has an integer
+    /// iteration index. A bare name lets the VM resolve the store from
+    /// the instance or static method's current specialization.
+    fn static_sequence<'e>(&self, expr: &'e Expression) -> Option<&'e str> {
+        let name = self.loop_collection_name(expr)?;
+        if !self.static_coll_member_names.contains(name) {
+            return None;
+        }
+        let cd = self.classes?.get(self.method_class.as_ref()?)?;
+        cd.static_collections
+            .iter()
+            .any(|(n, assoc, _)| n == name && !assoc)
+            .then_some(name)
+    }
+
+    // Use the declaration that allocated the live local store, so a
+    // rolled-back block cannot leave stale type information behind.
+    fn local_sequence_class(&self, key: &str) -> Option<String> {
+        use crate::ast::{stmt::StatementKind, types::DataType};
+        let local = Self::split_local_coll_key(key)?;
+        let dt = self.insns.iter().rev().find_map(|op| {
+            let Insn::InitLocalColl(init) = op else { return None };
+            let StatementKind::VarDecl { data_type, declarators, .. } = &init.0.kind
+                else { return None };
+            declarators.iter().any(|d| d.name.name == local).then_some(data_type)
+        })?;
+        let DataType::TypeReference { name, dimensions, type_args, .. } = dt else { return None };
+        if !name.scopes.is_empty() || !dimensions.is_empty() || !type_args.is_empty()
+            || !self.classes?.contains_key(&name.name.name) {
+            return None;
+        }
+        Some(name.name.name.clone())
+    }
+
+    /// §10.10: only copy flat handle queues of the same class. A newly
+    /// declared local cannot alias an instance queue, so no snapshot is needed.
+    pub(super) fn concat_member_queues(&self, lhs: &Expression, parts: &[Expression]) -> Option<Insn> {
+        let key = self.local_coll_lhs_key(lhs)?;
+        let elem = self.local_sequence_class(&key)?;
+        let owner = self.method_class.as_deref()?;
+        let cd = self.classes?.get(owner)?;
+        let members = self.handle_member_type_map(owner)?;
+        let mut sources = Vec::with_capacity(parts.len());
+        for part in parts {
+            let src = self.loop_collection_name(part)?;
+            if !self.coll_elem_member_names.contains(src)
+                || !cd.queue_property_names.contains(src)
+                || cd.static_properties.contains(src)
+                || cd.prop_coll_shapes.contains_key(src)
+                || members.get(src) != Some(&elem) {
+                return None;
+            }
+            sources.push(Name(src.into()));
+        }
+        let dst = Name(Self::split_local_coll_key(&key)?.into());
+        Some(Insn::ConcatMemberQueues(Box::new((dst, sources))))
+    }
+
     fn loop_index(&self, e: &Expression, store: &str) -> Option<RegId> {
         let ExprKind::Ident(h) = &e.kind else {
             return None;
@@ -286,6 +344,9 @@ impl<'a> BytecodeCompiler<'a> {
         // The iterable must be exactly a member-collection element-access
         // receiver (bare member / `this.member` / `obj.member`), with the
         // same collision exclusions as the 9b element reads.
+        if let Some(name) = self.static_sequence(array) {
+            return self.emit_member_loop(name, 0, true, var, None, None, body);
+        }
         let (coll, bare, base_expr) = self.member_coll_elem_target(array).or_else(|| {
             let name=self.loop_collection_name(array)?;
             self.loop_fields.get(name).map(|(store,..)|(store.clone(),true,None))
@@ -317,8 +378,11 @@ impl<'a> BytecodeCompiler<'a> {
             }
         };
 
-        let dense = !Self::split_local_coll_key(&coll).is_some()
-            && self
+        // Only one-dimensional queues and dynamic arrays use the local
+        // collection marker. Both have an int index, including when a
+        // statement inside the loop must carry that index to its frame.
+        let dense = Self::split_local_coll_key(&coll).is_some()
+            || self
                 .coll_owner_class(base_expr.as_ref())
                 .and_then(|cls| self.method_admission.as_ref()?.instance_colls.get(&cls))
                 .is_some_and(|colls| colls.dense.contains(&coll));
@@ -528,9 +592,7 @@ impl<'a> BytecodeCompiler<'a> {
                         if h.root.is_none()
                             && h.path.len() == 1
                             && h.path[0].selects.is_empty()
-                            && self
-                                .scope_static_receivers
-                                .contains(h.path[0].name.name.as_str()) =>
+                            && self.is_static_receiver(h.path[0].name.name.as_str()) =>
                     {
                         Some(h.path[0].name.name.clone())
                     }
@@ -753,10 +815,9 @@ impl<'a> BytecodeCompiler<'a> {
         // element class (`handle_member_types[method_class][coll]` is the
         // STORED element type — Some iff the collection holds handles).
         let (coll, _bare, coll_recv) = self.member_coll_elem_target(coll_base)?;
-        let elem_class = self.coll_owner_class(coll_recv.as_ref()).and_then(|cls| {
-            self.handle_member_type_map(&cls)?
-                .get(coll.as_str())
-                .cloned()
+        let elem_class = self.local_sequence_class(&coll).or_else(|| {
+            let cls = self.coll_owner_class(coll_recv.as_ref())?;
+            self.handle_member_type_map(&cls)?.get(coll.as_str()).cloned()
         })?;
         // The leaf must be an admitted instance field of the ELEMENT class
         // (statics / non-loadable / unadmitted members stay on the AST).
@@ -1468,7 +1529,16 @@ impl<'a> BytecodeCompiler<'a> {
     /// Is `base` (select-free) a bare instance-member queue / dynamic /
     /// associative array of `string` elements (`string m_q[$];` read as
     /// `m_q[i]` in a method body) that no local or formal shadows?
+    fn static_string_sequence<'e>(&self, expr: &'e Expression) -> Option<&'e str> {
+        let name = self.static_sequence(expr)?;
+        let cd = self.classes?.get(self.method_class.as_ref()?)?;
+        Self::dt_is_string(cd.property_types.get(name)?).then_some(name)
+    }
+
     pub(super) fn member_string_coll(&self, base: &Expression) -> bool {
+        if self.static_string_sequence(base).is_some() {
+            return true;
+        }
         match &base.kind {
             ExprKind::Ident(h) if self.method_mode && h.root.is_none() && h.path.len() == 1 => {
                 let n = h.path[0].name.name.as_str();
@@ -1830,6 +1900,15 @@ impl<'a> BytecodeCompiler<'a> {
         index: &crate::ast::expr::Expression,
         ctx_width: u32,
     ) -> Option<RegId> {
+        // String cells keep their full byte width. The foreach register
+        // already contains the current index, evaluated exactly once.
+        if let Some(name) = self.static_string_sequence(expr)
+            && let Some(idx) = self.loop_index(index, name)
+        {
+            let dest = self.alloc_reg();
+            self.emit(Insn::LoadCollElem(LoadCollElemData::boxed(dest, 0, name.into(), idx)));
+            return Some(dest);
+        }
         let Some((coll, bare, base_expr)) = self.member_coll_elem_target(expr) else {
             return None;
         };
