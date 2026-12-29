@@ -223,6 +223,7 @@ mod covergroup_options;
 mod covergroup_class_options;
 mod covergroup_placement;
 mod covergroup_queries;
+mod covergroup_merge_instances;
 mod covergroup_real_bin_intervals;
 mod covergroup_real_bins;
 mod covergroup_sample_args;
@@ -513,6 +514,7 @@ mod uvm_ral_coverage;
 mod uvm_tlm_coverage;
 mod uvm_groups;
 mod vif_member_read_nested_receiver;
+mod specialization_arguments;
 mod vif_null_compare_this_receiver;
 mod vif_clocking_bare_event;
 mod vif_inherited_type_param;
@@ -551,6 +553,7 @@ mod struct_class_prop_patterns;
 mod class_in_module_instance;
 mod static_task_bare_call;
 mod static_class_event;
+mod interface_member_results;
 mod static_new_initializer_once;
 mod static_actual_caller_spec;
 mod member_shadows_package_var;
@@ -562,6 +565,7 @@ mod dynamic_outer_assoc;
 mod constraint_inside_cast_union;
 
 mod string_frame_teardown;
+mod interfaces_of_objects_in_instances;
 
 mod property_seed_order;
 
@@ -604,6 +608,7 @@ mod local_shadows_class_array_const_534;
 mod class_lparam_chain_76;
 
 mod extern_unsigned_method_scope_541;
+mod multi_dimensional_results;
 
 mod class_handle_operand_width_564;
 
@@ -683,6 +688,7 @@ mod static_routine_handle_array_s3;
 mod randc_joint_solve_s4;
 
 mod class_string_queue_concatenation;
+mod undeclared_types_in_every_declaration;
 
 mod class_queue_empty_pattern_through_handle;
 
@@ -940,6 +946,7 @@ mod rand_sub_object_dist_weight_scope;
 mod type_param_struct_formal_forward;
 mod type_param_struct_formal_compiled;
 mod struct_formal_member_reads;
+mod struct_formal_handle_members;
 mod struct_formal_string_member_store;
 
 mod covergroup_item_options;
@@ -1002,3 +1009,11 @@ mod plain_class_constants;
 mod static_struct_collection_init;
 mod constraint_and_bin_sets;
 mod struct_member_nested_collections;
+mod struct_property_copy;
+mod struct_nonblocking_collections;
+mod struct_argument_collections;
+mod struct_member_struct_arrays;
+mod struct_comparison;
+mod struct_pattern_items;
+mod struct_nested_member_write;
+mod struct_pattern_args;

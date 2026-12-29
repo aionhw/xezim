@@ -5390,6 +5390,17 @@ impl Simulator {
                                 .max(1);
                                 return Value::from_u64(w as u64, 32);
                             }
+                            // §8.25, §23.9: a parameter the specialization
+                            // binds, ahead of the types of the module whose
+                            // process called the method.
+                            if hier.path.len() == 1
+                                && hier.path[0].selects.is_empty()
+                                && !self.frame_declares(&hier.path[0].name.name)
+                                && self.is_current_class_type_param(&hier.path[0].name.name)
+                                && let Some(w) = self.bound_type_param_width(&as_ty)
+                            {
+                                return Value::from_u64(w as u64, 32);
+                            }
                         }
                         // §20.6.2: a string is sized by its current text —
                         // 8 bits a character, 0 when empty.

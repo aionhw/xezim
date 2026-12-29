@@ -379,7 +379,13 @@ thread_local! {}
 // Collection projections, fixed cells and class-member NBA operands.
 // 5f82: scale class member slices, preserve select widths and restart type inheritance at explicit directions.
 // 5f83: use declared field bounds for indexed packed stores (§7.4.6).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f83;
+// 5f86: a class-handle member of an unpacked-struct input formal, compared with `==`/`!=`/`===`/`!==`,
+// is a leaf register too (§8.4, §11.4.5, §13.5.2).
+// 5f83: sequence event/triggered resolution for instances and arguments.
+// 5f83: a rooted port actual connected to a packed member or an element reads the parent's data
+// (§23.3.3, §7.2.1), not a same-named declaration of the child.
+// 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f87;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -1056,6 +1062,7 @@ mod processes;
 mod profiling;
 mod self_latch;
 mod sens_check;
+mod seq_instances;
 mod sensitivity;
 mod settling;
 mod setup;
@@ -1773,6 +1780,10 @@ pub struct Simulator {
     /// the site's `stat_key`. Not saved: monitors re-register on restore.
     #[serde(skip)]
     seq_monitor_names: std::collections::HashMap<usize, String>,
+    /// §9.4.2.4: the named sequences that an event control waits on.
+    awaited_sequences: HashSet<String>,
+    /// Set while the monitor of any other sequence is compiled.
+    sva_calls_off: bool,
     /// §16.9.5 (#1717): sequence-monitor event names whose matches settled
     /// during this `tick_sva_sites_inner` pass, fired after the site loop
     /// releases its borrows (`fire_named_event` needs `&mut self`).
@@ -2494,6 +2505,9 @@ pub struct Simulator {
     /// while an entry is live, the same node at the same depth returns the
     /// value instead of running the call again. See `recv_call_once_eval`.
     recv_call_memo: Vec<(usize, usize, Value)>,
+    /// Struct comparisons and assignments in progress that hold a value in a
+    /// scratch struct (`hold_struct_operand`): each nesting level names its own.
+    struct_cmp_depth: u32,
     /// A virtual-interface handle token has been stored in a collection
     /// element (see `queue_eval_arg`): receivers may then resolve BY VALUE.
     vif_tokens_stored: bool,
@@ -4212,7 +4226,7 @@ pub struct Simulator {
     struct_capable_prop_names: std::cell::OnceCell<HashSet<String>>,
     /// See `struct_member_name_possible`.
     #[serde(skip)]
-    struct_typed_member_names: std::cell::OnceCell<HashSet<String>>,
+    struct_member_names: std::cell::OnceCell<(HashSet<String>, HashSet<String>)>,
     /// Member names that appear as dynamic/queue/associative members of a
     /// struct type a class property (or a type-parameter binding, which can
     /// only name a typedef) can resolve to — the cheap gate in front of

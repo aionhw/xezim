@@ -1783,6 +1783,18 @@ impl Simulator {
     /// (`c.sta[1]`, `sta[i][j]` in a method): its member cells live in the
     /// instance map under `sta[1].<member>`.
     pub(super) fn render_p_class_struct_elem(&mut self, arg: &Expression) -> Option<String> {
+        // §7.2.1: an element of an array that is a member of the object's
+        // struct (`c.s.arr[1]`, `c.s.q[0]`).
+        if self.chain_may_name_struct_prop(arg)
+            && let Some((path, su)) = self.class_member_struct_elem(arg)
+        {
+            let in_object = self.elem_kept_in_object(&path);
+            let (h, key) = path.split_once('#')?;
+            return Some(match h.parse() {
+                Ok(h) if in_object => self.render_p_class_prop_struct(h, key, &su),
+                _ => self.render_p_typed(&path, &DataType::Struct(su)),
+            });
+        }
         let mut idx: Vec<&Expression> = Vec::new();
         let mut base = arg;
         while let ExprKind::Index { expr, index } = &base.kind {

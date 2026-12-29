@@ -22,10 +22,7 @@ use xezim_core::ast::expr::{
     AssignmentPatternItem, ExprKind, Expression, HierPathSegment, HierarchicalIdentifier, NumberBase,
     NumberLiteral, RangeKind, SystemCallData, UnaryOp,
 };
-use xezim_core::ast::stmt::{
-    EventControl, ForInit, ProceduralContinuous, Statement, StatementKind, TimingControl,
-    VarDeclarator,
-};
+use xezim_core::ast::stmt::{ForInit, Statement, StatementKind, VarDeclarator};
 use xezim_core::ast::types::{
     DataType, EnumType, IntegerAtomType, PackedDimension, PortDirection, Signing, SimpleType,
     UnpackedDimension,
@@ -98,7 +95,6 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     params: &m.params,
                     ports: &m.ports,
                     items: &m.items,
-                    let_sampled_usage_spans: &m.let_sampled_usage_spans,
                     elaborated: elaborated.as_ref().is_none_or(|e| e.contains(&m.name.name)),
                 };
                 check_unit(
@@ -129,11 +125,10 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_proc_net_assign(&m.name.name, &m.ports, &m.items, elab, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
-                check_unpacked_pattern_counts(&m.items, &mut errs);
-                check_stream_widths(&m.name.name, &m.items, scope, elab, &mut errs);
-                check_stream_legality(&m.name.name, &m.items, &classes, elab, &mut errs);
+                check_unpacked_pattern_counts(&m.items, elab, &mut errs);
+                check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
-                check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
+                check_continuous_assign_ops(&m.items, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
                 check_contextless_tagged(&m.items, &mut errs);
                 if unit.elaborated {
@@ -153,7 +148,6 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     params: &m.params,
                     ports: &m.ports,
                     items: &m.items,
-                    let_sampled_usage_spans: &m.let_sampled_usage_spans,
                     elaborated: elaborated.as_ref().is_none_or(|e| e.contains(&m.name.name)),
                 };
                 check_unit(
@@ -181,14 +175,14 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     &classes,
                     &mut errs,
                 );
-                check_stream_widths(&m.name.name, &m.items, scope, elab, &mut errs);
+                check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
-                check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
+                check_continuous_assign_ops(&m.items, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
                 check_contextless_tagged(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
-                check_unpacked_pattern_counts(&m.items, &mut errs);
+                check_unpacked_pattern_counts(&m.items, elab, &mut errs);
                 if unit.elaborated {
                     check_instantiations(&m.items, &port_map, &mut errs);
                     check_implicit_ports(
@@ -206,7 +200,6 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     params: &m.params,
                     ports: &m.ports,
                     items: &m.items,
-                    let_sampled_usage_spans: &m.let_sampled_usage_spans,
                     elaborated: elaborated.as_ref().is_none_or(|e| e.contains(&m.name.name)),
                 };
                 check_unit(
@@ -234,15 +227,15 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     &classes,
                     &mut errs,
                 );
-                check_stream_widths(&m.name.name, &m.items, scope, elab, &mut errs);
+                check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
-                check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
+                check_continuous_assign_ops(&m.items, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
                 check_contextless_tagged(&m.items, &mut errs);
                 check_program_items(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
-                check_unpacked_pattern_counts(&m.items, &mut errs);
+                check_unpacked_pattern_counts(&m.items, elab, &mut errs);
                 if unit.elaborated {
                     check_instantiations(&m.items, &port_map, &mut errs);
                     check_implicit_ports(
@@ -281,51 +274,6 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                         PackageItem::Task(t) if t.name.scopes.is_empty() => {
                             check_this_in_stmts(&p.name.name, &t.items, &mut errs);
                         }
-                        PackageItem::Let(ld) => {
-                            let pkg_tds: HashMap<&str, &DataType> = p
-                                .items
-                                .iter()
-                                .filter_map(|item| match item {
-                                    PackageItem::Typedef(td) => {
-                                        Some((td.name.name.as_str(), &td.data_type))
-                                    }
-                                    _ => None,
-                                })
-                                .collect();
-                            let pkg_vars: HashMap<&str, (&DataType, usize)> = p
-                                .items
-                                .iter()
-                                .filter_map(|item| match item {
-                                    PackageItem::Data(d) => Some(
-                                        d.declarators
-                                            .iter()
-                                            .map(|v| (v.name.name.as_str(), (&d.data_type, v.dimensions.len())))
-                                            .collect::<Vec<_>>(),
-                                    ),
-                                    _ => None,
-                                })
-                                .flatten()
-                                .collect();
-                            let pkg_lets: HashMap<&str, &xezim_core::ast::decl::LetDeclaration> = p
-                                .items
-                                .iter()
-                                .filter_map(|item| match item {
-                                    PackageItem::Let(l) => Some((l.name.name.as_str(), l.as_ref())),
-                                    _ => None,
-                                })
-                                .collect();
-                            check_let_decl_legality(
-                                ld,
-                                &p.name.name,
-                                &pkg_tds,
-                                &unit_typedefs,
-                                &pkg_vars,
-                                &pkg_classes,
-                                &pkg_lets,
-                                elab,
-                                &mut errs,
-                            );
-                        }
                         _ => {}
                     }
                 }
@@ -360,7 +308,6 @@ struct Unit<'a> {
     params: &'a [xezim_core::ast::decl::ParameterDeclaration],
     ports: &'a PortList,
     items: &'a [ModuleItem],
-    let_sampled_usage_spans: &'a [(u32, u32)],
     /// Some instance of the definition may be elaborated (see
     /// `elaborated_definitions`); its instantiations are judged only then.
     elaborated: bool,
@@ -381,7 +328,7 @@ fn check_unit<'a>(
     errs: &mut Vec<String>,
 ) {
     let is_top = ConstScope::of(elab, u.name).top;
-    check_param_value_refs(u.params, u.items, is_top, pkg_names, elab, u.name, errs);
+    check_param_value_refs(u.params, u.items, is_top, pkg_names, elab, errs);
     check_pattern_counts(unit_typedefs, u.items, elab, is_top, errs);
     if xezim_core::sv_parser::strict_checks() {
         check_struct_pattern_coverage(unit_typedefs, u.items, elab, errs);
@@ -420,18 +367,9 @@ fn check_unit<'a>(
             }
         }
     }
-    check_foreach_dims(u.name, u.items, elab, errs);
-    check_select_depth(u.items, u.name, elab, errs);
-    check_assignment_ops_in_proc_and_events(u.name, u.items, elab, errs);
-    check_replication_legality(u.name, u.items, elab, errs);
-    check_part_select_legality(u.name, u.items, elab, errs);
-    check_lvalue_concat_legality(u.name, u.items, elab, errs);
-    check_type_reference_relational(u.name, u.items, elab, errs);
-    check_constant_param_syscalls(u.name, u.items, elab, errs);
-    check_inside_legality(u.name, u.items, elab, errs);
-    check_misc_legality(u.name, u.items, elab, errs);
+    check_select_depth(u.items, errs);
     if u.elaborated {
-        check_port_actuals(elab, u.name, modules_by_name, u.items, errs);
+        check_port_actuals(modules_by_name, u.items, errs);
     }
     check_generate_block_names(u.items, errs);
     check_proc_block_name_collisions(u.items, errs);
@@ -439,17 +377,6 @@ fn check_unit<'a>(
     check_wildcard_import_conflicts(u.name, u.ports, u.params, u.items, pkg_decls, errs);
     check_imported_hier_refs(modules_by_name, u.items, pkg_decls, errs);
     let classes = visible_classes(global, u.items);
-    check_tagged_legality(u.name, u.items, unit_typedefs, &classes, elab, errs);
-    check_let_legality(
-        u.name,
-        u.ports,
-        u.items,
-        u.let_sampled_usage_spans,
-        unit_typedefs,
-        &classes,
-        elab,
-        errs,
-    );
     check_inherited_local_access(&classes, u.items, errs);
     check_udp_instance_delays(udp_names, u.items, errs);
     check_member_access_roots(u.items, errs);
@@ -480,7 +407,7 @@ fn check_items_in_scopes<'a>(
     let views = if scope.top { &[][..] } else { views.of(name) };
     if views.is_empty() {
         for it in items {
-            check_module_item(it, scope, local_types, classes, true, name, errs);
+            check_module_item(it, scope, local_types, classes, true, errs);
         }
         return;
     }
@@ -489,7 +416,7 @@ fn check_items_in_scopes<'a>(
     for view in views {
         let scope = ConstScope::instance(scope.elab, view, scoped);
         for it in items {
-            check_module_item(it, scope, local_types, classes, true, name, &mut found);
+            check_module_item(it, scope, local_types, classes, true, &mut found);
         }
         for e in found.drain(..) {
             if seen.insert(e.clone()) {
@@ -510,7 +437,6 @@ fn check_module_item<'a>(
     local_types: &std::collections::HashSet<String>,
     classes: &HashMap<&'a str, &'a ClassDeclaration>,
     live: bool,
-    owner: &str,
     errs: &mut Vec<String>,
 ) {
     match item {
@@ -552,20 +478,20 @@ fn check_module_item<'a>(
         }
         ModuleItem::AlwaysConstruct(a) => {
             if live {
-                for_each_stmt_expr(&a.stmt, &mut |e| check_zero_slice(e, scope, owner, errs));
+                for_each_stmt_expr(&a.stmt, &mut |e| check_zero_slice(e, scope, errs));
             }
             check_always_has_timing_control(a, scope.elab, errs);
         }
         ModuleItem::InitialConstruct(i) => {
             if live {
-                for_each_stmt_expr(&i.stmt, &mut |e| check_zero_slice(e, scope, owner, errs));
+                for_each_stmt_expr(&i.stmt, &mut |e| check_zero_slice(e, scope, errs));
             }
         }
         ModuleItem::ContinuousAssign(ca) => {
             if live {
                 for (l, r) in &ca.assignments {
-                    for_each_expr(l, &mut |e| check_zero_slice(e, scope, owner, errs));
-                    for_each_expr(r, &mut |e| check_zero_slice(e, scope, owner, errs));
+                    for_each_expr(l, &mut |e| check_zero_slice(e, scope, errs));
+                    for_each_expr(r, &mut |e| check_zero_slice(e, scope, errs));
                 }
             }
         }
@@ -576,7 +502,7 @@ fn check_module_item<'a>(
         // the library resolver's).
         ModuleItem::GenerateRegion(gr) => {
             for it in &gr.items {
-                check_module_item(it, scope, local_types, classes, live, owner, errs);
+                check_module_item(it, scope, local_types, classes, live, errs);
             }
         }
         ModuleItem::GenerateIf(gi) => {
@@ -598,19 +524,19 @@ fn check_module_item<'a>(
                 };
                 taken |= this_live;
                 for it in items {
-                    check_module_item(it, scope, local_types, classes, this_live, owner, errs);
+                    check_module_item(it, scope, local_types, classes, this_live, errs);
                 }
             }
         }
         ModuleItem::GenerateFor(gf) => {
             for it in &gf.items {
-                check_module_item(it, scope, local_types, classes, live, owner, errs);
+                check_module_item(it, scope, local_types, classes, live, errs);
             }
         }
         ModuleItem::GenerateCase(gc) => {
             for arm in &gc.arms {
                 for it in &arm.items {
-                    check_module_item(it, scope, local_types, classes, false, owner, errs);
+                    check_module_item(it, scope, local_types, classes, false, errs);
                 }
             }
         }
@@ -1487,19 +1413,14 @@ fn width_is_confident(e: &Expression, scope: ConstScope) -> bool {
     }
 }
 
-fn check_zero_slice(e: &Expression, scope: ConstScope, owner: &str, errs: &mut Vec<String>) {
+fn check_zero_slice(e: &Expression, scope: ConstScope, errs: &mut Vec<String>) {
     if let ExprKind::RangeSelect(bx_range_select1) = &e.kind {let (kind, right) = (&bx_range_select1.kind, &bx_range_select1.right);
         if matches!(kind, RangeKind::IndexedUp | RangeKind::IndexedDown) {
             if !width_is_confident(right, scope) {
                 return;
             }
             if let Some(0) = scope.value(right) {
-                errs.push(xezim_core::elaborate::span_error_of(
-                    scope.elab,
-                    e.span,
-                    owner,
-                    "indexed part-select has zero width (LRM 1800-2017 §11.5.1)",
-                ));
+                errs.push("indexed part-select has zero width (LRM 1800-2017 §11.5.1)".to_string());
             }
         }
     }
@@ -1689,13 +1610,7 @@ pub(crate) fn for_each_child_stmt<'a>(stmt: &'a Statement, f: &mut dyn FnMut(&'a
 ///    queues resize, so they are never an error and are skipped);
 ///  - the source width is taken ONLY when every operand is a plain in-scope
 ///    identifier of known fixed width — any unresolved operand bails the check.
-fn check_stream_widths(
-    owner: &str,
-    items: &[ModuleItem],
-    scope: ConstScope,
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
+fn check_stream_widths(items: &[ModuleItem], scope: ConstScope, errs: &mut Vec<String>) {
     // Raw-AST width scan: suppress clamp warnings (elaboration re-resolves
     // every kept declaration and warns there; dead ones get elided instead).
     let vw =
@@ -1716,459 +1631,10 @@ fn check_stream_widths(
                 }
             }
             ModuleItem::AlwaysConstruct(a) => {
-                for_each_stmt(&a.stmt, &mut |s| check_stmt_stream(owner, s, &vw, scope, elab, errs));
+                for_each_stmt(&a.stmt, &mut |s| check_stmt_stream(s, &vw, scope, errs));
             }
             ModuleItem::InitialConstruct(i) => {
-                for_each_stmt(&i.stmt, &mut |s| check_stmt_stream(owner, s, &vw, scope, elab, errs));
-            }
-            _ => {}
-        }
-    }
-}
-
-/// §11.4.14 legality of streaming concatenations rejected by the runtime:
-///  - a `with [ range ]` select inside a stream requires a one-dimensional
-///    unpacked base (scalars and >=2-dim arrays are illegal); a real index or
-///    a negative start on a dynamic-array base is also illegal;
-///  - a stream cannot unpack into a real target;
-///  - a streaming concatenation cannot be a direct operand of an arithmetic
-///    binary operator without an intervening cast.
-///
-/// Note: the parser folds `with [i+:w]` into a `RangeSelect` wrapping the
-/// operand inside the StreamOp's `exprs`.
-fn check_stream_legality(
-    owner: &str,
-    items: &[ModuleItem],
-    classes: &HashMap<&str, &ClassDeclaration>,
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    // name -> number of unpacked dimensions (for the base of a with-select).
-    let mut unpacked_dims: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    // name -> true when the variable's LAST unpacked dimension is dynamic
-    // (Unsized) or a queue, i.e. a dynamic array.
-    let mut dynamic_base: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut real_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut class_vars: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-
-    fn collect_decls(
-        dt: &DataType,
-        declarators: &[VarDeclarator],
-        classes: &HashMap<&str, &ClassDeclaration>,
-        unpacked_dims: &mut std::collections::HashMap<String, usize>,
-        dynamic_base: &mut std::collections::HashSet<String>,
-        real_names: &mut std::collections::HashSet<String>,
-        class_vars: &mut std::collections::HashMap<String, String>,
-    ) {
-        let cls_name = match dt {
-            DataType::TypeReference {
-                name, dimensions, ..
-            } if dimensions.is_empty()
-                && name.scopes.is_empty()
-                && classes.contains_key(name.name.name.as_str()) =>
-            {
-                Some(name.name.name.as_str())
-            }
-            _ => None,
-        };
-        for decl in declarators {
-            if matches!(dt, DataType::Real { .. }) {
-                real_names.insert(decl.name.name.clone());
-            }
-            let n = decl.dimensions.len();
-            if n == 0 {
-                if let Some(cname) = cls_name {
-                    class_vars.insert(decl.name.name.clone(), cname.to_string());
-                }
-            }
-            unpacked_dims.insert(decl.name.name.clone(), n);
-            if n > 0 {
-                if let Some(last) = decl.dimensions.last() {
-                    if matches!(
-                        last,
-                        UnpackedDimension::Unsized(_) | UnpackedDimension::Queue { .. }
-                    ) {
-                        dynamic_base.insert(decl.name.name.clone());
-                    }
-                }
-            }
-        }
-    }
-    for it in items {
-        if let ModuleItem::DataDeclaration(d) = it {
-            collect_decls(
-                &d.data_type,
-                &d.declarators,
-                classes,
-                &mut unpacked_dims,
-                &mut dynamic_base,
-                &mut real_names,
-                &mut class_vars,
-            );
-        }
-    }
-    // Pre-pass collecting block-scoped variable/param declarations so that
-    // `with[real_index]` and dynamic-array bases declared inside a block are
-    // known when the streams are checked.
-    for it in items {
-        let stmts: &[Statement] = match it {
-            ModuleItem::AlwaysConstruct(a) => std::slice::from_ref(&a.stmt),
-            ModuleItem::InitialConstruct(i) => std::slice::from_ref(&i.stmt),
-            _ => continue,
-        };
-        for s in stmts {
-            for_each_stmt(s, &mut |x| {
-                if let StatementKind::VarDecl {
-                    data_type,
-                    declarators,
-                    ..
-                }
-                | StatementKind::ParamDecl {
-                    data_type,
-                    declarators,
-                    ..
-                } = &x.kind
-                {
-                    collect_decls(
-                        data_type,
-                        declarators,
-                        classes,
-                        &mut unpacked_dims,
-                        &mut dynamic_base,
-                        &mut real_names,
-                        &mut class_vars,
-                    );
-                }
-            });
-        }
-    }
-    fn class_has_inaccessible_member(
-        cname: &str,
-        classes: &HashMap<&str, &ClassDeclaration>,
-    ) -> bool {
-        let mut cur = Some(cname);
-        for _ in 0..32 {
-            let Some(name) = cur else {
-                return false;
-            };
-            let Some(cls) = classes.get(name) else {
-                return false;
-            };
-            for item in &cls.items {
-                if let ClassItem::Property(p) = item {
-                    if p.qualifiers.contains(&ClassQualifier::Local)
-                        || p.qualifiers.contains(&ClassQualifier::Protected)
-                    {
-                        return true;
-                    }
-                }
-            }
-            cur = cls.extends.as_ref().map(|ext| ext.name.name.as_str());
-        }
-        false
-    }
-    fn walk_stmt(
-        s: &Statement,
-        owner: &str,
-        classes: &HashMap<&str, &ClassDeclaration>,
-        elab: &ElaboratedModule,
-        unpacked_dims: &std::collections::HashMap<String, usize>,
-        dynamic_base: &std::collections::HashSet<String>,
-        real_names: &std::collections::HashSet<String>,
-        class_vars: &std::collections::HashMap<String, String>,
-        errs: &mut Vec<String>,
-    ) {
-        if let StatementKind::BlockingAssign { lvalue, rvalue }
-        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &s.kind
-        {
-            // stream into a real target
-            if matches!(rvalue.kind, ExprKind::StreamOp(_)) {
-                if let ExprKind::Ident(h) = &lvalue.kind {
-                    if real_names.contains(&h.path[0].name.name) {
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            elab,
-                            lvalue.span,
-                            owner,
-                            "a streaming concatenation cannot unpack into a real target \
-                             (LRM 1800-2023 §11.4.14.3)",
-                        ));
-                    }
-                }
-            }
-            check_stream_expr(
-                lvalue,
-                owner,
-                classes,
-                elab,
-                unpacked_dims,
-                dynamic_base,
-                real_names,
-                class_vars,
-                errs,
-            );
-            check_stream_expr(
-                rvalue,
-                owner,
-                classes,
-                elab,
-                unpacked_dims,
-                dynamic_base,
-                real_names,
-                class_vars,
-                errs,
-            );
-        }
-        if let StatementKind::Expr(e) = &s.kind {
-            check_stream_expr(
-                e,
-                owner,
-                classes,
-                elab,
-                unpacked_dims,
-                dynamic_base,
-                real_names,
-                class_vars,
-                errs,
-            );
-        }
-        for_each_child_stmt(s, &mut |c| {
-            walk_stmt(
-                c,
-                owner,
-                classes,
-                elab,
-                unpacked_dims,
-                dynamic_base,
-                real_names,
-                class_vars,
-                errs,
-            )
-        });
-    }
-    fn check_stream_expr(
-        e: &Expression,
-        owner: &str,
-        classes: &HashMap<&str, &ClassDeclaration>,
-        elab: &ElaboratedModule,
-        unpacked_dims: &std::collections::HashMap<String, usize>,
-        dynamic_base: &std::collections::HashSet<String>,
-        real_names: &std::collections::HashSet<String>,
-        class_vars: &std::collections::HashMap<String, String>,
-        errs: &mut Vec<String>,
-    ) {
-        fn peel(e: &Expression) -> &Expression {
-            match &e.kind {
-                ExprKind::Paren(x) => peel(x),
-                _ => e,
-            }
-        }
-        for_each_expr(e, &mut |node| match &node.kind {
-            // a stream directly as an arithmetic-binary operand (no cast)
-            ExprKind::Binary { left, right, .. } => {
-                let ls = matches!(peel(left).kind, ExprKind::StreamOp(_));
-                let rs = matches!(peel(right).kind, ExprKind::StreamOp(_));
-                if ls || rs {
-                    errs.push(xezim_core::elaborate::span_error_of(
-                        elab,
-                        node.span,
-                        owner,
-                        "a streaming concatenation cannot be an operand of an arithmetic \
-                         operator without a cast (LRM 1800-2023 §11.4.14)",
-                    ));
-                }
-            }
-            ExprKind::Concatenation(xs) => {
-                // Unhandled here: unsized constants in concatenations are a
-                // target-dependent rule (see the assignment-aware check in
-                // `check_stmt_stream`); applying it generically rejects legal
-                // array/queue literals such as `q = {1,2,3,4,5}`.
-                let _ = xs;
-            }
-            ExprKind::Replication(rep) => {
-                // Same target-dependent rule as concatenations.
-                let _ = rep;
-            }
-            // inspect a stream's slice size and elements
-            ExprKind::StreamOp(so) => {
-                if let Some(slice_expr) = &so.slice_size {
-                    // A member-access slice size (`obj.N`, `C#(...)::T`) is a
-                    // class/qualified TYPE reference, not an integer constant:
-                    // const-eval folds it to its type's default value (0),
-                    // which would falsely trip the positive-slice check. A
-                    // type as a slice size means "slice into that type's packed
-                    // width" (LRM 1800-2023 §11.4.14.2), always positive, so
-                    // skip it here.
-                    if !matches!(
-                        slice_expr.kind,
-                        ExprKind::MemberAccess(_) | ExprKind::TypeLiteral(_)
-                    ) && let Some(v) =
-                        xezim_core::elaborate::const_eval_i64_with_params(
-                            slice_expr,
-                            Some(&elab.parameters),
-                        )
-                        && v <= 0
-                    {
-                        let msg = format!(
-                            "streaming concatenation slice size must be positive, got {v} \
-                             (LRM 1800-2023 §11.4.14.2)"
-                        );
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            elab,
-                            slice_expr.span,
-                            owner,
-                            &msg,
-                        ));
-                    }
-                }
-                for opnd in &so.exprs {
-                    let p_opnd = peel(opnd);
-                    if let ExprKind::Ident(h) = &p_opnd.kind {
-                        if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
-                            let vname = &h.path[0].name.name;
-                            if real_names.contains(vname) {
-                                errs.push(xezim_core::elaborate::span_error_of(
-                                    elab,
-                                    opnd.span,
-                                    owner,
-                                    "real variable cannot be an item of a streaming concatenation \
-                                     (LRM 1800-2023 §11.4.14.1)",
-                                ));
-                            } else if let Some(cname) = class_vars.get(vname) {
-                                if class_has_inaccessible_member(cname, classes) {
-                                    errs.push(xezim_core::elaborate::span_error_of(
-                                        elab,
-                                        opnd.span,
-                                        owner,
-                                        "cannot stream class handle with inaccessible local or \
-                                         protected members (LRM 1800-2023 §11.4.14.1)",
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    let ExprKind::RangeSelect(rs) = &opnd.kind else {
-                        continue;
-                    };
-                    // Only a `with [range]` operand (`{>>{arr with [0 +: 2]}}`)
-                    // imposes the one-dimensional-unpacked-base rule — the
-                    // parser keeps it as an IndexedUp/IndexedDown (`+:`/`-:`)
-                    // select. A plain packed part-select operand like
-                    // `data[15:8]` (a Constant `:` range) is always legal, and
-                    // a RangeSelect with an explicit slice size
-                    // (`{<<8{v32[31:0]}}`) is likewise a packed part-select.
-                    let is_with_range = matches!(
-                        rs.kind,
-                        xezim_core::ast::expr::RangeKind::IndexedUp
-                            | xezim_core::ast::expr::RangeKind::IndexedDown
-                    );
-                    if !is_with_range || so.slice_size.is_some() {
-                        continue;
-                    }
-                    let base_name = match &rs.expr.kind {
-                        ExprKind::Ident(h) => &h.path[0].name.name,
-                        _ => "",
-                    };
-                    if base_name.is_empty() {
-                        continue;
-                    }
-                    let dims = unpacked_dims.get(base_name).copied();
-                    match dims {
-                        Some(0) | None => {
-                            // scalar base or unknown -> illegal with-select
-                            let msg = format!(
-                                "the 'with' range of a streaming concatenation requires a \
-                                 one-dimensional unpacked base, but '{base_name}' is not an \
-                                 unpacked array (LRM 1800-2023 §11.4.14.4)"
-                            );
-                            errs.push(xezim_core::elaborate::span_error_of(
-                                elab,
-                                opnd.span,
-                                owner,
-                                &msg,
-                            ));
-                        }
-                        Some(d) if d > 1 => {
-                            let msg = format!(
-                                "the 'with' range of a streaming concatenation applies to only \
-                                 one unpacked dimension, but '{base_name}' has {d} (LRM \
-                                 1800-2023 §11.4.14.4)"
-                            );
-                            errs.push(xezim_core::elaborate::span_error_of(
-                                elab,
-                                opnd.span,
-                                owner,
-                                &msg,
-                            ));
-                        }
-                        _ => {
-                            // one-dimensional base: check real / negative start.
-                            for idx in [&rs.left, &rs.right] {
-                                for_each_expr(idx, &mut |x| {
-                                    if let ExprKind::Ident(h) = &x.kind {
-                                        if real_names.contains(&h.path[0].name.name) {
-                                            errs.push(xezim_core::elaborate::span_error_of(
-                                                elab,
-                                                idx.span,
-                                                owner,
-                                                "the index of a 'with' range in a streaming \
-                                                 concatenation must be integral, not real \
-                                                 (LRM 1800-2023 §11.4.14.4)",
-                                            ));
-                                        }
-                                    }
-                                });
-                            }
-                            if dynamic_base.contains(base_name) {
-                                if let Some(v) = xezim_core::elaborate::const_eval_i64_with_params(
-                                    &rs.left,
-                                    Some(&elab.parameters),
-                                ) && v < 0
-                                {
-                                    errs.push(xezim_core::elaborate::span_error_of(
-                                        elab,
-                                        rs.left.span,
-                                        owner,
-                                        "the start of a 'with' range on a dynamic array cannot be \
-                                         negative (LRM 1800-2023 §11.4.14.4)",
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        });
-    }
-    for it in items {
-        match it {
-            ModuleItem::AlwaysConstruct(a) => {
-                walk_stmt(
-                    &a.stmt,
-                    owner,
-                    classes,
-                    elab,
-                    &unpacked_dims,
-                    &dynamic_base,
-                    &real_names,
-                    &class_vars,
-                    errs,
-                );
-            }
-            ModuleItem::InitialConstruct(i) => {
-                walk_stmt(
-                    &i.stmt,
-                    owner,
-                    classes,
-                    elab,
-                    &unpacked_dims,
-                    &dynamic_base,
-                    &real_names,
-                    &class_vars,
-                    errs,
-                );
+                for_each_stmt(&i.stmt, &mut |s| check_stmt_stream(s, &vw, scope, errs));
             }
             _ => {}
         }
@@ -2176,128 +1642,33 @@ fn check_stream_legality(
 }
 
 fn check_stmt_stream(
-    owner: &str,
     s: &Statement,
     vw: &std::collections::HashMap<String, u32>,
     scope: ConstScope,
-    elab: &ElaboratedModule,
     errs: &mut Vec<String>,
 ) {
-    match &s.kind {
-        StatementKind::VarDecl {
-            data_type,
-            declarators,
-            ..
+    if let StatementKind::VarDecl {
+        data_type,
+        declarators,
+        ..
+    }
+    | StatementKind::ParamDecl {
+        data_type,
+        declarators,
+        ..
+    } = &s.kind
+    {
+        for decl in declarators {
+            check_stream_decl(
+                data_type,
+                decl.dimensions.is_empty(),
+                decl.init.as_deref(),
+                &decl.name.name,
+                vw,
+                scope,
+                errs,
+            );
         }
-        | StatementKind::ParamDecl {
-            data_type,
-            declarators,
-            ..
-        } => {
-            for decl in declarators {
-                check_stream_decl(
-                    data_type,
-                    decl.dimensions.is_empty(),
-                    decl.init.as_deref(),
-                    &decl.name.name,
-                    vw,
-                    scope,
-                    errs,
-                );
-            }
-        }
-        StatementKind::BlockingAssign { lvalue, rvalue }
-        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } => {
-            // §11.4.12: an unsized constant number is illegal as a
-            // concatenation operand when the concatenation must form a pinned
-            // width. This applies when the whole right-hand side IS a
-            // concatenation/replication assigned to a fixed-width packed var;
-            // a concatenation nested inside a call/expression (a function
-            // argument, an index, etc.) does not itself need a pinned width
-            // and its unsized constants are legal.
-            if let ExprKind::Ident(h) = &lvalue.kind {
-                if h.root.is_none()
-                    && h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                    && vw.contains_key(&h.path[0].name.name)
-                {
-                    let check_concat = |cs: &[Expression], owner: &str, errs: &mut Vec<String>| {
-                        for x in cs {
-                            if let ExprKind::Number(n) = &x.kind
-                                && matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. })
-                            {
-                                errs.push(xezim_core::elaborate::span_error_of(
-                                    elab,
-                                    x.span,
-                                    owner,
-                                    "unsized constant number is not allowed in a \
-                                     concatenation when the target has a fixed width \
-                                     (LRM 1800-2023 §11.4.12)",
-                                ));
-                            }
-                        }
-                    };
-                    fn peel_par(e: &Expression) -> &Expression {
-                        match &e.kind {
-                            ExprKind::Paren(x) => peel_par(x),
-                            _ => e,
-                        }
-                    }
-                    let rp = peel_par(rvalue);
-                    match &rp.kind {
-                        ExprKind::Concatenation(xs) => check_concat(xs, owner, errs),
-                        ExprKind::Replication(rep) => check_concat(&rep.exprs, owner, errs),
-                        _ => {}
-                    }
-                }
-            }
-            if let ExprKind::StreamOp(so) = &rvalue.kind {
-                if let ExprKind::Ident(h) = &lvalue.kind {
-                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
-                        if let (Some(&target_w), Some(stream_w)) = (
-                            vw.get(&h.path[0].name.name),
-                            stream_width(&so.exprs, vw),
-                        ) {
-                            if stream_w > target_w {
-                                let msg = format!(
-                                    "stream source width {stream_w} exceeds fixed-size target \
-                                     width {target_w} (LRM 1800-2023 §11.4.14)"
-                                );
-                                errs.push(xezim_core::elaborate::span_error_of(
-                                    elab,
-                                    rvalue.span,
-                                    owner,
-                                    &msg,
-                                ));
-                            }
-                        }
-                    }
-                }
-            } else if let ExprKind::StreamOp(so) = &lvalue.kind {
-                if let ExprKind::Ident(h) = &rvalue.kind {
-                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
-                        if let (Some(&src_w), Some(need_w)) = (
-                            vw.get(&h.path[0].name.name),
-                            stream_width(&so.exprs, vw),
-                        ) {
-                            if src_w < need_w {
-                                let msg = format!(
-                                    "unpack source width {src_w} is too short for streaming \
-                                     target needing {need_w} bits (LRM 1800-2023 §11.4.14.3)"
-                                );
-                                errs.push(xezim_core::elaborate::span_error_of(
-                                    elab,
-                                    lvalue.span,
-                                    owner,
-                                    &msg,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -3476,34 +2847,6 @@ fn collect_idents(e: &Expression, out: &mut Vec<String>) {
     }
 }
 
-/// As `collect_idents`, but also records the span of each bare single-segment
-/// identifier, so a caller can render a `file:line:` location for a reference
-/// that points at an undeclared name.
-fn collect_idents_spanned(e: &Expression, out: &mut Vec<(String, xezim_core::ast::Span)>) {
-    match &e.kind {
-        ExprKind::Ident(h) if h.path.len() == 1 => {
-            let nm = &h.path[0].name;
-            out.push((nm.name.clone(), nm.span));
-        }
-        ExprKind::Unary { operand, .. } => collect_idents_spanned(operand, out),
-        ExprKind::Binary { left, right, .. } => {
-            collect_idents_spanned(left, out);
-            collect_idents_spanned(right, out);
-        }
-        ExprKind::Paren(x) => collect_idents_spanned(x, out),
-        ExprKind::Conditional {
-            condition,
-            then_expr,
-            else_expr,
-        } => {
-            collect_idents_spanned(condition, out);
-            collect_idents_spanned(then_expr, out);
-            collect_idents_spanned(else_expr, out);
-        }
-        _ => {}
-    }
-}
-
 fn is_builtin_type(n: &str) -> bool {
     matches!(
         n,
@@ -3593,34 +2936,25 @@ fn expr_is_real(e: &Expression, real_names: &std::collections::HashSet<String>) 
 /// "Illegal assignment expression in continuous assignment." Covers the
 /// `assign` statement (`ContinuousAssign`) and net-declaration initializers.
 /// Procedural bodies are legal and are NOT scanned here.
-fn check_continuous_assign_ops(
-    items: &[ModuleItem],
-    owner: &str,
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    let scan = |e: &Expression, owner: &str, elab: &ElaboratedModule, errs: &mut Vec<String>| {
+fn check_continuous_assign_ops(items: &[ModuleItem], errs: &mut Vec<String>) {
+    let scan = |e: &Expression, errs: &mut Vec<String>| {
         for_each_expr(e, &mut |x| match &x.kind {
-            ExprKind::AssignExpr { .. } => errs.push(xezim_core::elaborate::span_error_of(
-                elab,
-                x.span,
-                owner,
-                "assignment expression (=, +=, ...) is illegal in a continuous assignment \
-                 or net declaration assignment (LRM 1800-2023 §11.3.6)",
-            )),
+            ExprKind::AssignExpr { .. } => errs.push(
+                "assignment expression (=, +=, ...) is illegal in a continuous \
+                 assignment or net declaration assignment (LRM 1800-2023 §11.3.6)"
+                    .to_string(),
+            ),
             ExprKind::Unary { op, .. }
                 if matches!(
                     op,
                     UnaryOp::PreIncr | UnaryOp::PreDecr | UnaryOp::PostIncr | UnaryOp::PostDecr
                 ) =>
             {
-                errs.push(xezim_core::elaborate::span_error_of(
-                    elab,
-                    x.span,
-                    owner,
+                errs.push(
                     "increment/decrement operator (++ / --) is illegal in a continuous \
-                     assignment or net declaration assignment (LRM 1800-2023 §11.4.2)",
-                ))
+                     assignment or net declaration assignment (LRM 1800-2023 §11.4.2)"
+                        .to_string(),
+                )
             }
             _ => {}
         });
@@ -3629,1104 +2963,15 @@ fn check_continuous_assign_ops(
         match it {
             ModuleItem::ContinuousAssign(ca) => {
                 for (l, r) in &ca.assignments {
-                    scan(l, owner, elab, errs);
-                    scan(r, owner, elab, errs);
+                    scan(l, errs);
+                    scan(r, errs);
                 }
             }
             ModuleItem::NetDeclaration(d) => {
                 for decl in &d.declarators {
                     if let Some(init) = &decl.init {
-                        scan(init, owner, elab, errs);
+                        scan(init, errs);
                     }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// §11.3.6: an assignment operator is illegal in an event expression
-/// (`@((a = b))`) and in an expression of a procedural continuous assignment
-/// (`assign v = (a = b);`). The runtime accepts both, so reject them here so
-/// should-fail tests exit non-zero.
-fn check_assignment_ops_in_proc_and_events(
-    owner: &str,
-    items: &[ModuleItem],
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    fn contains_assign(e: &Expression) -> bool {
-        let mut hit = false;
-        for_each_expr(e, &mut |x| {
-            if matches!(x.kind, ExprKind::AssignExpr { .. }) {
-                hit = true;
-            }
-        });
-        hit
-    }
-    fn walk(
-        stmt: &Statement,
-        owner: &str,
-        elab: &ElaboratedModule,
-        errs: &mut Vec<String>,
-    ) {
-        match &stmt.kind {
-            StatementKind::TimingControl { control, .. } => {
-                if let TimingControl::Event(EventControl::EventExpr(ee)) = control {
-                    for e in ee {
-                        if contains_assign(&e.expr) {
-                            errs.push(xezim_core::elaborate::span_error_of(
-                                elab,
-                                stmt.span,
-                                owner,
-                                "an assignment operator is illegal in an event expression \
-                                 (LRM 1800-2023 §11.3.6)",
-                            ));
-                        }
-                    }
-                }
-            }
-            StatementKind::ProceduralContinuous(ProceduralContinuous::Assign {
-                rvalue, ..
-            }) => {
-                if contains_assign(rvalue) {
-                    errs.push(xezim_core::elaborate::span_error_of(
-                        elab,
-                        stmt.span,
-                        owner,
-                        "an assignment operator is illegal in a procedural continuous \
-                         assignment (LRM 1800-2023 §11.3.6)",
-                    ));
-                }
-            }
-            _ => {}
-        }
-        for_each_child_stmt(stmt, &mut |s| walk(s, owner, elab, errs));
-    }
-    for it in items {
-        match it {
-            ModuleItem::AlwaysConstruct(a) => walk(&a.stmt, owner, elab, errs),
-            ModuleItem::InitialConstruct(i) => walk(&i.stmt, owner, elab, errs),
-            _ => {}
-        }
-    }
-}
-
-/// The root identifier name of a select's base expression (`v[3:0]` → "v").
-fn base_ident_name(e: &Expression) -> &str {
-    match &e.kind {
-        ExprKind::Ident(h) => h.path.last().map_or("", |s| s.name.name.as_str()),
-        ExprKind::MemberAccess(ma) => base_ident_name(&ma.expr),
-        ExprKind::Paren(x) => base_ident_name(x),
-        _ => "",
-    }
-}
-
-/// §11.5.1: both bounds of a non-indexed part-select shall be constant integer
-/// expressions, and shall name the more significant bit first (a reversed
-/// order relative to the declared vector range is illegal). §6.12 forbids a
-/// real index into a part-select. The runtime accepts all three, so reject
-/// them here.
-fn check_part_select_legality(
-    owner: &str,
-    items: &[ModuleItem],
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    let real_vars = real_var_names(items);
-    // Unpacked-array variables: `arr[0:1]` on a `logic [7:0] arr [0:3]` is an
-    // unpacked-dimension slice (ascending bounds legal), not a packed
-    // part-select, so the reversed-bounds check below must skip them.
-    let mut unpacked_vars = std::collections::HashSet::new();
-    for it in items {
-        match it {
-            ModuleItem::DataDeclaration(d) => {
-                for decl in &d.declarators {
-                    if !decl.dimensions.is_empty() {
-                        unpacked_vars.insert(decl.name.name.clone());
-                    }
-                }
-            }
-            ModuleItem::NetDeclaration(d) => {
-                for decl in &d.declarators {
-                    if !decl.dimensions.is_empty() {
-                        unpacked_vars.insert(decl.name.name.clone());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut real_params = std::collections::HashSet::new();
-    for it in items {
-        if let ModuleItem::LocalparamDeclaration(p) | ModuleItem::ParameterDeclaration(p) = it {
-            if let xezim_core::ast::decl::ParameterKind::Data {
-                data_type,
-                assignments,
-            } = &p.kind
-            {
-                if matches!(data_type, DataType::Real { .. }) {
-                    for a in assignments {
-                        real_params.insert(a.name.name.clone());
-                    }
-                }
-            }
-        }
-    }
-    let p = Some(&elab.parameters);
-    // (msb, lsb) of an ident's declared packed range direction, if any.
-    // The (left, right) of the SINGLE packed range dimension of a Data/Net
-    // variable, only when the type has exactly one packed dimension. A
-    // part-select `q[a:b]` of a MULTI-dimensional packed array is an element
-    // select whose direction comparison against a single bit range is
-    // meaningless, and the constant evaluator cannot be trusted to resolve
-    // parameter-expression bounds (`[Cfg.W/S:0][Cfg.S-1:0]`) to exact ranges,
-    // so the reversed-bounds check applies only to singly-dimensioned,
-    // term-wise-resolvable vectors.
-    fn single_packed_range(
-        name: &str,
-        items: &[ModuleItem],
-        p: Option<&ParamMap>,
-    ) -> Option<(i64, i64)> {
-        for it in items {
-            let dt: &DataType = match it {
-                ModuleItem::DataDeclaration(d) => {
-                    if !d.declarators.iter().any(|x| x.name.name == name) {
-                        continue;
-                    }
-                    &d.data_type
-                }
-                ModuleItem::NetDeclaration(d) => {
-                    if !d.declarators.iter().any(|x| x.name.name == name) {
-                        continue;
-                    }
-                    &d.data_type
-                }
-                _ => continue,
-            };
-            let dims = packed_dims_of(dt);
-            if dims.len() != 1 {
-                return None;
-            }
-            if let PackedDimension::Range { left, right, .. } = &dims[0] {
-                if let (Some(l), Some(r)) = (
-                    xezim_core::elaborate::const_eval_i64_with_params(left, p),
-                    xezim_core::elaborate::const_eval_i64_with_params(right, p),
-                ) {
-                    return Some((l, r));
-                }
-            }
-            return None;
-        }
-        None
-    }
-    fn is_real_expr(
-        e: &Expression,
-        real_vars: &std::collections::HashSet<String>,
-        real_params: &std::collections::HashSet<String>,
-    ) -> bool {        match &e.kind {
-            ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_)),
-            ExprKind::Ident(h) => {
-                h.root.is_none()
-                    && h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                    && (real_vars.contains(&h.path[0].name.name)
-                        || real_params.contains(&h.path[0].name.name))
-            }
-            ExprKind::Paren(x) => is_real_expr(x, real_vars, real_params),
-            _ => false,
-        }
-    }
-    // §5.7.1: a sized signed literal (`3'sb111`) evaluates to its signed
-    // value (-1), not the raw bits (7). `const_eval_i64_with_params` yields
-    // the raw bits, so sign-fold sized signed literals here before comparing
-    // part-select bounds against a declared vector range.
-    let lit_signed = |e: &Expression| -> Option<i64> {
-        match &e.kind {
-            ExprKind::Number(n) => match &**n {
-                NumberLiteral::Integer {
-                    signed: true,
-                    size,
-                    base,
-                    value,
-                    ..
-                } => {
-                    let s = value.replace('_', "");
-                    let digits = match base {
-                        NumberBase::Binary => 2,
-                        NumberBase::Octal => 8,
-                        NumberBase::Decimal => 10,
-                        NumberBase::Hex => 16,
-                    };
-                    let mut v = i64::from_str_radix(&s, digits).ok()?;
-                    if let Some(w) = size {
-                        let w = *w;
-                        // Sign-extend from the declared width.
-                        if w > 0 && w < 63 {
-                            let sign = 1i64 << (w - 1);
-                            if v & sign != 0 {
-                                v = (v & ((1i64 << w) - 1)) - (1i64 << w);
-                            }
-                        }
-                    }
-                    Some(v)
-                }
-                NumberLiteral::Integer { .. } => {
-                    xezim_core::elaborate::const_eval_i64_with_params(e, p)
-                }
-                _ => None,
-            },
-            // A bare parameter/localparam reference resolves to its exact
-            // declared value. Any arithmetic expression (e.g. `3'd7 + 3'd2`)
-            // whose width the constant evaluator folds differently than SV's
-            // self-determined rules is deliberately NOT accepted here, so the
-            // reversed-bounds check never sees a wrong value.
-            ExprKind::Ident(h) => {
-                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
-                    xezim_core::elaborate::const_eval_i64_with_params(e, p)
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    };
-    let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
-        if let ExprKind::RangeSelect(rd) = &e.kind {
-            if rd.kind == RangeKind::Constant {
-                // Real bound.
-                if is_real_expr(&rd.left, &real_vars, &real_params)
-                    || is_real_expr(&rd.right, &real_vars, &real_params)
-                {
-                    errs.push(xezim_core::elaborate::span_error_of(
-                        elab,
-                        e.span,
-                        owner,
-                        "the bound of a part-select must be a constant integer expression, \
-                         not a real (LRM 1800-2023 §11.5.1/§6.12)",
-                    ));
-                    return;
-                }
-                // Reversed bounds: the first must address a MORE significant bit
-                // than the second, matching the declared vector range order.
-                // Skip unpacked-array variables (slice) and multi-dimensional
-                // packed arrays (`q[1:1]` is an element select — the direction
-                // comparison does not apply). Use the single packed range only.
-                if let Some((dl, dr)) = single_packed_range(
-                    base_ident_name(&rd.expr),
-                    items,
-                    p,
-                )
-                && !unpacked_vars.contains(base_ident_name(&rd.expr))
-                && let (Some(l), Some(r)) = (
-                    lit_signed(&rd.left),
-                    lit_signed(&rd.right),
-                )
-                {
-                    // More significant is larger when the decl descends (dl>dr),
-                    // smaller when it ascends (dl<dr).
-                    let legal = (l >= r) == (dl >= dr);
-                    if !legal {
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            elab,
-                            e.span,
-                            owner,
-                            "the first bound of a part-select shall address a more \
-                             significant bit than the second, per the declared vector \
-                             range (LRM 1800-2023 §11.5.1)",
-                        ));
-                    }
-                }
-            }
-        }
-    };
-    for it in items {
-        match it {
-            ModuleItem::ContinuousAssign(ca) => {
-                for (l, r) in &ca.assignments {
-                    for_each_expr(l, &mut |x| scan(x, owner, errs));
-                    for_each_expr(r, &mut |x| scan(x, owner, errs));
-                }
-            }
-            ModuleItem::AlwaysConstruct(a) => {
-                for_each_stmt_expr(&a.stmt, &mut |x| scan(x, owner, errs));
-            }
-            ModuleItem::InitialConstruct(i) => {
-                for_each_stmt_expr(&i.stmt, &mut |x| scan(x, owner, errs));
-            }
-            _ => {}
-        }
-    }
-}
-
-/// §10.9/§11.4.12.1: an assignment left-hand side may not be a bit-/part-select
-/// of a concatenation, and may not be a concatenation that includes a string
-/// (strings are variable-length, so cannot be an assignment target). The runtime
-/// accepts both, so reject them here.
-fn check_lvalue_concat_legality(
-    owner: &str,
-    items: &[ModuleItem],
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    let mut strings = std::collections::HashSet::new();
-    for it in items {
-        if let ModuleItem::DataDeclaration(d) = it {
-            if matches!(
-                d.data_type,
-                DataType::Simple {
-                    kind: SimpleType::String,
-                    ..
-                }
-            ) {
-                for decl in &d.declarators {
-                    strings.insert(decl.name.name.clone());
-                }
-            }
-        }
-    }
-    fn is_string(e: &Expression, strings: &std::collections::HashSet<String>) -> bool {
-        match &e.kind {
-            ExprKind::StringLiteral(_) => true,
-            ExprKind::Ident(h) => {
-                h.root.is_none()
-                    && h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                    && strings.contains(&h.path[0].name.name)
-            }
-            ExprKind::Paren(x) => is_string(x, strings),
-            // A nested replication of strings (`{{s, "!"}}`) or a
-            // concatenation of strings (`{s, "!"}`) is itself a string; a
-            // variable multiplier on it is legal.
-            ExprKind::Replication(rd) => {
-                !rd.exprs.is_empty()
-                    && rd.exprs.iter().all(|x| is_string(x, strings))
-            }
-            ExprKind::Concatenation(xs) => {
-                !xs.is_empty() && xs.iter().all(|x| is_string(x, strings))
-            }
-            _ => false,
-        }
-    }
-    // Given an lvalue expression, returns a message describing the illegal
-    // construct if the lvalue contains one (scanning top-down, innermost wins
-    // only if it also contains one).
-    fn lv_error(
-        e: &Expression,
-        strings: &std::collections::HashSet<String>,
-    ) -> Option<&'static str> {
-        match &e.kind {
-            // A part-/bit-select of a concatenation: `{a,b}[3:2]` / `{a,b}[3]`.
-            // A single-bit select is a RangeSelect whose left==right constant.
-            ExprKind::RangeSelect(rd) => {
-                if matches!(rd.expr.kind, ExprKind::Concatenation(_)) {
-                    return Some(
-                        "a bit-/part-select of a concatenation cannot be an assignment \
-                         target (LRM 1800-2023 §10.9)",
-                    );
-                }
-                None
-            }
-            // A concatenation of which at least one operand is a string.
-            ExprKind::Concatenation(elts) => {
-                if elts.iter().any(|x| is_string(x, strings)) {
-                    Some(
-                        "a concatenation that contains a string cannot be an assignment \
-                         target (strings are variable-length, LRM 1800-2023 §6.16)",
-                    )
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    }
-    fn walk_stmt(
-        stmt: &Statement,
-        owner: &str,
-        elab: &ElaboratedModule,
-        strings: &std::collections::HashSet<String>,
-        errs: &mut Vec<String>,
-    ) {
-        if let StatementKind::BlockingAssign { lvalue, rvalue }
-        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &stmt.kind
-        {
-            if let Some(msg) = lv_error(lvalue, strings) {
-                errs.push(xezim_core::elaborate::span_error_of(elab, lvalue.span, owner, msg));
-            } else {
-                let _ = rvalue;
-            }
-        }
-        if let StatementKind::ProceduralContinuous(
-            xezim_core::ast::stmt::ProceduralContinuous::Assign { lvalue, rvalue },
-        ) = &stmt.kind
-        {
-            if let Some(msg) = lv_error(lvalue, strings) {
-                errs.push(xezim_core::elaborate::span_error_of(elab, lvalue.span, owner, msg));
-            } else {
-                let _ = rvalue;
-            }
-        }
-        for_each_child_stmt(stmt, &mut |s| walk_stmt(s, owner, elab, strings, errs));
-    }
-    for it in items {
-        match it {
-            ModuleItem::AlwaysConstruct(a) => walk_stmt(&a.stmt, owner, elab, &strings, errs),
-            ModuleItem::InitialConstruct(i) => walk_stmt(&i.stmt, owner, elab, &strings, errs),
-            ModuleItem::ContinuousAssign(ca) => {
-                for (l, r) in &ca.assignments {
-                    if let Some(msg) = lv_error(l, &strings) {
-                        errs.push(xezim_core::elaborate::span_error_of(elab, l.span, owner, msg));
-                    }
-                    let _ = r;
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// §v6.23: the type operator `type(T)` produces a *type*, so only equality and
-/// inequality operators may be applied to it; a relational operator like `<`,
-/// `>`, `<=`, `>=` is illegal on a type reference.
-fn check_type_reference_relational(
-    owner: &str,
-    items: &[ModuleItem],
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
-        // `type(T)` is represented as the internal marker call `$__xz_type_op`.
-        let is_type_ref = |e: &Expression| {
-            matches!(e.kind, ExprKind::TypeLiteral(_))
-                || matches!(&e.kind, ExprKind::SystemCall(sc) if sc.name == "$__xz_type_op")
-        };
-        if let ExprKind::Binary { op, left, right } = &e.kind {
-            let relational = matches!(
-                op,
-                BinaryOp::Lt | BinaryOp::Leq | BinaryOp::Gt | BinaryOp::Geq
-            );
-            if relational && (is_type_ref(left) || is_type_ref(right)) {
-                errs.push(xezim_core::elaborate::span_error_of(
-                    elab,
-                    e.span,
-                    owner,
-                    "a type reference `type(T)` can be compared only for equality/inequality, \
-                     not with a relational operator (LRM 1800-2023 §6.23)",
-                ));
-            }
-        }
-    };
-    for it in items {
-        match it {
-            ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => {
-                if let xezim_core::ast::decl::ParameterKind::Data { assignments, .. } = &p.kind {
-                    for a in assignments {
-                        if let Some(init) = &a.init {
-                            for_each_expr(init, &mut |x| scan(x, owner, errs));
-                        }
-                    }
-                }
-            }
-            ModuleItem::DataDeclaration(d) => {
-                for decl in &d.declarators {
-                    if let Some(init) = &decl.init {
-                        for_each_expr(init, &mut |x| scan(x, owner, errs));
-                    }
-                }
-            }
-            ModuleItem::ContinuousAssign(ca) => {
-                for (l, r) in &ca.assignments {
-                    for_each_expr(l, &mut |x| scan(x, owner, errs));
-                    for_each_expr(r, &mut |x| scan(x, owner, errs));
-                }
-            }
-            ModuleItem::AlwaysConstruct(a) => {
-                for_each_stmt_expr(&a.stmt, &mut |x| scan(x, owner, errs));
-            }
-            ModuleItem::InitialConstruct(i) => {
-                for_each_stmt_expr(&i.stmt, &mut |x| scan(x, owner, errs));
-            }
-            _ => {}
-        }
-    }
-}
-
-/// §6.20.2: a parameter value is a constant expression. `$stacktrace` (and a
-/// few other system functions) are run-time-only and not constant, so calling
-/// one to initialize a parameter is illegal. `$sformatf` with constant \
-/// arguments is legal and is NOT flagged.
-fn check_constant_param_syscalls(
-    owner: &str,
-    items: &[ModuleItem],
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    // System functions whose result depends on run-time state and so can never
-    // appear in a constant expression.
-    const NONCONST: &[&str] = &[
-        "stacktrace",
-        "time",
-        "stime",
-        "realtime",
-        "random",
-        "urandom",
-        "fopen",
-        "fgetc",
-        "fgets",
-        "readmemb",
-    ];
-    let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
-        if let ExprKind::SystemCall(sc) = &e.kind {
-            let plain = sc.name.trim_start_matches('$');
-            if NONCONST.iter().any(|n| n.eq_ignore_ascii_case(plain)) {
-                errs.push(xezim_core::elaborate::span_error_of(
-                    elab,
-                    e.span,
-                    owner,
-                    "this system function is not constant and cannot initialize a \
-                     parameter (LRM 1800-2023 §6.20.2/§20.17.2)",
-                ));
-            }
-        }
-    };
-    for it in items {
-        if let ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) = it {
-            if let xezim_core::ast::decl::ParameterKind::Data { assignments, .. } = &p.kind {
-                for a in assignments {
-                    if let Some(init) = &a.init {
-                        for_each_expr(init, &mut |x| scan(x, owner, errs));
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// §11.4.13 / §6.12: inside-operand legality.
-/// - The left operand of `inside` must be singular; an unpacked array cannot be
-///   tested `inside` a set.
-/// - A range whose bounds are class handles has no defined relational order.
-/// - A tolerance range `[c +/- m]` needs an arithmetic center; a string center
-///   (no +/-) is illegal.
-fn check_inside_legality(
-    owner: &str,
-    items: &[ModuleItem],
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    let mut strings = std::collections::HashSet::new();
-    let mut unpacked = std::collections::HashSet::new();
-    let mut class_handles = std::collections::HashSet::new();
-    for it in items {
-        if let ModuleItem::DataDeclaration(d) = it {
-            // A class handle is a user-defined type reference (`obj_c h`).
-            if matches!(d.data_type, DataType::TypeReference { .. }) {
-                for decl in &d.declarators {
-                    class_handles.insert(decl.name.name.clone());
-                }
-            }
-            if matches!(
-                d.data_type,
-                DataType::Simple {
-                    kind: SimpleType::String,
-                    ..
-                }
-            ) {
-                for decl in &d.declarators {
-                    strings.insert(decl.name.name.clone());
-                }
-            }
-            for decl in &d.declarators {
-                if !decl.dimensions.is_empty() {
-                    unpacked.insert(decl.name.name.clone());
-                }
-            }
-        }
-    }
-    fn ident_name(e: &Expression) -> Option<String> {
-        match &e.kind {
-            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                Some(h.path[0].name.name.clone())
-            }
-            ExprKind::Paren(x) => ident_name(x),
-            _ => None,
-        }
-    }
-    // True when the expression (or, for a tolerance, its center) is a string.
-    fn string_in_any(
-        e: &Expression,
-        strings: &std::collections::HashSet<String>,
-    ) -> bool {
-        match &e.kind {
-            ExprKind::StringLiteral(_) => true,
-            _ => ident_name(e).map_or(false, |n| strings.contains(&n)),
-        }
-    }
-    let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
-        if let ExprKind::Inside(id2) = &e.kind {
-            // LHS must be singular; an unpacked-array operand is illegal.
-            if let Some(n) = ident_name(&id2.expr) {
-                if unpacked.contains(&n) {
-                    errs.push(xezim_core::elaborate::span_error_of(
-                        elab,
-                        e.span,
-                        owner,
-                        "the left operand of `inside` must be singular; an unpacked array \
-                         cannot be tested inside a set (LRM 1800-2023 §11.4.13)",
-                    ));
-                    return;
-                }
-            }
-            for r in &id2.ranges {
-                // A class-handle bound in a range: `[h1:h2]`.
-                if let ExprKind::Range(a, b) = &r.kind {
-                    for bound in [a, b] {
-                        if let Some(n) = ident_name(bound) {
-                            if class_handles.contains(&n) {
-                                errs.push(xezim_core::elaborate::span_error_of(
-                                    elab,
-                                    e.span,
-                                    owner,
-                                    "a range bound of `inside` is a class handle, for which \
-                                     no relational ordering is defined (LRM 1800-2023 §11.4.13)",
-                                ));
-                                return;
-                            }
-                        }
-                    }
-                }
-                // A tolerance range `[c +/- m]` (encoded as `$__xz_tolerance`
-                // system calls) whose center is a string is illegal.
-                for_each_expr(r, &mut |x| {
-                    if let ExprKind::SystemCall(sc) = &x.kind {
-                        if sc.name == "$__xz_tolerance" && !sc.args.is_empty() {
-                            if string_in_any(&sc.args[0], &strings) {
-                                errs.push(xezim_core::elaborate::span_error_of(
-                                    elab,
-                                    e.span,
-                                    owner,
-                                    "the center of a `inside` tolerance range must be \
-                                     arithmetic; a string center has no +/- (LRM 1800-2023 §11.4.13)",
-                                ));
-                            }
-                        }
-                    }
-                });
-            }
-        }
-    };
-    for it in items {
-        match it {
-            ModuleItem::AlwaysConstruct(a) => {
-                for_each_stmt_expr(&a.stmt, &mut |x| scan(x, owner, errs))
-            }
-            ModuleItem::InitialConstruct(i) => {
-                for_each_stmt_expr(&i.stmt, &mut |x| scan(x, owner, errs))
-            }
-            ModuleItem::ContinuousAssign(ca) => {
-                for (l, r) in &ca.assignments {
-                    for_each_expr(l, &mut |x| scan(x, owner, errs));
-                    for_each_expr(r, &mut |x| scan(x, owner, errs));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// §11.4.13 / §7.8: whole-unpacked-array equivalence requires equal element
-/// types, so `int[3] == byte[3]` and `sel ? int[3] : byte[3]` are illegal;
-/// and §11.4.14.3: the source of a streaming-concatenation unpack must be of
-/// a bit-stream type, so `{>>{x,y}} = real` is illegal. All accepted by the
-/// runtime, so reject them here.
-fn check_misc_legality(
-    owner: &str,
-    items: &[ModuleItem],
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    // Element-type fingerprint for a data type (used to compare array element
-    // types); unpacked-array declarations carry the element type directly.
-    fn elem_key(dt: &DataType) -> String {
-        match dt {
-            DataType::IntegerVector { kind, signing, .. } => {
-                format!("intvec:{kind:?}:{signing:?}")
-            }
-            DataType::IntegerAtom { kind, signing, .. } => {
-                format!("intatom:{kind:?}:{signing:?}")
-            }
-            DataType::Real { .. } => "real".to_string(),
-            DataType::Simple { kind, .. } => format!("simple:{kind:?}"),
-            DataType::TypeReference { name, dimensions, .. } => {
-                // Compare by type path only (no source spans): two identical
-                // typedef references must map to the same key, and the Debug
-                // of TypeName embeds Span, so build the path explicitly.
-                let path = name
-                    .scopes
-                    .iter()
-                    .map(|s| s.name.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("::");
-                let joined = if path.is_empty() {
-                    name.name.name.as_str().to_string()
-                } else {
-                    format!("{path}::{}", name.name.name)
-                };
-                format!("tref:{joined}:dims={}", dimensions.len())
-            }
-            DataType::Struct(_) => "struct".to_string(),
-            DataType::Enum(_) => "enum".to_string(),
-            other => format!("{other:?}"),
-        }
-    }
-    // Map unqualified ident -> element-type key, only for unpacked arrays.
-    let mut unpacked_elem: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    let mut real_names = std::collections::HashSet::new();
-    for it in items {
-        if let ModuleItem::DataDeclaration(d) = it {
-            for decl in &d.declarators {
-                if !decl.dimensions.is_empty() {
-                    unpacked_elem.insert(decl.name.name.clone(), elem_key(&d.data_type));
-                }
-                if matches!(d.data_type, DataType::Real { .. }) {
-                    real_names.insert(decl.name.name.clone());
-                }
-            }
-        }
-    }
-    fn ident(e: &Expression) -> Option<&str> {
-        match &e.kind {
-            ExprKind::Ident(h)
-                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
-            {
-                Some(h.path[0].name.name.as_str())
-            }
-            ExprKind::Paren(x) => ident(x),
-            _ => None,
-        }
-    }
-    // Walk every statement-shaped construct for the checks above.
-    fn walk_stmt(
-        stmt: &Statement,
-        owner: &str,
-        elab: &ElaboratedModule,
-        unpacked_elem: &std::collections::HashMap<String, String>,
-        real_names: &std::collections::HashSet<String>,
-        errs: &mut Vec<String>,
-    ) {
-        // `{>>{x,y}} = <real>` and `{<<slice {..}} = `<real>.
-        if let StatementKind::BlockingAssign { lvalue, rvalue }
-        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &stmt.kind
-        {
-            if matches!(lvalue.kind, ExprKind::StreamOp(_)) {
-                if let Some(n) = ident(rvalue) {
-                    if real_names.contains(n) {
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            elab,
-                            rvalue.span,
-                            owner,
-                            "the source of a streaming-concatenation unpack must be of a \
-                             bit-stream type; a real is not (LRM 1800-2023 §11.4.14.3)",
-                        ));
-                    }
-                }
-            }
-            for_each_expr(rvalue, &mut |x| check_expr_node(x, owner, elab, unpacked_elem, errs));
-        }
-        if let StatementKind::Expr(e) = &stmt.kind {
-            for_each_expr(e, &mut |x| check_expr_node(x, owner, elab, unpacked_elem, errs));
-        }
-        for_each_child_stmt(stmt, &mut |s| walk_stmt(s, owner, elab, unpacked_elem, real_names, errs));
-    }
-    fn check_expr_node(
-        e: &Expression,
-        owner: &str,
-        elab: &ElaboratedModule,
-        unpacked_elem: &std::collections::HashMap<String, String>,
-        errs: &mut Vec<String>,
-    ) {
-        let report = |a: &str, b: &str, owner: &str, errs: &mut Vec<String>| {
-            let ea = unpacked_elem.get(a);
-            let eb = unpacked_elem.get(b);
-            if let (Some(ea), Some(eb)) = (ea, eb) {
-                if ea != eb {
-                    errs.push(xezim_core::elaborate::span_error_of(
-                        elab,
-                        e.span,
-                        owner,
-                        "whole unpacked arrays of different element types cannot be compared \
-                         or selected between in a conditional (LRM 1800-2023 §7.8)",
-                    ));
-                }
-            }
-        };
-        match &e.kind {
-            ExprKind::Binary { op, left, right } => {
-                if matches!(op, BinaryOp::Eq | BinaryOp::Neq) {
-                    if let (Some(la), Some(ra)) = (ident(left), ident(right)) {
-                        report(la, ra, owner, errs);
-                    }
-                }
-            }
-            ExprKind::Conditional {
-                condition: _,
-                then_expr,
-                else_expr,
-            } => {
-                if let (Some(ta), Some(ea)) = (ident(then_expr), ident(else_expr)) {
-                    report(ta, ea, owner, errs);
-                }
-            }
-            _ => {}
-        }
-    }
-    for it in items {
-        match it {
-            ModuleItem::AlwaysConstruct(a) => walk_stmt(
-                &a.stmt,
-                owner,
-                elab,
-                &unpacked_elem,
-                &real_names,
-                errs,
-            ),
-            ModuleItem::InitialConstruct(i) => walk_stmt(
-                &i.stmt,
-                owner,
-                elab,
-                &unpacked_elem,
-                &real_names,
-                errs,
-            ),
-            ModuleItem::ContinuousAssign(ca) => {
-                for (l, r) in &ca.assignments {
-                    if matches!(l.kind, ExprKind::StreamOp(_)) {
-                        if let Some(n) = ident(r) {
-                            if real_names.contains(n) {
-                                errs.push(xezim_core::elaborate::span_error_of(
-                                    elab,
-                                    r.span,
-                                    owner,
-                                    "the source of a streaming-concatenation unpack must be of \
-                                     a bit-stream type; a real is not (LRM 1800-2023 §11.4.14.3)",
-                                ));
-                            }
-                        }
-                    }
-                    check_expr_node(r, owner, elab, &unpacked_elem, errs);
-                    check_expr_node(l, owner, elab, &unpacked_elem, errs);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// §11.4.12.1: a replication of integral values needs a constant, non-x/z,
-/// non-negative multiplier; only a string replication (§11.4.12.2) may use a
-/// non-constant one. Also: an expression containing a replication cannot be an
-/// assignment left-hand side. Both are accepted by the runtime, so reject them
-/// here (matches the reference simulator's elaboration error).
-fn check_replication_legality(
-    owner: &str,
-    items: &[ModuleItem],
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    // §11.4.12.2: a replication whose body folds to a string (list) may keep a
-    // non-constant multiplier. Build the set of string-typed variable names.
-    let mut strings = std::collections::HashSet::new();
-    for it in items {
-        if let ModuleItem::DataDeclaration(d) = it {
-            if matches!(
-                d.data_type,
-                DataType::Simple {
-                    kind: SimpleType::String,
-                    ..
-                }
-            ) {
-                for decl in &d.declarators {
-                    strings.insert(decl.name.name.clone());
-                }
-            }
-        }
-    }
-    // Names of module parameters/localparams and of ordinary variables. A
-    // replication multiplier referencing only parameters is a constant
-    // expression; only a multiplier that references an ordinary variable is
-    // illegal under §11.4.12.1.
-    let mut params = std::collections::HashSet::new();
-    let mut vars = std::collections::HashSet::new();
-    for it in items {
-        match it {
-            ModuleItem::ParameterDeclaration(pr) | ModuleItem::LocalparamDeclaration(pr) => {
-                if let xezim_core::ast::decl::ParameterKind::Data { assignments, .. } = &pr.kind {
-                    for a in assignments {
-                        params.insert(a.name.name.clone());
-                    }
-                }
-            }
-            ModuleItem::DataDeclaration(d) => {
-                for decl in &d.declarators {
-                    vars.insert(decl.name.name.clone());
-                }
-            }
-            ModuleItem::NetDeclaration(d) => {
-                for decl in &d.declarators {
-                    vars.insert(decl.name.name.clone());
-                }
-            }
-            _ => {}
-        }
-    }
-    fn is_string(e: &Expression, strings: &std::collections::HashSet<String>) -> bool {
-        match &e.kind {
-            ExprKind::StringLiteral(_) => true,
-            ExprKind::Ident(h) => {
-                h.root.is_none()
-                    && h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                    && strings.contains(&h.path[0].name.name)
-            }
-            ExprKind::Paren(x) => is_string(x, strings),
-            // A nested replication of strings (`{{s, "!"}}`) or a
-            // concatenation of strings (`{s, "!"}`) is itself a string; a
-            // variable multiplier on it is legal.
-            ExprKind::Replication(rd) => {
-                !rd.exprs.is_empty()
-                    && rd.exprs.iter().all(|x| is_string(x, strings))
-            }
-            ExprKind::Concatenation(xs) => {
-                !xs.is_empty() && xs.iter().all(|x| is_string(x, strings))
-            }
-            _ => false,
-        }
-    }
-    let p = Some(&elab.parameters);
-    // §11.4.12.1: an lvalue may not be a concatenation whose operand is a
-    // replication (`{a, {2{b}}} = x`). This is a structural rule on the
-    // lvalue's concatenation shape only — a replication inside an index/
-    // select (`q[{1{$}}-1] = 8`) is a legal element-select lvalue.
-    fn lv_has_structural_replication(e: &Expression) -> bool {
-        let e = match &e.kind {
-            ExprKind::Paren(x) => x.as_ref(),
-            _ => e,
-        };
-        match &e.kind {
-            ExprKind::Replication(_) => true,
-            ExprKind::Concatenation(xs) => {
-                xs.iter().any(|x| matches!(x.kind, ExprKind::Replication(_)))
-            }
-            _ => false,
-        }
-    }
-    fn count_refs_var(
-        e: &Expression,
-        vars: &std::collections::HashSet<String>,
-        params: &std::collections::HashSet<String>,
-    ) -> bool {
-        // §11.4.12.1: a replication multiplier must be a constant expression.
-        // `$bits(v)` / `$size(v)` / `$left(v)` &c are constant over a declared
-        // variable's TYPE (only its declared shape, not its value), so a
-        // variable referenced only inside such a size-query argument is still
-        // constant and does not make the multiplier non-constant.
-        const SIZE_QUERY: &[&str] = &[
-            "$bits", "$size", "$left", "$right", "$high", "$low", "$dimensions",
-            "$unpacked_dimensions", "$increment",
-        ];
-        // Spans of size-query operands, e.g. `v` in `$bits(v)`; idents inside
-        // them are constant and must not be counted as variable references.
-        let mut query_operand_spans: Vec<(u32, u32)> = Vec::new();
-        for_each_expr(e, &mut |q| {
-            if let ExprKind::SystemCall(sc) = &q.kind
-                && SIZE_QUERY.contains(&sc.name.as_str())
-            {
-                if let Some(a) = sc.args.first() {
-                    query_operand_spans.push((a.span.start, a.span.end));
-                }
-            }
-        });
-        let mut found = false;
-        for_each_expr(e, &mut |x| {
-            if let ExprKind::Ident(h) = &x.kind {
-                if h.root.is_none()
-                    && h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                    && vars.contains(&h.path[0].name.name)
-                    && !params.contains(&h.path[0].name.name)
-                    && !query_operand_spans
-                        .iter()
-                        .any(|&(s, e)| s <= x.span.start && x.span.end <= e)
-                {
-                    found = true;
-                }
-            }
-        });
-        found
-    }
-    let nonconst_rep = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
-        if let ExprKind::Replication(rd) = &e.kind {
-            let const_count =
-                xezim_core::elaborate::const_eval_i64_with_params(&rd.count, p).is_some();
-            let body_is_string = rd.exprs.iter().all(|x| is_string(x, &strings));
-            if !const_count
-                && !body_is_string
-                && count_refs_var(&rd.count, &vars, &params)
-            {
-                errs.push(xezim_core::elaborate::span_error_of(
-                    elab,
-                    e.span,
-                    owner,
-                    "the multiplier of a replication of integral values must be a constant \
-                     expression, not a variable (LRM 1800-2023 §11.4.12.1)",
-                ));
-            }
-        }
-    };
-    fn walk_stmt(
-        stmt: &Statement,
-        owner: &str,
-        elab: &ElaboratedModule,
-        nonconst_rep: &dyn Fn(&Expression, &str, &mut Vec<String>),
-        errs: &mut Vec<String>,
-    ) {
-        if let StatementKind::BlockingAssign { lvalue, rvalue }
-        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &stmt.kind
-        {
-            if lv_has_structural_replication(lvalue) {
-                errs.push(xezim_core::elaborate::span_error_of(
-                    elab,
-                    stmt.span,
-                    owner,
-                    "an expression that contains a replication cannot be the left-hand side \
-                     of an assignment (LRM 1800-2023 §11.4.12.1)",
-                ));
-            }
-            for_each_expr(rvalue, &mut |x| nonconst_rep(x, owner, errs));
-        }
-        if let StatementKind::Expr(e) = &stmt.kind {
-            for_each_expr(e, &mut |x| nonconst_rep(x, owner, errs));
-        }
-        for_each_child_stmt(stmt, &mut |s| walk_stmt(s, owner, elab, nonconst_rep, errs));
-    }
-    for it in items {
-        match it {
-            ModuleItem::AlwaysConstruct(a) => walk_stmt(&a.stmt, owner, elab, &nonconst_rep, errs),
-            ModuleItem::InitialConstruct(i) => walk_stmt(&i.stmt, owner, elab, &nonconst_rep, errs),
-            ModuleItem::ContinuousAssign(ca) => {
-                for (l, r) in &ca.assignments {
-                    if lv_has_structural_replication(l) {
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            elab,
-                            ca.span,
-                            owner,
-                            "an expression that contains a replication cannot be the left-hand \
-                             side of an assignment (LRM 1800-2023 §11.4.12.1)",
-                        ));
-                    }
-                    for_each_expr(r, &mut |x| nonconst_rep(x, owner, errs));
                 }
             }
             _ => {}
@@ -4737,7 +2982,8 @@ fn check_replication_legality(
 /// Names of `real` variables declared directly in a module/interface scope.
 /// Real is what the §11.3.1 operator restrictions care about (strings are
 /// separately rejected by `check_wildcard_cmp`).
-fn real_var_names(items: &[ModuleItem]) -> std::collections::HashSet<String> {    let mut real = std::collections::HashSet::new();
+fn real_var_names(items: &[ModuleItem]) -> std::collections::HashSet<String> {
+    let mut real = std::collections::HashSet::new();
     for it in items {
         if let ModuleItem::DataDeclaration(d) = it {
             if matches!(d.data_type, DataType::Real { .. }) {
@@ -5045,2180 +3291,6 @@ fn check_contextless_tagged(items: &[ModuleItem], errs: &mut Vec<String>) {
             ModuleItem::AlwaysConstruct(a) => for_each_stmt_expr(&a.stmt, &mut |e| check_node(e, errs)),
             ModuleItem::InitialConstruct(i) => for_each_stmt_expr(&i.stmt, &mut |e| check_node(e, errs)),
             ModuleItem::FinalConstruct(fc) => for_each_stmt_expr(&fc.stmt, &mut |e| check_node(e, errs)),
-            _ => {}
-        }
-    }
-}
-
-/// §11.9: tagged union expression legality:
-/// 1. A `tagged` expression as a direct (or conditional-arm) argument to a
-///    system call has no context type and is illegal.
-/// 2. In a typed context (assignment, declaration initializer, or `T'(...)`
-///    cast), the tag name must be a member of that tagged union type, void
-///    members must not take a value, non-void members must take a value, and
-///    the value expression's type must be compatible with the member's type.
-fn check_tagged_legality<'a>(
-    owner: &str,
-    items: &'a [ModuleItem],
-    unit_typedefs: &HashMap<&'a str, &'a DataType>,
-    classes: &HashMap<&'a str, &'a ClassDeclaration>,
-    elab: &'a ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    use xezim_core::ast::expr::TaggedData;
-    use xezim_core::ast::types::{StructUnionKind, StructUnionType};
-
-    #[derive(Clone, Copy)]
-    struct Ctx<'b, 'e> {
-        owner: &'b str,
-        unit_tds: &'b HashMap<&'b str, &'b DataType>,
-        classes: &'b HashMap<&'b str, &'b ClassDeclaration>,
-        elab: &'e ElaboratedModule,
-    }
-
-    #[derive(Clone, Copy)]
-    enum TaggedValCat<'b> {
-        Void,
-        Integral,
-        Real,
-        String,
-        Chandle,
-        Event,
-        Null,
-        Class(&'b str),
-        UnpackedAggregate,
-        Other,
-    }
-
-    fn peel_parens(mut e: &Expression) -> &Expression {
-        while let ExprKind::Paren(inner) = &e.kind {
-            e = inner;
-        }
-        e
-    }
-
-    fn resolve_typedef<'b>(
-        mut dt: &'b DataType,
-        local_tds: &HashMap<&str, &'b DataType>,
-        ctx: Ctx<'b, 'b>,
-    ) -> &'b DataType {
-        for _ in 0..16 {
-            let DataType::TypeReference {
-                name, dimensions, ..
-            } = dt
-            else {
-                break;
-            };
-            if !dimensions.is_empty() {
-                break;
-            }
-            let next = if name.scopes.is_empty() {
-                local_tds
-                    .get(name.name.name.as_str())
-                    .copied()
-                    .or_else(|| ctx.unit_tds.get(name.name.name.as_str()).copied())
-                    .or_else(|| ctx.elab.typedef_types.get(&name.name.name))
-            } else {
-                ctx.elab.typedef_types.get(&name.qualified())
-            };
-            match next {
-                Some(t) => dt = t,
-                None => break,
-            }
-        }
-        dt
-    }
-
-    fn resolve_tagged_union<'b>(
-        dt: &'b DataType,
-        local_tds: &HashMap<&str, &'b DataType>,
-        ctx: Ctx<'b, 'b>,
-    ) -> Option<&'b StructUnionType> {
-        let resolved = resolve_typedef(dt, local_tds, ctx);
-        match resolved {
-            DataType::Struct(su)
-                if matches!(su.kind, StructUnionKind::Union)
-                    && su.tagged
-                    && su.dimensions.is_empty() =>
-            {
-                Some(su)
-            }
-            _ => None,
-        }
-    }
-
-    fn type_category<'b>(
-        dt: &'b DataType,
-        local_tds: &HashMap<&str, &'b DataType>,
-        ctx: Ctx<'b, 'b>,
-    ) -> TaggedValCat<'b> {
-        let resolved = resolve_typedef(dt, local_tds, ctx);
-        match resolved {
-            DataType::Void(_) => TaggedValCat::Void,
-            DataType::IntegerVector { .. }
-            | DataType::IntegerAtom { .. }
-            | DataType::Implicit { .. }
-            | DataType::Enum(_) => TaggedValCat::Integral,
-            DataType::Real { .. } => TaggedValCat::Real,
-            DataType::Simple { kind, .. } => match kind {
-                SimpleType::String => TaggedValCat::String,
-                SimpleType::Chandle => TaggedValCat::Chandle,
-                SimpleType::Event => TaggedValCat::Event,
-            },
-            DataType::Struct(su) => {
-                if su.packed {
-                    TaggedValCat::Integral
-                } else {
-                    TaggedValCat::UnpackedAggregate
-                }
-            }
-            DataType::TypeReference {
-                name, dimensions, ..
-            } if dimensions.is_empty() && name.scopes.is_empty() => {
-                let cname = name.name.name.as_str();
-                if ctx.classes.contains_key(cname) {
-                    TaggedValCat::Class(cname)
-                } else {
-                    TaggedValCat::Other
-                }
-            }
-            _ => TaggedValCat::Other,
-        }
-    }
-
-    fn expr_category<'b>(
-        e: &'b Expression,
-        local_tds: &HashMap<&str, &'b DataType>,
-        var_types: &HashMap<&str, (&'b DataType, usize)>,
-        ctx: Ctx<'b, 'b>,
-    ) -> Option<TaggedValCat<'b>> {
-        let e = peel_parens(e);
-        match &e.kind {
-            ExprKind::Number(_) => Some(TaggedValCat::Integral),
-            ExprKind::StringLiteral(_) => Some(TaggedValCat::String),
-            ExprKind::Null => Some(TaggedValCat::Null),
-            ExprKind::TypedPattern { ty, .. } => Some(type_category(ty, local_tds, ctx)),
-            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
-                let seg = &h.path[0];
-                let (dt, dims) = var_types.get(seg.name.name.as_str()).copied()?;
-                if seg.selects.len() == dims {
-                    Some(type_category(dt, local_tds, ctx))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    }
-
-    fn is_subclass(
-        sub: &str,
-        base: &str,
-        classes: &HashMap<&str, &ClassDeclaration>,
-    ) -> bool {
-        let mut cur = Some(sub);
-        for _ in 0..32 {
-            let Some(name) = cur else {
-                return false;
-            };
-            if name == base {
-                return true;
-            }
-            cur = classes
-                .get(name)
-                .and_then(|c| c.extends.as_ref())
-                .map(|ext| ext.name.name.as_str());
-        }
-        false
-    }
-
-    fn is_tagged_val_compatible(
-        member_cat: TaggedValCat<'_>,
-        val_cat: TaggedValCat<'_>,
-        classes: &HashMap<&str, &ClassDeclaration>,
-    ) -> bool {
-        match (member_cat, val_cat) {
-            (TaggedValCat::Other, _) | (_, TaggedValCat::Other) => true,
-            (TaggedValCat::Class(_) | TaggedValCat::Chandle | TaggedValCat::Event, TaggedValCat::Null) => true,
-            (_, TaggedValCat::Null) => false,
-            (TaggedValCat::Class(m), TaggedValCat::Class(v)) => is_subclass(v, m, classes),
-            (TaggedValCat::Class(_), _) | (_, TaggedValCat::Class(_)) => false,
-            (TaggedValCat::Chandle, TaggedValCat::Chandle)
-            | (TaggedValCat::Event, TaggedValCat::Event) => true,
-            (TaggedValCat::Chandle, _)
-            | (_, TaggedValCat::Chandle)
-            | (TaggedValCat::Event, _)
-            | (_, TaggedValCat::Event) => false,
-            (TaggedValCat::UnpackedAggregate, TaggedValCat::UnpackedAggregate) => true,
-            (TaggedValCat::UnpackedAggregate, _) | (_, TaggedValCat::UnpackedAggregate) => false,
-            (TaggedValCat::String, TaggedValCat::String | TaggedValCat::Integral)
-            | (TaggedValCat::Integral, TaggedValCat::String) => true,
-            (
-                TaggedValCat::Integral | TaggedValCat::Real,
-                TaggedValCat::Integral | TaggedValCat::Real,
-            ) => true,
-            _ => true,
-        }
-    }
-
-    fn lvalue_type<'b>(
-        lval: &Expression,
-        var_types: &HashMap<&str, (&'b DataType, usize)>,
-    ) -> Option<&'b DataType> {
-        let e = peel_parens(lval);
-        let ExprKind::Ident(h) = &e.kind else {
-            return None;
-        };
-        if h.root.is_some() || h.path.len() != 1 {
-            return None;
-        }
-        let seg = &h.path[0];
-        let (dt, dims) = var_types.get(seg.name.name.as_str()).copied()?;
-        (seg.selects.len() == dims).then_some(dt)
-    }
-
-    fn check_tagged_against_union<'b>(
-        tagged_span: xezim_core::ast::Span,
-        td: &'b TaggedData,
-        su: &'b StructUnionType,
-        local_tds: &HashMap<&str, &'b DataType>,
-        var_types: &HashMap<&str, (&'b DataType, usize)>,
-        ctx: Ctx<'b, 'b>,
-        errs: &mut Vec<String>,
-    ) {
-        // `tagged '{member: val}` pattern literals parse with an empty `tag.name`.
-        if td.tag.name.is_empty() {
-            return;
-        }
-        let mut found: Option<(&DataType, usize)> = None;
-        for m in &su.members {
-            for d in &m.declarators {
-                if d.name.name == td.tag.name {
-                    found = Some((&m.data_type, d.dimensions.len()));
-                    break;
-                }
-            }
-            if found.is_some() {
-                break;
-            }
-        }
-        let Some((member_dt, decl_dims)) = found else {
-            errs.push(xezim_core::elaborate::span_error_of(
-                ctx.elab,
-                tagged_span,
-                ctx.owner,
-                &format!("'{}' is not a member of tagged union", td.tag.name),
-            ));
-            return;
-        };
-        let resolved_member = resolve_typedef(member_dt, local_tds, ctx);
-        if decl_dims == 0 && matches!(resolved_member, DataType::Void(_)) {
-            if td.inner.is_some() {
-                errs.push(xezim_core::elaborate::span_error_of(
-                    ctx.elab,
-                    tagged_span,
-                    ctx.owner,
-                    &format!(
-                        "void tagged union member '{}' cannot have a value expression",
-                        td.tag.name
-                    ),
-                ));
-            }
-            return;
-        }
-        let Some(inner) = &td.inner else {
-            errs.push(xezim_core::elaborate::span_error_of(
-                ctx.elab,
-                tagged_span,
-                ctx.owner,
-                &format!(
-                    "non-void tagged union member '{}' requires a value expression",
-                    td.tag.name
-                ),
-            ));
-            return;
-        };
-        if decl_dims == 0 {
-            if let Some(val_cat) = expr_category(inner, local_tds, var_types, ctx) {
-                let member_cat = type_category(resolved_member, local_tds, ctx);
-                if !is_tagged_val_compatible(member_cat, val_cat, ctx.classes) {
-                    errs.push(xezim_core::elaborate::span_error_of(
-                        ctx.elab,
-                        tagged_span,
-                        ctx.owner,
-                        &format!(
-                            "incompatible value type for tagged union member '{}'",
-                            td.tag.name
-                        ),
-                    ));
-                }
-            }
-        }
-    }
-
-    fn check_contextless_arg(
-        e: &Expression,
-        ctx: Ctx<'_, '_>,
-        errs: &mut Vec<String>,
-    ) {
-        let e = peel_parens(e);
-        match &e.kind {
-            ExprKind::Tagged(_) => {
-                errs.push(xezim_core::elaborate::span_error_of(
-                    ctx.elab,
-                    e.span,
-                    ctx.owner,
-                    "The type of a tagged union expression must be determined from context.",
-                ));
-            }
-            ExprKind::Conditional {
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                check_contextless_arg(then_expr, ctx, errs);
-                check_contextless_arg(else_expr, ctx, errs);
-            }
-            _ => {}
-        }
-    }
-
-    fn check_expr_with_context<'b>(
-        e: &'b Expression,
-        ctx_ty: &'b DataType,
-        local_tds: &HashMap<&str, &'b DataType>,
-        var_types: &HashMap<&str, (&'b DataType, usize)>,
-        ctx: Ctx<'b, 'b>,
-        errs: &mut Vec<String>,
-    ) {
-        let peeled = peel_parens(e);
-        match &peeled.kind {
-            ExprKind::Tagged(td) => {
-                if let Some(su) = resolve_tagged_union(ctx_ty, local_tds, ctx) {
-                    check_tagged_against_union(peeled.span, td, su, local_tds, var_types, ctx, errs);
-                }
-                if let Some(inner) = &td.inner {
-                    scan_expr_untyped(inner, local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::Conditional {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
-                check_expr_with_context(then_expr, ctx_ty, local_tds, var_types, ctx, errs);
-                check_expr_with_context(else_expr, ctx_ty, local_tds, var_types, ctx, errs);
-            }
-            ExprKind::TypedPattern { ty, pattern } => {
-                check_expr_with_context(pattern, ty, local_tds, var_types, ctx, errs);
-            }
-            ExprKind::SystemCall(sc) if sc.name == "$__xz_named_cast" && sc.args.len() == 2 => {
-                if let Some(ty) = named_cast_type(&sc.args[0], local_tds, ctx) {
-                    check_expr_with_context(&sc.args[1], ty, local_tds, var_types, ctx, errs);
-                } else {
-                    scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::SystemCall(sc) if sc.name == "$__xz_type_cast" && sc.args.len() == 2 => {
-                if let ExprKind::TypeLiteral(ty) = &sc.args[0].kind {
-                    check_expr_with_context(&sc.args[1], ty, local_tds, var_types, ctx, errs);
-                } else {
-                    scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
-                }
-            }
-            _ => scan_expr_untyped(peeled, local_tds, var_types, ctx, errs),
-        }
-    }
-
-    fn named_cast_type<'b>(
-        type_expr: &Expression,
-        local_tds: &HashMap<&str, &'b DataType>,
-        ctx: Ctx<'b, 'b>,
-    ) -> Option<&'b DataType> {
-        match &type_expr.kind {
-            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                let name = h.path[0].name.name.as_str();
-                local_tds
-                    .get(name)
-                    .copied()
-                    .or_else(|| ctx.unit_tds.get(name).copied())
-                    .or_else(|| ctx.elab.typedef_types.get(name))
-            }
-            ExprKind::MemberAccess(_) => {
-                let mut parts = Vec::new();
-                let mut cur = type_expr;
-                while let ExprKind::MemberAccess(ma) = &cur.kind {
-                    parts.push(ma.member.name.as_str());
-                    cur = &ma.expr;
-                }
-                let ExprKind::Ident(h) = &cur.kind else {
-                    return None;
-                };
-                if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
-                    return None;
-                }
-                parts.push(h.path[0].name.name.as_str());
-                parts.reverse();
-                let q = parts.join("::");
-                ctx.elab.typedef_types.get(&q)
-            }
-            _ => None,
-        }
-    }
-
-    fn scan_expr_untyped<'b>(
-        e: &'b Expression,
-        local_tds: &HashMap<&str, &'b DataType>,
-        var_types: &HashMap<&str, (&'b DataType, usize)>,
-        ctx: Ctx<'b, 'b>,
-        errs: &mut Vec<String>,
-    ) {
-        match &e.kind {
-            ExprKind::SystemCall(sc) if sc.name == "$__xz_named_cast" && sc.args.len() == 2 => {
-                if let Some(ty) = named_cast_type(&sc.args[0], local_tds, ctx) {
-                    check_expr_with_context(&sc.args[1], ty, local_tds, var_types, ctx, errs);
-                } else {
-                    scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::SystemCall(sc) if sc.name == "$__xz_type_cast" && sc.args.len() == 2 => {
-                if let ExprKind::TypeLiteral(ty) = &sc.args[0].kind {
-                    check_expr_with_context(&sc.args[1], ty, local_tds, var_types, ctx, errs);
-                } else {
-                    scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::SystemCall(sc) if sc.name == "$__xz_size_cast" && sc.args.len() == 2 => {
-                scan_expr_untyped(&sc.args[0], local_tds, var_types, ctx, errs);
-                scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
-            }
-            ExprKind::SystemCall(sc)
-                if sc.name == "$__xz_type_op" || sc.name == xezim_core::ast::expr::TOLERANCE_BOUND_FN =>
-            {
-                for arg in &sc.args {
-                    scan_expr_untyped(arg, local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::SystemCall(sc) => {
-                for arg in &sc.args {
-                    check_contextless_arg(arg, ctx, errs);
-                    scan_expr_untyped(arg, local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::TypedPattern { ty, pattern } => {
-                check_expr_with_context(pattern, ty, local_tds, var_types, ctx, errs);
-            }
-            ExprKind::AssignExpr { lvalue, rvalue } => {
-                scan_expr_untyped(lvalue, local_tds, var_types, ctx, errs);
-                if let Some(ty) = lvalue_type(lvalue, var_types) {
-                    check_expr_with_context(rvalue, ty, local_tds, var_types, ctx, errs);
-                } else {
-                    scan_expr_untyped(rvalue, local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::Tagged(td) => {
-                if let Some(inner) = &td.inner {
-                    scan_expr_untyped(inner, local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::Unary { operand, .. } | ExprKind::Paren(operand) => {
-                scan_expr_untyped(operand, local_tds, var_types, ctx, errs);
-            }
-            ExprKind::Binary { left, right, .. } | ExprKind::Range(left, right) => {
-                scan_expr_untyped(left, local_tds, var_types, ctx, errs);
-                scan_expr_untyped(right, local_tds, var_types, ctx, errs);
-            }
-            ExprKind::Conditional {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
-                scan_expr_untyped(then_expr, local_tds, var_types, ctx, errs);
-                scan_expr_untyped(else_expr, local_tds, var_types, ctx, errs);
-            }
-            ExprKind::Concatenation(xs) => {
-                for x in xs {
-                    scan_expr_untyped(x, local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::Replication(rep) => {
-                scan_expr_untyped(&rep.count, local_tds, var_types, ctx, errs);
-                for x in &rep.exprs {
-                    scan_expr_untyped(x, local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::Call(call) => {
-                scan_expr_untyped(&call.func, local_tds, var_types, ctx, errs);
-                for x in &call.args {
-                    scan_expr_untyped(x, local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::Inside(ins) => {
-                scan_expr_untyped(&ins.expr, local_tds, var_types, ctx, errs);
-                for x in &ins.ranges {
-                    scan_expr_untyped(x, local_tds, var_types, ctx, errs);
-                }
-            }
-            ExprKind::MemberAccess(ma) => {
-                scan_expr_untyped(&ma.expr, local_tds, var_types, ctx, errs);
-            }
-            ExprKind::Index { expr, index } => {
-                scan_expr_untyped(expr, local_tds, var_types, ctx, errs);
-                scan_expr_untyped(index, local_tds, var_types, ctx, errs);
-            }
-            ExprKind::RangeSelect(rs) => {
-                scan_expr_untyped(&rs.expr, local_tds, var_types, ctx, errs);
-                scan_expr_untyped(&rs.left, local_tds, var_types, ctx, errs);
-                scan_expr_untyped(&rs.right, local_tds, var_types, ctx, errs);
-            }
-            ExprKind::AssignmentPattern(items) => {
-                for it in items {
-                    match it {
-                        AssignmentPatternItem::Ordered(x)
-                        | AssignmentPatternItem::Named(_, x)
-                        | AssignmentPatternItem::Typed(_, x)
-                        | AssignmentPatternItem::Default(x) => {
-                            scan_expr_untyped(x, local_tds, var_types, ctx, errs);
-                        }
-                        AssignmentPatternItem::Keyed(key, value) => {
-                            scan_expr_untyped(key, local_tds, var_types, ctx, errs);
-                            scan_expr_untyped(value, local_tds, var_types, ctx, errs);
-                        }
-                    }
-                }
-            }
-            ExprKind::Matches { expr, .. } => {
-                scan_expr_untyped(expr, local_tds, var_types, ctx, errs);
-            }
-            _ => {}
-        }
-    }
-
-    fn check_stmt_list<'b>(
-        stmts: &'b [Statement],
-        local_tds: &mut HashMap<&'b str, &'b DataType>,
-        var_types: &mut HashMap<&'b str, (&'b DataType, usize)>,
-        ctx: Ctx<'b, 'b>,
-        errs: &mut Vec<String>,
-    ) {
-        for s in stmts {
-            match &s.kind {
-                StatementKind::Typedef(t) => {
-                    local_tds.insert(t.name.name.as_str(), &t.data_type);
-                }
-                StatementKind::VarDecl {
-                    data_type,
-                    declarators,
-                    ..
-                } => {
-                    for v in declarators {
-                        if let Some(init) = &v.init {
-                            if v.dimensions.is_empty() {
-                                check_expr_with_context(init, data_type, local_tds, var_types, ctx, errs);
-                            } else {
-                                scan_expr_untyped(init, local_tds, var_types, ctx, errs);
-                            }
-                        }
-                        var_types.insert(v.name.name.as_str(), (data_type, v.dimensions.len()));
-                    }
-                }
-                _ => check_stmt(s, local_tds, var_types, ctx, errs),
-            }
-        }
-    }
-
-    fn check_stmt<'b>(
-        stmt: &'b Statement,
-        local_tds: &HashMap<&'b str, &'b DataType>,
-        var_types: &HashMap<&'b str, (&'b DataType, usize)>,
-        ctx: Ctx<'b, 'b>,
-        errs: &mut Vec<String>,
-    ) {
-        match &stmt.kind {
-            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                let mut blk_tds = local_tds.clone();
-                let mut blk_vars = var_types.clone();
-                check_stmt_list(stmts, &mut blk_tds, &mut blk_vars, ctx, errs);
-            }
-            StatementKind::BlockingAssign { lvalue, rvalue } => {
-                scan_expr_untyped(lvalue, local_tds, var_types, ctx, errs);
-                if let Some(ty) = lvalue_type(lvalue, var_types) {
-                    check_expr_with_context(rvalue, ty, local_tds, var_types, ctx, errs);
-                } else {
-                    scan_expr_untyped(rvalue, local_tds, var_types, ctx, errs);
-                }
-            }
-            StatementKind::NonblockingAssign {
-                lvalue,
-                rvalue,
-                delay,
-            } => {
-                scan_expr_untyped(lvalue, local_tds, var_types, ctx, errs);
-                if let Some(ty) = lvalue_type(lvalue, var_types) {
-                    check_expr_with_context(rvalue, ty, local_tds, var_types, ctx, errs);
-                } else {
-                    scan_expr_untyped(rvalue, local_tds, var_types, ctx, errs);
-                }
-                if let Some(d) = delay {
-                    scan_expr_untyped(d, local_tds, var_types, ctx, errs);
-                }
-            }
-            StatementKind::Expr(e) => {
-                scan_expr_untyped(e, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::If {
-                condition,
-                then_stmt,
-                else_stmt,
-                ..
-            } => {
-                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
-                check_stmt(then_stmt, local_tds, var_types, ctx, errs);
-                if let Some(e) = else_stmt {
-                    check_stmt(e, local_tds, var_types, ctx, errs);
-                }
-            }
-            StatementKind::Case { expr, items, .. } => {
-                scan_expr_untyped(expr, local_tds, var_types, ctx, errs);
-                for it in items {
-                    check_stmt(&it.stmt, local_tds, var_types, ctx, errs);
-                }
-            }
-            StatementKind::For {
-                condition,
-                step,
-                body,
-                ..
-            } => {
-                if let Some(c) = condition {
-                    scan_expr_untyped(c, local_tds, var_types, ctx, errs);
-                }
-                for s in step {
-                    scan_expr_untyped(s, local_tds, var_types, ctx, errs);
-                }
-                check_stmt(body, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::While { condition, body }
-            | StatementKind::DoWhile { body, condition } => {
-                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
-                check_stmt(body, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Repeat { count, body } => {
-                scan_expr_untyped(count, local_tds, var_types, ctx, errs);
-                check_stmt(body, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Forever { body } => {
-                check_stmt(body, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Foreach { array, body, .. } => {
-                scan_expr_untyped(array, local_tds, var_types, ctx, errs);
-                check_stmt(body, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::TimingControl { stmt, .. } => {
-                check_stmt(stmt, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Wait { condition, stmt } => {
-                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
-                check_stmt(stmt, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Return(Some(e)) => {
-                scan_expr_untyped(e, local_tds, var_types, ctx, errs);
-            }
-            _ => {}
-        }
-    }
-
-    let ctx = Ctx {
-        owner,
-        unit_tds: unit_typedefs,
-        classes,
-        elab,
-    };
-    let mut local_tds: HashMap<&str, &DataType> = HashMap::default();
-    let mut var_types: HashMap<&str, (&DataType, usize)> = HashMap::default();
-    for item in items {
-        match item {
-            ModuleItem::TypedefDeclaration(t) => {
-                local_tds.entry(t.name.name.as_str()).or_insert(&t.data_type);
-            }
-            ModuleItem::DataDeclaration(d) => {
-                for v in &d.declarators {
-                    var_types
-                        .entry(v.name.name.as_str())
-                        .or_insert((&d.data_type, v.dimensions.len()));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    for item in items {
-        match item {
-            ModuleItem::DataDeclaration(d) => {
-                for v in &d.declarators {
-                    if let Some(init) = &v.init {
-                        if v.dimensions.is_empty() {
-                            check_expr_with_context(
-                                init,
-                                &d.data_type,
-                                &local_tds,
-                                &var_types,
-                                ctx,
-                                errs,
-                            );
-                        } else {
-                            scan_expr_untyped(init, &local_tds, &var_types, ctx, errs);
-                        }
-                    }
-                }
-            }
-            ModuleItem::ContinuousAssign(ca) => {
-                for (l, r) in &ca.assignments {
-                    scan_expr_untyped(l, &local_tds, &var_types, ctx, errs);
-                    if let Some(ty) = lvalue_type(l, &var_types) {
-                        check_expr_with_context(r, ty, &local_tds, &var_types, ctx, errs);
-                    } else {
-                        scan_expr_untyped(r, &local_tds, &var_types, ctx, errs);
-                    }
-                }
-            }
-            ModuleItem::InitialConstruct(i) => {
-                check_stmt(&i.stmt, &local_tds, &var_types, ctx, errs);
-            }
-            ModuleItem::AlwaysConstruct(a) => {
-                check_stmt(&a.stmt, &local_tds, &var_types, ctx, errs);
-            }
-            ModuleItem::FinalConstruct(fc) => {
-                check_stmt(&fc.stmt, &local_tds, &var_types, ctx, errs);
-            }
-            ModuleItem::FunctionDeclaration(func) => {
-                let mut fn_tds = local_tds.clone();
-                let mut fn_vars = var_types.clone();
-                for p in &func.ports {
-                    fn_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
-                }
-                check_stmt_list(&func.items, &mut fn_tds, &mut fn_vars, ctx, errs);
-            }
-            ModuleItem::TaskDeclaration(task) => {
-                let mut t_tds = local_tds.clone();
-                let mut t_vars = var_types.clone();
-                for p in &task.ports {
-                    t_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
-                }
-                check_stmt_list(&task.items, &mut t_tds, &mut t_vars, ctx, errs);
-            }
-            _ => {}
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// §11.12 — `let` declaration and call-site legality checks
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy)]
-enum LetValCat<'b> {
-    Void,
-    Integral,
-    Real,
-    String,
-    Chandle,
-    Event,
-    Null,
-    Class(&'b str),
-    UnpackedAggregate,
-    Other,
-}
-
-fn let_peel_parens(mut e: &Expression) -> &Expression {
-    while let ExprKind::Paren(inner) = &e.kind {
-        e = inner;
-    }
-    e
-}
-
-fn let_resolve_typedef<'b>(
-    mut dt: &'b DataType,
-    local_tds: &HashMap<&str, &'b DataType>,
-    unit_tds: &HashMap<&'b str, &'b DataType>,
-    elab: &'b ElaboratedModule,
-) -> &'b DataType {
-    for _ in 0..16 {
-        let DataType::TypeReference {
-            name, dimensions, ..
-        } = dt
-        else {
-            break;
-        };
-        if !dimensions.is_empty() {
-            break;
-        }
-        let next = if name.scopes.is_empty() {
-            local_tds
-                .get(name.name.name.as_str())
-                .copied()
-                .or_else(|| unit_tds.get(name.name.name.as_str()).copied())
-                .or_else(|| elab.typedef_types.get(&name.name.name))
-        } else {
-            elab.typedef_types.get(&name.qualified())
-        };
-        match next {
-            Some(t) => dt = t,
-            None => break,
-        }
-    }
-    dt
-}
-
-fn let_type_category<'b>(
-    dt: &'b DataType,
-    local_tds: &HashMap<&str, &'b DataType>,
-    unit_tds: &HashMap<&'b str, &'b DataType>,
-    classes: &HashMap<&'b str, &'b ClassDeclaration>,
-    elab: &'b ElaboratedModule,
-) -> LetValCat<'b> {
-    let resolved = let_resolve_typedef(dt, local_tds, unit_tds, elab);
-    match resolved {
-        DataType::Void(_) => LetValCat::Void,
-        DataType::IntegerVector { .. }
-        | DataType::IntegerAtom { .. }
-        | DataType::Implicit { .. }
-        | DataType::Enum(_) => LetValCat::Integral,
-        DataType::Real { .. } => LetValCat::Real,
-        DataType::Simple { kind, .. } => match kind {
-            SimpleType::String => LetValCat::String,
-            SimpleType::Chandle => LetValCat::Chandle,
-            SimpleType::Event => LetValCat::Event,
-        },
-        DataType::Struct(su) => {
-            if su.packed {
-                LetValCat::Integral
-            } else {
-                LetValCat::UnpackedAggregate
-            }
-        }
-        DataType::TypeReference {
-            name, dimensions, ..
-        } if dimensions.is_empty() && name.scopes.is_empty() => {
-            let cname = name.name.name.as_str();
-            if classes.contains_key(cname) {
-                LetValCat::Class(cname)
-            } else {
-                LetValCat::Other
-            }
-        }
-        _ => LetValCat::Other,
-    }
-}
-
-fn let_expr_category<'b>(
-    e: &'b Expression,
-    local_tds: &HashMap<&str, &'b DataType>,
-    unit_tds: &HashMap<&'b str, &'b DataType>,
-    var_types: &HashMap<&str, (&'b DataType, usize)>,
-    classes: &HashMap<&'b str, &'b ClassDeclaration>,
-    elab: &'b ElaboratedModule,
-) -> Option<LetValCat<'b>> {
-    let e = let_peel_parens(e);
-    match &e.kind {
-        ExprKind::Number(_) => Some(LetValCat::Integral),
-        ExprKind::StringLiteral(_) => Some(LetValCat::String),
-        ExprKind::Null => Some(LetValCat::Null),
-        ExprKind::TypedPattern { ty, .. } => {
-            Some(let_type_category(ty, local_tds, unit_tds, classes, elab))
-        }
-        ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
-            let seg = &h.path[0];
-            let (dt, dims) = var_types.get(seg.name.name.as_str()).copied()?;
-            if seg.selects.len() == dims {
-                Some(let_type_category(dt, local_tds, unit_tds, classes, elab))
-            } else if seg.selects.len() < dims {
-                Some(LetValCat::UnpackedAggregate)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-fn let_is_subclass(
-    sub: &str,
-    base: &str,
-    classes: &HashMap<&str, &ClassDeclaration>,
-) -> bool {
-    let mut cur = Some(sub);
-    for _ in 0..32 {
-        let Some(name) = cur else {
-            return false;
-        };
-        if name == base {
-            return true;
-        }
-        cur = classes
-            .get(name)
-            .and_then(|c| c.extends.as_ref())
-            .map(|ext| ext.name.name.as_str());
-    }
-    false
-}
-
-fn let_is_cast_compatible(
-    formal_cat: LetValCat<'_>,
-    actual_cat: LetValCat<'_>,
-    classes: &HashMap<&str, &ClassDeclaration>,
-) -> bool {
-    match (formal_cat, actual_cat) {
-        (LetValCat::Other, _) | (_, LetValCat::Other) => true,
-        (LetValCat::Class(_) | LetValCat::Chandle | LetValCat::Event, LetValCat::Null) => true,
-        (_, LetValCat::Null) => false,
-        (LetValCat::Class(f), LetValCat::Class(a)) => {
-            let_is_subclass(a, f, classes) || let_is_subclass(f, a, classes)
-        }
-        (LetValCat::Class(_), _) | (_, LetValCat::Class(_)) => false,
-        (LetValCat::Chandle, LetValCat::Chandle)
-        | (LetValCat::Event, LetValCat::Event) => true,
-        (LetValCat::Chandle, _)
-        | (_, LetValCat::Chandle)
-        | (LetValCat::Event, _)
-        | (_, LetValCat::Event) => false,
-        (LetValCat::UnpackedAggregate, LetValCat::UnpackedAggregate) => true,
-        (LetValCat::Integral, LetValCat::UnpackedAggregate) => true,
-        (LetValCat::UnpackedAggregate, _) | (_, LetValCat::UnpackedAggregate) => false,
-        (LetValCat::String, LetValCat::String | LetValCat::Integral)
-        | (LetValCat::Integral, LetValCat::String) => true,
-        (
-            LetValCat::Integral | LetValCat::Real,
-            LetValCat::Integral | LetValCat::Real,
-        ) => true,
-        _ => true,
-    }
-}
-
-fn let_formal_ports(
-    ld: &xezim_core::ast::decl::LetDeclaration,
-) -> Vec<(&xezim_core::ast::Identifier, Option<&DataType>, usize, Option<&Expression>)> {
-    match &ld.ports {
-        PortList::Empty => Vec::new(),
-        PortList::NonAnsi(names) => names.iter().map(|n| (n, None, 0, None)).collect(),
-        PortList::Ansi(ports) => ports
-            .iter()
-            .map(|p| {
-                let ty = p.data_type.as_ref().filter(|dt| {
-                    !matches!(
-                        dt,
-                        DataType::Implicit {
-                            signing: None,
-                            dimensions,
-                            ..
-                        } if dimensions.is_empty()
-                    )
-                });
-                (&p.name, ty, p.dimensions.len(), p.default.as_deref())
-            })
-            .collect(),
-    }
-}
-
-fn resolve_let_target<'a>(
-    func: &Expression,
-    local_lets: &HashMap<&'a str, &'a xezim_core::ast::decl::LetDeclaration>,
-    elab: &'a ElaboratedModule,
-) -> Option<&'a xezim_core::ast::decl::LetDeclaration> {
-    let ExprKind::Ident(h) = &let_peel_parens(func).kind else {
-        return None;
-    };
-    if h.root.is_some() {
-        return None;
-    }
-    if h.path.len() == 1 && h.path[0].selects.is_empty() {
-        let name = h.path[0].name.name.as_str();
-        return local_lets.get(name).copied().or_else(|| elab.lets.get(name));
-    }
-    if h.path.len() == 2 && h.path[1].scoped && h.path[0].selects.is_empty() && h.path[1].selects.is_empty() {
-        let qual = format!("{}::{}", h.path[0].name.name, h.path[1].name.name);
-        return elab.lets.get(&qual);
-    }
-    None
-}
-
-fn bind_let_args<'a>(
-    ld: &xezim_core::ast::decl::LetDeclaration,
-    args: &'a [Expression],
-) -> Vec<Option<&'a Expression>> {
-    let formals = let_formal_ports(ld);
-    let mut bound: Vec<Option<&'a Expression>> = vec![None; formals.len()];
-    let mut pos = 0usize;
-    for a in args {
-        match &a.kind {
-            ExprKind::NamedArg(na) => {
-                if let Some(i) = formals.iter().position(|f| f.0.name == na.name.name) {
-                    bound[i] = na.expr.as_deref();
-                }
-            }
-            ExprKind::Empty => pos += 1,
-            _ => {
-                if pos < formals.len() {
-                    bound[pos] = Some(a);
-                    pos += 1;
-                }
-            }
-        }
-    }
-    bound
-}
-
-fn check_let_decl_legality<'a>(
-    ld: &'a xezim_core::ast::decl::LetDeclaration,
-    owner: &str,
-    local_tds: &HashMap<&str, &'a DataType>,
-    unit_tds: &HashMap<&'a str, &'a DataType>,
-    var_types: &HashMap<&str, (&'a DataType, usize)>,
-    classes: &HashMap<&'a str, &'a ClassDeclaration>,
-    local_lets: &HashMap<&'a str, &'a xezim_core::ast::decl::LetDeclaration>,
-    elab: &'a ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    let formals = let_formal_ports(ld);
-    let mut event_formals: HashSet<&str> = HashSet::default();
-    for (fname, fty, fdims, fdef) in &formals {
-        let Some(dt) = *fty else { continue };
-        let resolved = let_resolve_typedef(dt, local_tds, unit_tds, elab);
-        if matches!(
-            resolved,
-            DataType::Simple {
-                kind: SimpleType::Chandle,
-                ..
-            }
-        ) {
-            errs.push(xezim_core::elaborate::span_error_of(
-                elab,
-                ld.span,
-                owner,
-                &format!(
-                    "let '{}' formal '{}' cannot have type 'chandle' (LRM §11.12)",
-                    ld.name.name, fname.name
-                ),
-            ));
-        }
-        let formal_cat = let_type_category(dt, local_tds, unit_tds, classes, elab);
-        if *fdims == 0 && matches!(formal_cat, LetValCat::Event) {
-            event_formals.insert(fname.name.as_str());
-        }
-        if *fdims == 0
-            && !matches!(formal_cat, LetValCat::Event | LetValCat::Other)
-            && let Some(def_expr) = *fdef
-            && let Some(def_cat) =
-                let_expr_category(def_expr, local_tds, unit_tds, var_types, classes, elab)
-            && !let_is_cast_compatible(formal_cat, def_cat, classes)
-        {
-            errs.push(xezim_core::elaborate::span_error_of(
-                elab,
-                def_expr.span,
-                owner,
-                &format!(
-                    "default actual for formal '{}' of let '{}' is not cast compatible with formal type (LRM §11.12)",
-                    fname.name, ld.name.name
-                ),
-            ));
-        }
-    }
-
-    if !event_formals.is_empty() {
-        fn walk_event_refs<'a>(
-            e: &Expression,
-            in_event_expr: bool,
-            event_formals: &HashSet<&str>,
-            ld: &xezim_core::ast::decl::LetDeclaration,
-            owner: &str,
-            local_tds: &HashMap<&str, &'a DataType>,
-            unit_tds: &HashMap<&'a str, &'a DataType>,
-            classes: &HashMap<&'a str, &'a ClassDeclaration>,
-            local_lets: &HashMap<&'a str, &'a xezim_core::ast::decl::LetDeclaration>,
-            elab: &'a ElaboratedModule,
-            errs: &mut Vec<String>,
-        ) {
-            match &e.kind {
-                ExprKind::SystemCall(sc) if sc.name == "$__xz_clocking_arg" => {
-                    for a in &sc.args {
-                        walk_event_refs(
-                            a,
-                            true,
-                            event_formals,
-                            ld,
-                            owner,
-                            local_tds,
-                            unit_tds,
-                            classes,
-                            local_lets,
-                            elab,
-                            errs,
-                        );
-                    }
-                }
-                ExprKind::SvaClocked(bx) => {
-                    for ev in &bx.events {
-                        walk_event_refs(
-                            &ev.expr,
-                            true,
-                            event_formals,
-                            ld,
-                            owner,
-                            local_tds,
-                            unit_tds,
-                            classes,
-                            local_lets,
-                            elab,
-                            errs,
-                        );
-                        if let Some(iff) = &ev.iff {
-                            walk_event_refs(
-                                iff,
-                                false,
-                                event_formals,
-                                ld,
-                                owner,
-                                local_tds,
-                                unit_tds,
-                                classes,
-                                local_lets,
-                                elab,
-                                errs,
-                            );
-                        }
-                    }
-                    walk_event_refs(
-                        &bx.body,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                }
-                ExprKind::Call(call) => {
-                    walk_event_refs(
-                        &call.func,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                    if let Some(callee) = resolve_let_target(&call.func, local_lets, elab) {
-                        let callee_formals = let_formal_ports(callee);
-                        let mut pos = 0usize;
-                        for a in &call.args {
-                            let (arg_expr, formal_idx) = match &a.kind {
-                                ExprKind::NamedArg(na) => {
-                                    let idx = callee_formals
-                                        .iter()
-                                        .position(|f| f.0.name == na.name.name);
-                                    (na.expr.as_deref(), idx)
-                                }
-                                ExprKind::Empty => {
-                                    pos += 1;
-                                    (None, None)
-                                }
-                                _ => {
-                                    let idx = pos;
-                                    pos += 1;
-                                    (Some(a), Some(idx))
-                                }
-                            };
-                            if let Some(ae) = arg_expr {
-                                let is_ev_formal = formal_idx
-                                    .and_then(|i| callee_formals.get(i))
-                                    .is_some_and(|(_, fty, fdims, _)| {
-                                        *fdims == 0
-                                            && fty.is_some_and(|dt| {
-                                                matches!(
-                                                    let_type_category(
-                                                        dt, local_tds, unit_tds, classes, elab
-                                                    ),
-                                                    LetValCat::Event
-                                                )
-                                            })
-                                    });
-                                walk_event_refs(
-                                    ae,
-                                    is_ev_formal,
-                                    event_formals,
-                                    ld,
-                                    owner,
-                                    local_tds,
-                                    unit_tds,
-                                    classes,
-                                    local_lets,
-                                    elab,
-                                    errs,
-                                );
-                            }
-                        }
-                    } else {
-                        for a in &call.args {
-                            walk_event_refs(
-                                a,
-                                false,
-                                event_formals,
-                                ld,
-                                owner,
-                                local_tds,
-                                unit_tds,
-                                classes,
-                                local_lets,
-                                elab,
-                                errs,
-                            );
-                        }
-                    }
-                }
-                ExprKind::Ident(h) => {
-                    if !in_event_expr
-                        && h.root.is_none()
-                        && !h.module_scoped
-                        && h.path.len() == 1
-                        && event_formals.contains(h.path[0].name.name.as_str())
-                    {
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            elab,
-                            e.span,
-                            owner,
-                            &format!(
-                                "event formal '{}' of let '{}' can only be referenced in an event expression (LRM §11.12)",
-                                h.path[0].name.name, ld.name.name
-                            ),
-                        ));
-                    }
-                }
-                ExprKind::Paren(inner) => walk_event_refs(
-                    inner,
-                    in_event_expr,
-                    event_formals,
-                    ld,
-                    owner,
-                    local_tds,
-                    unit_tds,
-                    classes,
-                    local_lets,
-                    elab,
-                    errs,
-                ),
-                ExprKind::Unary { operand, .. } => walk_event_refs(
-                    operand,
-                    false,
-                    event_formals,
-                    ld,
-                    owner,
-                    local_tds,
-                    unit_tds,
-                    classes,
-                    local_lets,
-                    elab,
-                    errs,
-                ),
-                ExprKind::Binary { left, right, .. } => {
-                    walk_event_refs(
-                        left,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                    walk_event_refs(
-                        right,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                }
-                ExprKind::Conditional {
-                    condition,
-                    then_expr,
-                    else_expr,
-                } => {
-                    walk_event_refs(
-                        condition,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                    walk_event_refs(
-                        then_expr,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                    walk_event_refs(
-                        else_expr,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                }
-                ExprKind::SystemCall(sc) => {
-                    for a in &sc.args {
-                        walk_event_refs(
-                            a,
-                            false,
-                            event_formals,
-                            ld,
-                            owner,
-                            local_tds,
-                            unit_tds,
-                            classes,
-                            local_lets,
-                            elab,
-                            errs,
-                        );
-                    }
-                }
-                ExprKind::Concatenation(xs) => {
-                    for x in xs {
-                        walk_event_refs(
-                            x,
-                            false,
-                            event_formals,
-                            ld,
-                            owner,
-                            local_tds,
-                            unit_tds,
-                            classes,
-                            local_lets,
-                            elab,
-                            errs,
-                        );
-                    }
-                }
-                ExprKind::Index { expr, index } => {
-                    walk_event_refs(
-                        expr,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                    walk_event_refs(
-                        index,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                }
-                ExprKind::RangeSelect(rs) => {
-                    walk_event_refs(
-                        &rs.expr,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                    walk_event_refs(
-                        &rs.left,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                    walk_event_refs(
-                        &rs.right,
-                        false,
-                        event_formals,
-                        ld,
-                        owner,
-                        local_tds,
-                        unit_tds,
-                        classes,
-                        local_lets,
-                        elab,
-                        errs,
-                    );
-                }
-                ExprKind::MemberAccess(ma) => walk_event_refs(
-                    &ma.expr,
-                    false,
-                    event_formals,
-                    ld,
-                    owner,
-                    local_tds,
-                    unit_tds,
-                    classes,
-                    local_lets,
-                    elab,
-                    errs,
-                ),
-                _ => {}
-            }
-        }
-        walk_event_refs(
-            &ld.expr,
-            false,
-            &event_formals,
-            ld,
-            owner,
-            local_tds,
-            unit_tds,
-            classes,
-            local_lets,
-            elab,
-            errs,
-        );
-    }
-}
-
-fn let_collect_sampled_value_spans(e: &Expression, out: &mut HashSet<(u32, u32)>) {
-    fn walk(e: &Expression, in_sva_clocked: bool, out: &mut HashSet<(u32, u32)>) {
-        match &e.kind {
-            ExprKind::SvaClocked(bx) => {
-                let clocked = !bx.events.is_empty();
-                walk(&bx.body, in_sva_clocked || clocked, out);
-            }
-            ExprKind::SystemCall(sc) => {
-                if !in_sva_clocked
-                    && matches!(
-                        sc.name.as_str(),
-                        "$past" | "$rose" | "$fell" | "$stable" | "$changed"
-                    )
-                {
-                    let has_explicit_clock = sc.args.iter().any(|a| {
-                        matches!(&a.kind, ExprKind::SystemCall(inner) if inner.name == "$__xz_clocking_arg")
-                    });
-                    if !has_explicit_clock {
-                        out.insert((e.span.start, e.span.end));
-                    }
-                }
-                for a in &sc.args {
-                    walk(a, in_sva_clocked, out);
-                }
-            }
-            _ => for_each_expr(e, &mut |child| {
-                if !std::ptr::eq(child, e) {
-                    walk(child, in_sva_clocked, out);
-                }
-            }),
-        }
-    }
-    walk(e, false, out);
-}
-
-fn let_needs_inferred_clock(e: &Expression) -> bool {
-    let mut spans = HashSet::default();
-    let_collect_sampled_value_spans(e, &mut spans);
-    !spans.is_empty()
-}
-
-fn let_indexed_untyped_formals(ld: &xezim_core::ast::decl::LetDeclaration) -> HashSet<String> {
-    let untyped: HashSet<&str> = let_formal_ports(ld)
-        .into_iter()
-        .filter_map(|(name, ty, dims, _)| (ty.is_none() && dims == 0).then_some(name.name.as_str()))
-        .collect();
-    let mut out = HashSet::default();
-    if untyped.is_empty() {
-        return out;
-    }
-    for_each_expr(&ld.expr, &mut |e| {
-        let base = match &e.kind {
-            ExprKind::Index { expr, .. } => Some(expr.as_ref()),
-            ExprKind::RangeSelect(rs) => Some(rs.expr.as_ref()),
-            _ => None,
-        };
-        if let Some(b) = base
-            && let ExprKind::Ident(h) = &let_peel_parens(b).kind
-            && h.root.is_none()
-            && !h.module_scoped
-            && h.path.len() == 1
-            && h.path[0].selects.is_empty()
-            && untyped.contains(h.path[0].name.name.as_str())
-        {
-            out.insert(h.path[0].name.name.clone());
-        }
-    });
-    out
-}
-
-fn let_is_provably_1bit_scalar<'a>(
-    e: &Expression,
-    local_tds: &HashMap<&str, &'a DataType>,
-    unit_tds: &HashMap<&'a str, &'a DataType>,
-    var_types: &HashMap<&str, (&'a DataType, usize)>,
-    elab: &'a ElaboratedModule,
-) -> bool {
-    let ExprKind::Ident(h) = &let_peel_parens(e).kind else {
-        return false;
-    };
-    if h.root.is_some() || h.path.len() != 1 {
-        return false;
-    }
-    let seg = &h.path[0];
-    let vname = seg.name.name.as_str();
-    let Some((dt, dims)) = var_types.get(vname).copied() else {
-        return false;
-    };
-    if seg.selects.len() != dims {
-        return false;
-    }
-    if elab.queue_vars.contains(vname)
-        || elab.dynamic_arrays.contains(vname)
-        || elab.associative_arrays.contains_key(vname)
-        || elab.arrays.contains_key(vname)
-        || elab.arrays_2d.contains_key(vname)
-        || elab.arrays_nd.contains_key(vname)
-    {
-        return false;
-    }
-    let mut cur = dt;
-    for _ in 0..16 {
-        let DataType::TypeReference {
-            name, dimensions, ..
-        } = cur
-        else {
-            break;
-        };
-        if !dimensions.is_empty()
-            || elab.typedef_unpacked_dims.contains_key(&name.name.name)
-            || elab.typedef_unpacked_dims.contains_key(&name.qualified())
-        {
-            return false;
-        }
-        let next = if name.scopes.is_empty() {
-            local_tds
-                .get(name.name.name.as_str())
-                .copied()
-                .or_else(|| unit_tds.get(name.name.name.as_str()).copied())
-                .or_else(|| elab.typedef_types.get(&name.name.name))
-        } else {
-            elab.typedef_types.get(&name.qualified())
-        };
-        match next {
-            Some(t) => cur = t,
-            None => break,
-        }
-    }
-    let resolved = let_resolve_typedef(cur, local_tds, unit_tds, elab);
-    match resolved {
-        DataType::IntegerVector { dimensions, .. }
-        | DataType::Implicit { dimensions, .. } => dimensions.is_empty(),
-        _ => false,
-    }
-}
-
-fn check_let_legality<'a>(
-    owner: &str,
-    ports: &'a PortList,
-    items: &'a [ModuleItem],
-    let_sampled_usage_spans: &[(u32, u32)],
-    unit_tds: &HashMap<&'a str, &'a DataType>,
-    classes: &HashMap<&'a str, &'a ClassDeclaration>,
-    elab: &'a ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
-    let mut local_tds: HashMap<&str, &DataType> = HashMap::default();
-    let mut var_types: HashMap<&str, (&DataType, usize)> = HashMap::default();
-    let mut local_lets: HashMap<&str, &xezim_core::ast::decl::LetDeclaration> = HashMap::default();
-    let mut has_default_clocking = false;
-
-    if let PortList::Ansi(ps) = ports {
-        for p in ps {
-            if let Some(dt) = &p.data_type {
-                var_types.insert(p.name.name.as_str(), (dt, p.dimensions.len()));
-            }
-        }
-    }
-    for item in items {
-        match item {
-            ModuleItem::TypedefDeclaration(t) => {
-                local_tds.entry(t.name.name.as_str()).or_insert(&t.data_type);
-            }
-            ModuleItem::DataDeclaration(d) => {
-                for v in &d.declarators {
-                    var_types
-                        .entry(v.name.name.as_str())
-                        .or_insert((&d.data_type, v.dimensions.len()));
-                }
-            }
-            ModuleItem::NetDeclaration(n) => {
-                for v in &n.declarators {
-                    var_types
-                        .entry(v.name.name.as_str())
-                        .or_insert((&n.data_type, v.dimensions.len()));
-                }
-            }
-            ModuleItem::LetDeclaration(ld) => {
-                local_lets.entry(ld.name.name.as_str()).or_insert(ld);
-            }
-            ModuleItem::ClockingDeclaration(cd) if cd.is_default => {
-                has_default_clocking = true;
-            }
-            _ => {}
-        }
-    }
-
-    let mut let_sampled_spans: HashSet<(u32, u32)> = HashSet::default();
-    let_sampled_spans.extend(let_sampled_usage_spans.iter().copied());
-    for item in items {
-        if let ModuleItem::LetDeclaration(ld) = item {
-            let_collect_sampled_value_spans(&ld.expr, &mut let_sampled_spans);
-            check_let_decl_legality(
-                ld,
-                owner,
-                &local_tds,
-                unit_tds,
-                &var_types,
-                classes,
-                &local_lets,
-                elab,
-                errs,
-            );
-        }
-    }
-
-    struct LetCtx<'b, 'e> {
-        owner: &'b str,
-        unit_tds: &'b HashMap<&'b str, &'b DataType>,
-        classes: &'b HashMap<&'b str, &'b ClassDeclaration>,
-        local_lets: &'b HashMap<&'b str, &'b xezim_core::ast::decl::LetDeclaration>,
-        let_sampled_spans: &'b HashSet<(u32, u32)>,
-        elab: &'e ElaboratedModule,
-        has_default_clocking: bool,
-    }
-
-    fn check_expr<'b>(
-        e: &Expression,
-        in_clocked_stmt: bool,
-        check_clock: bool,
-        local_tds: &HashMap<&str, &'b DataType>,
-        var_types: &HashMap<&str, (&'b DataType, usize)>,
-        ctx: &LetCtx<'b, 'b>,
-        errs: &mut Vec<String>,
-    ) {
-        for_each_expr(e, &mut |x| {
-            match &x.kind {
-                ExprKind::SystemCall(sc) if sc.name == "$__xz_type_cast" && sc.args.len() == 2 => {
-                    if let ExprKind::TypeLiteral(dt) = &sc.args[0].kind {
-                        let actual = &sc.args[1];
-                        let formal_cat = let_type_category(
-                            dt,
-                            local_tds,
-                            ctx.unit_tds,
-                            ctx.classes,
-                            ctx.elab,
-                        );
-                        if matches!(formal_cat, LetValCat::Event) {
-                            if matches!(
-                                let_expr_category(
-                                    actual,
-                                    local_tds,
-                                    ctx.unit_tds,
-                                    var_types,
-                                    ctx.classes,
-                                    ctx.elab,
-                                ),
-                                Some(LetValCat::UnpackedAggregate)
-                            ) {
-                                errs.push(xezim_core::elaborate::span_error_of(
-                                    ctx.elab,
-                                    x.span,
-                                    ctx.owner,
-                                    "actual argument for event formal must be a singular event expression, not an unpacked array (LRM §11.12, §9.4.2)",
-                                ));
-                            }
-                        } else if !matches!(formal_cat, LetValCat::Other)
-                            && let Some(actual_cat) = let_expr_category(
-                                actual,
-                                local_tds,
-                                ctx.unit_tds,
-                                var_types,
-                                ctx.classes,
-                                ctx.elab,
-                            )
-                            && !(sc.args[0].span != x.span
-                                && matches!(formal_cat, LetValCat::Integral)
-                                && matches!(actual_cat, LetValCat::Class(_)))
-                            && !let_is_cast_compatible(formal_cat, actual_cat, ctx.classes)
-                        {
-                            errs.push(xezim_core::elaborate::span_error_of(
-                                ctx.elab,
-                                x.span,
-                                ctx.owner,
-                                "actual argument for typed formal of let is not cast compatible with formal type (LRM §11.12)",
-                            ));
-                        }
-                    }
-                }
-                ExprKind::SystemCall(sc)
-                    if check_clock
-                        && !ctx.has_default_clocking
-                        && !in_clocked_stmt
-                        && ctx.let_sampled_spans.contains(&(x.span.start, x.span.end))
-                        && matches!(
-                            sc.name.as_str(),
-                            "$past" | "$rose" | "$fell" | "$stable" | "$changed"
-                        ) =>
-                {
-                    let has_explicit_clock = sc.args.iter().any(|a| {
-                        matches!(&a.kind, ExprKind::SystemCall(inner) if inner.name == "$__xz_clocking_arg")
-                    });
-                    if !has_explicit_clock {
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            ctx.elab,
-                            x.span,
-                            ctx.owner,
-                            &format!(
-                                "sampled-value function '{}' called without an explicit or inferred clock (LRM §11.12, §16.9.3)",
-                                sc.name
-                            ),
-                        ));
-                    }
-                }
-                ExprKind::Index { expr, .. } => {
-                    if let_is_provably_1bit_scalar(
-                        expr,
-                        local_tds,
-                        ctx.unit_tds,
-                        var_types,
-                        ctx.elab,
-                    ) {
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            ctx.elab,
-                            x.span,
-                            ctx.owner,
-                            "cannot select/index into scalar expression (LRM §11.5.1, §11.12)",
-                        ));
-                    }
-                }
-                ExprKind::RangeSelect(rs) => {
-                    if let_is_provably_1bit_scalar(
-                        &rs.expr,
-                        local_tds,
-                        ctx.unit_tds,
-                        var_types,
-                        ctx.elab,
-                    ) {
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            ctx.elab,
-                            x.span,
-                            ctx.owner,
-                            "cannot select/index into scalar expression (LRM §11.5.1, §11.12)",
-                        ));
-                    }
-                }
-                ExprKind::Call(call) => {
-                    if let Some(ld) = resolve_let_target(&call.func, ctx.local_lets, ctx.elab) {
-                        let formals = let_formal_ports(ld);
-                        let bound = bind_let_args(ld, &call.args);
-                        let indexed_untyped = let_indexed_untyped_formals(ld);
-                        for (i, (fname, fty, fdims, _)) in formals.iter().enumerate() {
-                            let Some(actual) = bound[i] else { continue };
-                            if let Some(dt) = *fty {
-                                if *fdims == 0 {
-                                    let formal_cat = let_type_category(
-                                        dt,
-                                        local_tds,
-                                        ctx.unit_tds,
-                                        ctx.classes,
-                                        ctx.elab,
-                                    );
-                                    if matches!(formal_cat, LetValCat::Event) {
-                                        if matches!(
-                                            let_expr_category(
-                                                actual,
-                                                local_tds,
-                                                ctx.unit_tds,
-                                                var_types,
-                                                ctx.classes,
-                                                ctx.elab,
-                                            ),
-                                            Some(LetValCat::UnpackedAggregate)
-                                        ) {
-                                            errs.push(xezim_core::elaborate::span_error_of(
-                                                ctx.elab,
-                                                actual.span,
-                                                ctx.owner,
-                                                &format!(
-                                                    "actual argument for event formal '{}' of let '{}' must be a singular event expression, not an unpacked array (LRM §11.12, §9.4.2)",
-                                                    fname.name, ld.name.name
-                                                ),
-                                            ));
-                                        }
-                                    } else if !matches!(formal_cat, LetValCat::Other)
-                                        && let Some(actual_cat) = let_expr_category(
-                                            actual,
-                                            local_tds,
-                                            ctx.unit_tds,
-                                            var_types,
-                                            ctx.classes,
-                                            ctx.elab,
-                                        )
-                                        && !let_is_cast_compatible(
-                                            formal_cat,
-                                            actual_cat,
-                                            ctx.classes,
-                                        )
-                                    {
-                                        errs.push(xezim_core::elaborate::span_error_of(
-                                            ctx.elab,
-                                            x.span,
-                                            ctx.owner,
-                                            &format!(
-                                                "actual argument for formal '{}' of let '{}' is not cast compatible with formal type (LRM §11.12)",
-                                                fname.name, ld.name.name
-                                            ),
-                                        ));
-                                    }
-                                }
-                            } else if indexed_untyped.contains(&fname.name)
-                                && let_is_provably_1bit_scalar(
-                                    actual,
-                                    local_tds,
-                                    ctx.unit_tds,
-                                    var_types,
-                                    ctx.elab,
-                                )
-                            {
-                                errs.push(xezim_core::elaborate::span_error_of(
-                                    ctx.elab,
-                                    x.span,
-                                    ctx.owner,
-                                    &format!(
-                                        "cannot select/index into scalar argument '{}' of let '{}' (LRM §11.12, §11.5.1)",
-                                        fname.name, ld.name.name
-                                    ),
-                                ));
-                            }
-                        }
-                        if check_clock
-                            && !ctx.has_default_clocking
-                            && !in_clocked_stmt
-                            && let_needs_inferred_clock(&ld.expr)
-                        {
-                            errs.push(xezim_core::elaborate::span_error_of(
-                                ctx.elab,
-                                x.span,
-                                ctx.owner,
-                                &format!(
-                                    "let '{}' calls a sampled-value function without an explicit or inferred clock (LRM §11.12)",
-                                    ld.name.name
-                                ),
-                            ));
-                        }
-                    }
-                }
-                ExprKind::Ident(h)
-                    if check_clock
-                        && !ctx.has_default_clocking
-                        && !in_clocked_stmt
-                        && h.root.is_none()
-                        && h.path.len() == 1
-                        && h.path[0].selects.is_empty()
-                        && !var_types.contains_key(h.path[0].name.name.as_str()) =>
-                {
-                    let name = h.path[0].name.name.as_str();
-                    if let Some(ld) = ctx.local_lets.get(name).copied().or_else(|| ctx.elab.lets.get(name))
-                        && let_needs_inferred_clock(&ld.expr)
-                    {
-                        errs.push(xezim_core::elaborate::span_error_of(
-                            ctx.elab,
-                            x.span,
-                            ctx.owner,
-                            &format!(
-                                "let '{}' calls a sampled-value function without an explicit or inferred clock (LRM §11.12)",
-                                ld.name.name
-                            ),
-                        ));
-                    }
-                }
-                _ => {}
-            }
-        });
-    }
-
-    fn check_stmt_list<'b>(
-        stmts: &'b [Statement],
-        in_clocked_stmt: bool,
-        check_clock: bool,
-        local_tds: &mut HashMap<&'b str, &'b DataType>,
-        var_types: &mut HashMap<&'b str, (&'b DataType, usize)>,
-        ctx: &LetCtx<'b, 'b>,
-        errs: &mut Vec<String>,
-    ) {
-        for s in stmts {
-            match &s.kind {
-                StatementKind::Typedef(t) => {
-                    local_tds.insert(t.name.name.as_str(), &t.data_type);
-                }
-                StatementKind::VarDecl {
-                    data_type,
-                    declarators,
-                    ..
-                } => {
-                    for v in declarators {
-                        if let Some(init) = &v.init {
-                            check_expr(
-                                init,
-                                in_clocked_stmt,
-                                check_clock,
-                                local_tds,
-                                var_types,
-                                ctx,
-                                errs,
-                            );
-                        }
-                        var_types.insert(v.name.name.as_str(), (data_type, v.dimensions.len()));
-                    }
-                }
-                _ => check_stmt(
-                    s,
-                    in_clocked_stmt,
-                    check_clock,
-                    local_tds,
-                    var_types,
-                    ctx,
-                    errs,
-                ),
-            }
-        }
-    }
-
-    fn check_stmt<'b>(
-        stmt: &'b Statement,
-        in_clocked_stmt: bool,
-        check_clock: bool,
-        local_tds: &mut HashMap<&'b str, &'b DataType>,
-        var_types: &mut HashMap<&'b str, (&'b DataType, usize)>,
-        ctx: &LetCtx<'b, 'b>,
-        errs: &mut Vec<String>,
-    ) {
-        match &stmt.kind {
-            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                let mut blk_tds = local_tds.clone();
-                let mut blk_vars = var_types.clone();
-                check_stmt_list(
-                    stmts,
-                    in_clocked_stmt,
-                    check_clock,
-                    &mut blk_tds,
-                    &mut blk_vars,
-                    ctx,
-                    errs,
-                );
-            }
-            StatementKind::BlockingAssign { lvalue, rvalue } => {
-                check_expr(lvalue, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                check_expr(rvalue, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::NonblockingAssign {
-                lvalue,
-                rvalue,
-                delay,
-            } => {
-                check_expr(lvalue, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                check_expr(rvalue, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                if let Some(d) = delay {
-                    check_expr(d, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                }
-            }
-            StatementKind::Expr(e) => {
-                check_expr(e, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::If {
-                condition,
-                then_stmt,
-                else_stmt,
-                ..
-            } => {
-                check_expr(condition, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                check_stmt(then_stmt, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                if let Some(e) = else_stmt {
-                    check_stmt(e, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                }
-            }
-            StatementKind::Case { expr, items, .. } => {
-                check_expr(expr, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                for it in items {
-                    check_stmt(&it.stmt, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                }
-            }
-            StatementKind::For {
-                condition,
-                step,
-                body,
-                ..
-            } => {
-                if let Some(c) = condition {
-                    check_expr(c, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                }
-                for s in step {
-                    check_expr(s, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                }
-                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::While { condition, body }
-            | StatementKind::DoWhile { body, condition } => {
-                check_expr(condition, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Repeat { count, body } => {
-                check_expr(count, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Forever { body } => {
-                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Foreach { array, body, .. } => {
-                check_expr(array, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::TimingControl { control, stmt } => {
-                let clocked = in_clocked_stmt || matches!(control, TimingControl::Event(_));
-                check_stmt(stmt, clocked, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Wait { condition, stmt } => {
-                check_expr(condition, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                check_stmt(stmt, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Return(Some(e)) => {
-                check_expr(e, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-            }
-            StatementKind::Assertion(a) => {
-                check_expr(&a.expr, true, false, local_tds, var_types, ctx, errs);
-                if let Some(act) = &a.action {
-                    check_stmt(act, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                }
-                if let Some(eact) = &a.else_action {
-                    check_stmt(eact, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let ctx = LetCtx {
-        owner,
-        unit_tds,
-        classes,
-        local_lets: &local_lets,
-        let_sampled_spans: &let_sampled_spans,
-        elab,
-        has_default_clocking,
-    };
-
-    for item in items {
-        match item {
-            ModuleItem::DataDeclaration(d) => {
-                for v in &d.declarators {
-                    if let Some(init) = &v.init {
-                        check_expr(init, false, false, &local_tds, &var_types, &ctx, errs);
-                    }
-                }
-            }
-            ModuleItem::ContinuousAssign(ca) => {
-                for (l, r) in &ca.assignments {
-                    check_expr(l, false, false, &local_tds, &var_types, &ctx, errs);
-                    check_expr(r, false, false, &local_tds, &var_types, &ctx, errs);
-                }
-            }
-            ModuleItem::InitialConstruct(i) => {
-                let mut tds = local_tds.clone();
-                let mut vars = var_types.clone();
-                check_stmt(&i.stmt, false, true, &mut tds, &mut vars, &ctx, errs);
-            }
-            ModuleItem::AlwaysConstruct(a) => {
-                let mut tds = local_tds.clone();
-                let mut vars = var_types.clone();
-                check_stmt(&a.stmt, false, true, &mut tds, &mut vars, &ctx, errs);
-            }
-            ModuleItem::FinalConstruct(fc) => {
-                let mut tds = local_tds.clone();
-                let mut vars = var_types.clone();
-                check_stmt(&fc.stmt, false, true, &mut tds, &mut vars, &ctx, errs);
-            }
-            ModuleItem::FunctionDeclaration(func) => {
-                let mut fn_tds = local_tds.clone();
-                let mut fn_vars = var_types.clone();
-                for p in &func.ports {
-                    fn_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
-                }
-                check_stmt_list(&func.items, false, false, &mut fn_tds, &mut fn_vars, &ctx, errs);
-            }
-            ModuleItem::TaskDeclaration(task) => {
-                let mut t_tds = local_tds.clone();
-                let mut t_vars = var_types.clone();
-                for p in &task.ports {
-                    t_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
-                }
-                check_stmt_list(&task.items, false, false, &mut t_tds, &mut t_vars, &ctx, errs);
-            }
             _ => {}
         }
     }
@@ -7656,11 +3728,26 @@ fn check_disable_of_repeated_label(scopes: &DisableScopes, errs: &mut Vec<String
 // §24.3 — constructs illegal inside a program block.
 // ---------------------------------------------------------------------------
 
+/// Is this the body of the process that the parser adds for a clocking event
+/// which is not one edge of a signal (`CLOCKING_EVENT_PREFIX`)?
+pub(crate) fn counts_clocking_events(body: &Statement) -> bool {
+    let StatementKind::TimingControl { stmt, .. } = &body.kind else {
+        return false;
+    };
+    matches!(&stmt.kind, StatementKind::NonblockingAssign { lvalue, .. }
+    if matches!(&lvalue.kind, ExprKind::Ident(h) if h.path.last().is_some_and(|s| {
+        let name = s.name.name.rsplit('.').next().unwrap_or_default();
+        name.starts_with(crate::ast::decl::CLOCKING_EVENT_PREFIX)
+    })))
+}
+
 /// §24.3: a program block may not contain always procedures or module/gate
 /// instantiations.
 fn check_program_items(items: &[ModuleItem], errs: &mut Vec<String>) {
     for it in items {
         match it {
+            // The parser's own process for a clocking event (§14.3).
+            ModuleItem::AlwaysConstruct(ac) if counts_clocking_events(&ac.stmt) => {}
             ModuleItem::AlwaysConstruct(_) => errs.push(
                 "an always procedure is not allowed in a program block (LRM 1800-2017 §24.3)"
                     .to_string(),
@@ -8342,13 +4429,12 @@ fn check_param_value_refs(
     is_top: bool,
     pkg_names: &HashSet<String>,
     elab: &ElaboratedModule,
-    owner: &str,
     errs: &mut Vec<String>,
 ) {
     use xezim_core::ast::decl::ParameterKind;
-    // (name, (name its value reads, where)) of every parameter; type
-    // parameters read nothing here.
-    let mut deps: Vec<(&str, Vec<(String, xezim_core::ast::Span)>)> = Vec::new();
+    // (name, names its value reads) of every parameter; type parameters
+    // read nothing here.
+    let mut deps: Vec<(&str, Vec<String>)> = Vec::new();
     let body = items.iter().filter_map(|it| match it {
         ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => Some(p),
         _ => None,
@@ -8359,7 +4445,7 @@ fn check_param_value_refs(
                 for a in assignments {
                     let mut ids = Vec::new();
                     if let Some(init) = &a.init {
-                        collect_idents_spanned(init, &mut ids);
+                        collect_idents(init, &mut ids);
                     }
                     deps.push((a.name.name.as_str(), ids));
                 }
@@ -8379,8 +4465,8 @@ fn check_param_value_refs(
         let mut seen = vec![false; deps.len()];
         let mut stack: Vec<usize> = ids
             .iter()
-            .filter(|(id, _)| !pkg_names.contains(id))
-            .filter_map(|(id, _)| index.get(id.as_str()).copied())
+            .filter(|id| !pkg_names.contains(*id))
+            .filter_map(|id| index.get(id.as_str()).copied())
             .collect();
         let mut cyclic = false;
         while let Some(k) = stack.pop() {
@@ -8395,8 +4481,8 @@ fn check_param_value_refs(
                 deps[k]
                     .1
                     .iter()
-                    .filter(|(id, _)| !pkg_names.contains(id))
-                    .filter_map(|(id, _)| index.get(id.as_str()).copied()),
+                    .filter(|id| !pkg_names.contains(*id))
+                    .filter_map(|id| index.get(id.as_str()).copied()),
             );
         }
         if cyclic {
@@ -8405,19 +4491,14 @@ fn check_param_value_refs(
             ));
         }
         if is_top {
-            for (id, span) in ids {
+            for id in ids {
                 if !index.contains_key(id.as_str())
                     && !pkg_names.contains(id)
                     && !top_declares(id, elab)
                 {
-                    errs.push(xezim_core::elaborate::span_error_of(
-                        elab,
-                        *span,
-                        owner,
-                        &format!(
-                            "parameter '{name}' refers to undeclared identifier '{id}' \
-                             (LRM 1800-2017 §6.20.2)"
-                        ),
+                    errs.push(format!(
+                        "parameter '{name}' refers to undeclared identifier '{id}' \
+                         (LRM 1800-2017 §6.20.2)"
                     ));
                 }
             }
@@ -8524,15 +4605,16 @@ fn check_nonansi_ports_declared(
     }
 }
 
+/// The unpacked dimensions the typedef `name` itself declares (§6.18).
+fn typedef_dim_count(elab: &ElaboratedModule, name: &str) -> usize {
+    elab.typedef_unpacked_dims.get(name).map_or(0, Vec::len)
+}
+
 /// §10.9: an ordered assignment pattern for a struct has one item per member,
-/// and for a PACKED ARRAY one per element of its outer dimension (`bit [2:0][3:0]
-/// x = '{1, 2};` and `bit [3:0] x = '{1, 0, 1};` are errors). A variable whose
-/// TYPE is an UNPACKED array (an unpacked dimension on the type or its
-/// typedef, e.g. `quad_t q1 = '{4'b000x, 4'b1111};` with
-/// `typedef logic[3:0] quad_t[2]`) counts its UNPACKED elements, not its
-/// packed vector width, so the packed-width check is skipped for it.
-/// Module-level declarations only; a pattern with a replication or a
-/// non-ordered item is left alone.
+/// and for a packed array one per element of its outer dimension
+/// (`bit [2:0][3:0] x = '{1, 2};` and `struct packed {int x; shortint y;
+/// byte z;} s = '{1, 2};` are errors). Module-level declarations only; a
+/// pattern with a replication or a non-ordered item is left alone.
 fn check_pattern_counts(
     unit_typedefs: &HashMap<&str, &DataType>,
     items: &[ModuleItem],
@@ -8540,15 +4622,12 @@ fn check_pattern_counts(
     is_top: bool,
     errs: &mut Vec<String>,
 ) {
-    let mut local_typedefs: Option<HashMap<&str, &TypedefDeclaration>> = None;
+    let mut local_typedefs: Option<HashMap<&str, (&DataType, usize)>> = None;
     for it in items {
         let ModuleItem::DataDeclaration(d) = it else {
             continue;
         };
-        // Whether the declared type is an unpacked array. A module-local
-        // typedef carries its unpacked dims on the typedef declaration
-        // (`typedef logic[3:0] quad_t[2]`), which the bare data_type loses.
-        let dt: (&DataType, bool) = match &d.data_type {
+        let dt: &DataType = match &d.data_type {
             DataType::TypeReference {
                 name, dimensions, ..
             } if name.scopes.is_empty() && dimensions.is_empty() => {
@@ -8556,24 +4635,25 @@ fn check_pattern_counts(
                     let mut m = HashMap::default();
                     for item in items {
                         if let ModuleItem::TypedefDeclaration(t) = item {
-                            m.entry(t.name.name.as_str()).or_insert(&**t);
+                            m.entry(t.name.name.as_str())
+                                .or_insert((&t.data_type, t.dimensions.len()));
                         }
                     }
                     m
                 });
-                let (td, unpacked) = match locals.get(name.name.name.as_str()) {
-                    Some(td) => (&td.data_type, !td.dimensions.is_empty()),
-                    None => {
-                        match unit_typedefs.get(name.name.name.as_str()) {
-                            Some(t) => (*t, false),
-                            None => continue,
-                        }
-                    }
-                };                (td, unpacked)
+                let tn = name.name.name.as_str();
+                match locals.get(tn).copied().or_else(|| {
+                    unit_typedefs
+                        .get(tn)
+                        .map(|t| (*t, typedef_dim_count(elab, tn)))
+                }) {
+                    // §6.18: a typedef of an array takes one item per element.
+                    Some((t, 0)) => t,
+                    _ => continue,
+                }
             }
-            dt => (dt, false),
+            dt => dt,
         };
-        let (dt, unpacked_array) = dt;
         let want: Option<i64> = match dt {
             DataType::Struct(su)
                 if matches!(su.kind, xezim_core::ast::types::StructUnionKind::Struct)
@@ -8581,29 +4661,21 @@ fn check_pattern_counts(
             {
                 Some(su.members.iter().map(|m| m.declarators.len() as i64).sum())
             }
-            // The outer packed dimension of a PACKED ARRAY; its bounds are
-            // constant in the top module, where parameters are known by their
-            // own names. Skipped for an UNPACKED-array variable (including an
-            // unpacked-array typedef such as `logic[3:0] quad_t[2]`, whose
-            // `quad_t q1 = '{4'b000x, 4'b1111}` pattern counts its two unpacked
-            // rows, not the packed width 4).
-            DataType::IntegerVector { dimensions, .. }
-                if is_top && !unpacked_array && !dimensions.is_empty() =>
-            {
-                match dimensions.first() {
-                    Some(PackedDimension::Range { left, right, .. }) => {
-                        let p = Some(&elab.parameters);
-                        match (
-                            xezim_core::elaborate::const_eval_i64_with_params(left, p),
-                            xezim_core::elaborate::const_eval_i64_with_params(right, p),
-                        ) {
-                            (Some(l), Some(r)) => Some((l - r).abs() + 1),
-                            _ => None,
-                        }
+            // The outer packed dimension; its bounds are constant in the top
+            // module, where parameters are known by their own names.
+            DataType::IntegerVector { dimensions, .. } if is_top => match dimensions.first() {
+                Some(PackedDimension::Range { left, right, .. }) => {
+                    let p = Some(&elab.parameters);
+                    match (
+                        xezim_core::elaborate::const_eval_i64_with_params(left, p),
+                        xezim_core::elaborate::const_eval_i64_with_params(right, p),
+                    ) {
+                        (Some(l), Some(r)) => Some((l - r).abs() + 1),
+                        _ => None,
                     }
-                    _ => None,
                 }
-            }
+                _ => None,
+            },
             _ => None,
         };
         let Some(want) = want else {
@@ -9078,29 +5150,40 @@ fn check_struct_pattern_coverage(
     elab: &ElaboratedModule,
     errs: &mut Vec<String>,
 ) {
-    let mut local_typedefs: HashMap<&str, &DataType> = HashMap::default();
+    let mut local_typedefs: HashMap<&str, (&DataType, usize)> = HashMap::default();
     for item in items {
         if let ModuleItem::TypedefDeclaration(t) = item {
-            local_typedefs.entry(t.name.name.as_str()).or_insert(&t.data_type);
+            local_typedefs
+                .entry(t.name.name.as_str())
+                .or_insert((&t.data_type, t.dimensions.len()));
         }
     }
-    let resolve_struct_members = |dt: &DataType| -> Option<Vec<String>> {
+    // The struct's members, and the unpacked dimensions the typedefs on the
+    // way to it add (§6.18): `typedef s_t s_q[$]` is a queue of structs, whose
+    // pattern has one item per element.
+    let resolve_struct_members = |dt: &DataType| -> Option<(Vec<String>, usize)> {
         let mut cur: &DataType = dt;
+        let mut dims = 0usize;
         for _ in 0..16 {
             match cur {
                 DataType::TypeReference {
                     name, dimensions, ..
                 } if dimensions.is_empty() => {
-                    cur = if name.scopes.is_empty() {
-                        local_typedefs
-                            .get(name.name.name.as_str())
-                            .copied()
-                            .or_else(|| unit_typedefs.get(name.name.name.as_str()).copied())
-                            .or_else(|| elab.typedef_types.get(&name.name.name))?
-                    } else {
+                    let tn = name.name.name.as_str();
+                    let (next, n) = if !name.scopes.is_empty() {
                         let q = name.qualified();
-                        elab.typedef_types.get(&q)?
+                        (elab.typedef_types.get(&q)?, typedef_dim_count(elab, &q))
+                    } else if let Some(&local) = local_typedefs.get(tn) {
+                        local
+                    } else {
+                        let t = unit_typedefs
+                            .get(tn)
+                            .copied()
+                            .or_else(|| elab.typedef_types.get(tn))?;
+                        (t, typedef_dim_count(elab, tn))
                     };
+                    cur = next;
+                    dims += n;
                 }
                 DataType::Struct(su)
                     if matches!(su.kind, xezim_core::ast::types::StructUnionKind::Struct)
@@ -9113,7 +5196,7 @@ fn check_struct_pattern_coverage(
                             out.push(d.name.name.clone());
                         }
                     }
-                    return (!out.is_empty()).then_some(out);
+                    return (!out.is_empty()).then_some((out, dims));
                 }
                 _ => return None,
             }
@@ -9206,17 +5289,18 @@ fn check_struct_pattern_coverage(
         let ModuleItem::DataDeclaration(d) = it else {
             continue;
         };
-        let Some(members) = resolve_struct_members(&d.data_type) else {
+        let Some((members, type_dims)) = resolve_struct_members(&d.data_type) else {
             continue;
         };
         for decl in &d.declarators {
+            let dims = decl.dimensions.len() + type_dims;
             if vars
-                .insert(decl.name.name.clone(), (decl.dimensions.len(), members.clone()))
+                .insert(decl.name.name.clone(), (dims, members.clone()))
                 .is_some()
             {
                 shadowed.insert(decl.name.name.clone());
             }
-            if decl.dimensions.is_empty()
+            if dims == 0
                 && let Some(init) = &decl.init
                 && let ExprKind::AssignmentPattern(pat) = &init.peel_typed_pattern().kind
             {
@@ -9229,7 +5313,7 @@ fn check_struct_pattern_coverage(
     let check_typed_in_expr = |e: &Expression, errs: &mut Vec<String>| {
         if let ExprKind::TypedPattern { ty, pattern } = &e.kind
             && let ExprKind::AssignmentPattern(pat) = &pattern.kind
-            && let Some(members) = resolve_struct_members(ty)
+            && let Some((members, 0)) = resolve_struct_members(ty)
         {
             let label = match &**ty {
                 DataType::TypeReference { name, .. } => name.name.name.as_str(),
@@ -9348,7 +5432,7 @@ fn check_struct_pattern_coverage(
                 for d in declarators {
                     shadowed.insert(d.name.name.clone());
                     if d.dimensions.is_empty()
-                        && let Some(members) = &local_members
+                        && let Some((members, 0)) = &local_members
                         && let Some(init) = &d.init
                         && let ExprKind::AssignmentPattern(pat) = &init.peel_typed_pattern().kind
                     {
@@ -9377,85 +5461,12 @@ fn check_struct_pattern_coverage(
     }
 }
 
-fn check_foreach_dims(owner: &str, items: &[ModuleItem], elab: &ElaboratedModule, errs: &mut Vec<String>) {
-    let mut dims: HashMap<&str, usize> = HashMap::new();
-    for it in items {
-        let ModuleItem::DataDeclaration(d) = it else {
-            continue;
-        };
-        let packed = match &d.data_type {
-            DataType::IntegerVector { dimensions, .. } => dimensions.len(),
-            DataType::IntegerAtom { .. } => 1,
-            _ => continue,
-        };
-        for v in &d.declarators {
-            dims.insert(v.name.name.as_str(), v.dimensions.len() + packed);
-        }
-    }
-    let mut stmts: Vec<&Statement> = Vec::new();
-    let mut locals: HashSet<String> = HashSet::new();
-    for it in items {
-        match it {
-            ModuleItem::InitialConstruct(i) => stmts.push(&i.stmt),
-            ModuleItem::AlwaysConstruct(a) => stmts.push(&a.stmt),
-            ModuleItem::FunctionDeclaration(f) => {
-                stmts.extend(f.items.iter());
-                locals.extend(f.ports.iter().map(|p| p.name.name.clone()));
-            }
-            ModuleItem::TaskDeclaration(t) => {
-                stmts.extend(t.items.iter());
-                locals.extend(t.ports.iter().map(|p| p.name.name.clone()));
-            }
-            _ => {}
-        }
-    }
-    let mut loops: Vec<(String, usize, xezim_core::ast::Span)> = Vec::new();
-    for st in &stmts {
-        for_each_stmt(st, &mut |s| match &s.kind {
-            StatementKind::VarDecl { declarators, .. }
-            | StatementKind::ParamDecl { declarators, .. } => {
-                locals.extend(declarators.iter().map(|d| d.name.name.clone()))
-            }
-            StatementKind::Foreach { array, vars, .. } => {
-                if let ExprKind::Ident(h) = &array.kind
-                    && h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                {
-                    loops.push((h.path[0].name.name.clone(), vars.len(), s.span));
-                }
-            }
-            _ => {}
-        });
-    }
-    for (name, n, span) in loops {
-        if let Some(&have) = dims.get(name.as_str())
-            && n > have
-            && !locals.contains(&name)
-        {
-            errs.push(xezim_core::elaborate::span_error_of(
-                elab,
-                span,
-                owner,
-                &format!(
-                    "foreach over '{name}' names {n} loop variables, but it has {have} \
-                     dimension(s) (LRM 1800-2017 §12.7.3)"
-                ),
-            ));
-        }
-    }
-}
-
 /// §7.4.6 / §11.5.1: a variable or net takes one index per unpacked and
 /// packed dimension (an integer atom such as `int` has one), and a part-select
 /// only as the last select. More selects than that — `reg [15:0] m[3:0];
 /// m[0][0][3:0]`, a bit-select of a scalar — are errors. Module-level
 /// declarations only, and not where another declaration may shadow the name.
-fn check_select_depth(
-    items: &[ModuleItem],
-    owner: &str,
-    elab: &ElaboratedModule,
-    errs: &mut Vec<String>,
-) {
+fn check_select_depth(items: &[ModuleItem], errs: &mut Vec<String>) {
     // name -> number of selectable dimensions
     let mut dims: HashMap<&str, usize> = HashMap::new();
     let mut shadowed: HashSet<&str> = HashSet::new();
@@ -9574,14 +5585,9 @@ fn check_select_depth(
         if let Some(&have) = dims.get(name)
             && n > have
         {
-            errs.push(xezim_core::elaborate::span_error_of(
-                elab,
-                e.span,
-                owner,
-                &format!(
-                    "'{name}' is selected {n} time(s), but it has {have} dimension(s) \
-                     (LRM 1800-2017 §7.4.6, §11.5.1)"
-                ),
+            errs.push(format!(
+                "'{name}' is selected {n} time(s), but it has {have} dimension(s) \
+                 (LRM 1800-2017 §7.4.6, §11.5.1)"
             ));
         }
     };
@@ -9641,8 +5647,6 @@ fn port_directions<'a>(
 /// not a literal or an operator expression — and an inout port to a net,
 /// never a variable.
 fn check_port_actuals<'a>(
-    els: &ElaboratedModule,
-    owner: &str,
     modules_by_name: &HashMap<&str, &'a ModuleDeclaration>,
     items: &[ModuleItem],
     errs: &mut Vec<String>,
@@ -9700,7 +5704,7 @@ fn check_port_actuals<'a>(
             .or_insert_with(|| port_directions(&m.ports, &m.items));
         for inst in &mi.instances {
             for (i, c) in inst.connections.iter().enumerate() {
-                let (dir, bad, port, conn_span) = match c {
+                let (dir, bad, port) = match c {
                     PortConnection::Ordered(Some(e)) => {
                         let dir = by_pos.get(i).copied().flatten();
                         let bad = match dir {
@@ -9711,7 +5715,7 @@ fn check_port_actuals<'a>(
                             }
                             _ => false,
                         };
-                        (dir, bad, format!("#{}", i + 1), e.span)
+                        (dir, bad, format!("#{}", i + 1))
                     }
                     PortConnection::Named {
                         name,
@@ -9727,33 +5731,28 @@ fn check_port_actuals<'a>(
                             }
                             _ => false,
                         };
-                        (dir, bad, name.name.clone(), e.span)
+                        (dir, bad, name.name.clone())
                     }
                     PortConnection::NamedIdent { name, actual, .. } => {
                         let dir = by_name.get(name.name.as_str()).copied();
                         let bad = matches!(dir, Some(PortDirection::Inout))
                             && vars.contains(actual.name.as_str())
                             && !ports.contains(actual.name.as_str());
-                        (dir, bad, name.name.clone(), actual.span)
+                        (dir, bad, name.name.clone())
                     }
                     _ => continue,
                 };
                 if bad {
-                    errs.push(xezim_core::elaborate::span_error_of(
-                        els,
-                        conn_span,
-                        owner,
-                        &format!(
-                            "port {port} of instance '{}' ({}) is an {} and cannot be connected \
-                             to this expression (LRM 1800-2017 §23.3.3)",
-                            inst.name.name,
-                            mi.module_name.name,
-                            if dir == Some(PortDirection::Output) {
-                                "output"
-                            } else {
-                                "inout, which needs a net"
-                            }
-                        ),
+                    errs.push(format!(
+                        "port {port} of instance '{}' ({}) is an {} and cannot be connected \
+                         to this expression (LRM 1800-2017 §23.3.3)",
+                        inst.name.name,
+                        mi.module_name.name,
+                        if dir == Some(PortDirection::Output) {
+                            "output"
+                        } else {
+                            "inout, which needs a net"
+                        }
                     ));
                 }
             }
@@ -14313,17 +10312,59 @@ fn monitor_stmt(
 /// §10.9.1: an ordered assignment pattern for an unpacked array has exactly
 /// one item per element of the dimension it fills (`'{1,2,3}` for a
 /// `[1:4]` row is illegal). Checked for module-scope arrays whose bounds are
-/// literals (no parameter can change them), assigned whole or by row;
+/// literals (no parameter can change them), assigned whole or by row, the
+/// dimensions of a typedef (§6.18) following the variable's own;
 /// patterns with `default:`, keys, member names or replication are not
 /// counted. A name declared again in a procedural block is skipped.
-fn check_unpacked_pattern_counts(items: &[ModuleItem], errs: &mut Vec<String>) {
+fn check_unpacked_pattern_counts(
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let mut typedefs: HashMap<&str, (&DataType, &[UnpackedDimension])> = HashMap::default();
+    for it in items {
+        if let ModuleItem::TypedefDeclaration(t) = it {
+            typedefs
+                .entry(t.name.name.as_str())
+                .or_insert((&t.data_type, &t.dimensions));
+        }
+    }
+    let typedef_dims = |dt: &DataType| -> Vec<UnpackedDimension> {
+        let mut out = Vec::new();
+        let mut cur = dt;
+        for _ in 0..16 {
+            let DataType::TypeReference {
+                name, dimensions, ..
+            } = cur
+            else {
+                break;
+            };
+            if !dimensions.is_empty() {
+                break;
+            }
+            let key = name.qualified();
+            let local = typedefs.get(key.as_str()).copied();
+            let Some((next, dims)) = local.or_else(|| {
+                let dims = elab.typedef_unpacked_dims.get(&key);
+                Some((elab.typedef_types.get(&key)?, dims.map_or(&[][..], |d| d)))
+            }) else {
+                break;
+            };
+            out.extend_from_slice(dims);
+            cur = next;
+        }
+        out
+    };
     let mut arrays: std::collections::HashMap<String, Vec<(i64, i64)>> =
         std::collections::HashMap::new();
     let mut shadowed: HashSet<String> = HashSet::default();
     for it in items {
         if let ModuleItem::DataDeclaration(d) = it {
+            let type_dims = typedef_dims(&d.data_type);
             for decl in &d.declarators {
-                if let Some(dims) = literal_unpacked_dims(&decl.dimensions) {
+                let mut dims = decl.dimensions.clone();
+                dims.extend_from_slice(&type_dims);
+                if let Some(dims) = literal_unpacked_dims(&dims) {
                     if arrays
                         .insert(decl.name.name.clone(), dims.clone())
                         .is_some()
@@ -14530,6 +10571,11 @@ struct UndeclaredTypeFinder<'a> {
     elab: &'a ElaboratedModule,
     pkg_names: &'a HashSet<String>,
     declared: HashSet<String>,
+    /// The parameters, enumeration labels, variables and genvars of the
+    /// design: what a name alone in a dimension can be besides a type.
+    values: HashSet<String>,
+    /// The names each package declares; `None` for one that exports another.
+    packages: HashMap<String, Option<HashSet<String>>>,
     collecting: bool,
     /// The definition being walked, to locate a span in the right file.
     owner: String,
@@ -14693,6 +10739,37 @@ impl<'a> UndeclaredTypeFinder<'a> {
                 );
                 self.report(&n, name.span, message);
             }
+            // §26.3: `p::t`, a name that the package does not declare.
+            DataType::TypeReference { name, .. } if name.scopes.len() == 1 => {
+                let (scope, n) = (&name.scopes[0].name.name, &name.name.name);
+                if self.collecting
+                    || !is_plain_ident(n)
+                    || !matches!(self.packages.get(scope), Some(Some(names)) if !names.contains(n))
+                {
+                    return;
+                }
+                let message = format!(
+                    "'{scope}::{n}' is not a declared type: it is used as the type of \
+                     '{declared_name}' but package '{scope}' declares no '{n}' \
+                     (IEEE 1800-2017 §6.18, §26.3)"
+                );
+                if self.seen.insert(message.clone()) {
+                    self.errs.push(xezim_core::elaborate::span_error_of(
+                        self.elab,
+                        name.span,
+                        &self.owner,
+                        &message,
+                    ));
+                }
+            }
+            DataType::Enum(e) => {
+                if self.collecting {
+                    self.values.extend(e.members.iter().map(|m| m.name.name.clone()));
+                }
+                if let Some(base) = &e.base_type {
+                    self.data_type(base, declared_name);
+                }
+            }
             DataType::Struct(su) => {
                 for m in &su.members {
                     let member = m
@@ -14701,15 +10778,77 @@ impl<'a> UndeclaredTypeFinder<'a> {
                         .map(|d| d.name.name.clone())
                         .unwrap_or_default();
                     self.data_type(&m.data_type, &member);
+                    for d in &m.declarators {
+                        self.dimensions(&d.dimensions, &d.name.name);
+                    }
                 }
             }
             _ => {}
         }
     }
 
+    /// The dimensions of `declared_name`: the index type of an associative
+    /// array (§7.8). A name alone (`int a[key_t]`) is parsed as a size, and is
+    /// reported when it is neither a type nor a value of the design.
+    fn dimensions(&mut self, dims: &[UnpackedDimension], declared_name: &str) {
+        for d in dims {
+            match d {
+                // `[p::N]` can name a value of the package.
+                UnpackedDimension::Associative {
+                    data_type: Some(dt), ..
+                } if !matches!(&**dt, DataType::TypeReference { name, .. }
+                    if self.values.contains(&name.name.name)) =>
+                {
+                    self.data_type(dt, declared_name)
+                }
+                UnpackedDimension::Expression { expr, .. } => {
+                    if let ExprKind::Ident(h) = &expr.kind
+                        && let [seg] = h.path.as_slice()
+                        && seg.selects.is_empty()
+                    {
+                        let n = seg.name.name.clone();
+                        let message = format!(
+                            "'{n}' is not declared: it is the size or the index type of \
+                             '{declared_name}' but nothing in the design declares it \
+                             (IEEE 1800-2017 §6.18, §7.8)"
+                        );
+                        if !self.values.contains(&n) {
+                            self.report(&n, seg.name.span, message);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn declarators(&mut self, dt: &DataType, ds: &[VarDeclarator]) {
         let first = ds.first().map(|d| d.name.name.clone()).unwrap_or_default();
         self.data_type(dt, &first);
+        for d in ds {
+            if self.collecting {
+                self.values.insert(d.name.name.clone());
+            }
+            self.dimensions(&d.dimensions, &d.name.name);
+        }
+    }
+
+    /// The types of a definition's ports (§23.2.2). A port without a direction
+    /// may be one of an interface, which need not be compiled for a definition
+    /// that is not used.
+    fn port_list(&mut self, ports: &PortList) {
+        let PortList::Ansi(ports) = ports else {
+            return;
+        };
+        if self.collecting {
+            self.values.extend(ports.iter().map(|p| p.name.name.clone()));
+        }
+        for p in ports.iter().filter(|p| p.direction.is_some()) {
+            if let Some(dt) = &p.data_type {
+                self.data_type(dt, &p.name.name);
+            }
+            self.dimensions(&p.dimensions, &p.name.name);
+        }
     }
 
     fn note_non_class_type(&mut self, n: &str) {
@@ -14731,16 +10870,33 @@ impl<'a> UndeclaredTypeFinder<'a> {
         if self.collecting {
             self.note_non_class_type(&td.name.name.clone());
         }
+        self.data_type(&td.data_type, &td.name.name);
+        self.dimensions(&td.dimensions, &td.name.name);
     }
 
     /// Record a non-class type parameter name (`module m #(type T = int)`,
-    /// a package or body `parameter type T = int;`).
+    /// a package or body `parameter type T = int;`), and check the types that
+    /// a parameter declaration names.
     fn type_params(&mut self, pd: &ParameterDeclaration) {
-        if self.collecting
-            && let ParameterKind::Type { assignments } = &pd.kind
-        {
-            for a in assignments {
-                self.note_non_class_type(&a.name.name.clone());
+        match &pd.kind {
+            ParameterKind::Type { assignments } => {
+                for a in assignments {
+                    if self.collecting {
+                        self.note_non_class_type(&a.name.name.clone());
+                    }
+                    if let Some(init) = &a.init {
+                        self.data_type(init, &a.name.name);
+                    }
+                }
+            }
+            ParameterKind::Data { data_type, assignments } => {
+                for a in assignments {
+                    if self.collecting {
+                        self.values.insert(a.name.name.clone());
+                    }
+                    self.data_type(data_type, &a.name.name);
+                    self.dimensions(&a.dimensions, &a.name.name);
+                }
             }
         }
     }
@@ -14749,6 +10905,11 @@ impl<'a> UndeclaredTypeFinder<'a> {
         use xezim_core::ast::stmt::ForInit;
         match &s.kind {
             StatementKind::VarDecl {
+                data_type,
+                declarators,
+                ..
+            }
+            | StatementKind::ParamDecl {
                 data_type,
                 declarators,
                 ..
@@ -14811,11 +10972,18 @@ impl<'a> UndeclaredTypeFinder<'a> {
 
     fn ports(&mut self, ports: &[xezim_core::ast::decl::FunctionPort]) {
         for p in ports {
+            if self.collecting {
+                self.values.insert(p.name.name.clone());
+            }
             self.data_type(&p.data_type, &p.name.name);
+            self.dimensions(&p.dimensions, &p.name.name);
         }
     }
 
     fn function(&mut self, f: &xezim_core::ast::decl::FunctionDeclaration) {
+        if self.collecting {
+            self.values.insert(f.name.name.name.clone());
+        }
         self.data_type(&f.return_type, &f.name.name.name);
         self.ports(&f.ports);
         for st in f.items.iter() {
@@ -14879,6 +11047,11 @@ impl<'a> UndeclaredTypeFinder<'a> {
             self.extends_map.insert(c.name.name.clone(), None);
         }
         let prev = self.cur_class.replace(c.name.name.clone());
+        for p in &c.params {
+            if let ParameterKind::Data { .. } = &p.kind {
+                self.type_params(p);
+            }
+        }
         for it in &c.items {
             match it {
                 ClassItem::Property(pr) => self.declarators(&pr.data_type, &pr.declarators),
@@ -14908,6 +11081,7 @@ impl<'a> UndeclaredTypeFinder<'a> {
                         own.insert(leaf);
                     } else {
                         self.data_type(&td.data_type, &td.name.name);
+                        self.dimensions(&td.dimensions, &td.name.name);
                     }
                 }
                 ClassItem::Nettype(nt) => {
@@ -14947,6 +11121,14 @@ impl<'a> UndeclaredTypeFinder<'a> {
         for it in items {
             match it {
                 ModuleItem::DataDeclaration(d) => self.declarators(&d.data_type, &d.declarators),
+                ModuleItem::PortDeclaration(d) => self.declarators(&d.data_type, &d.declarators),
+                ModuleItem::NetDeclaration(d) => {
+                    let first = d.declarators.first().map(|n| n.name.name.clone());
+                    self.data_type(&d.data_type, &first.unwrap_or_default());
+                    for n in &d.declarators {
+                        self.dimensions(&n.dimensions, &n.name.name);
+                    }
+                }
                 ModuleItem::TypedefDeclaration(td) => self.typedef_name(td),
                 ModuleItem::ParameterDeclaration(pd) | ModuleItem::LocalparamDeclaration(pd) => {
                     self.type_params(pd)
@@ -14975,7 +11157,15 @@ impl<'a> UndeclaredTypeFinder<'a> {
                         self.items(its);
                     }
                 }
-                ModuleItem::GenerateFor(g) => self.items(&g.items),
+                ModuleItem::GenvarDeclaration(g) if self.collecting => {
+                    self.values.extend(g.names.iter().map(|n| n.name.clone()));
+                }
+                ModuleItem::GenerateFor(g) => {
+                    if self.collecting {
+                        self.values.insert(g.var.clone());
+                    }
+                    self.items(&g.items);
+                }
                 ModuleItem::GenerateCase(g) => {
                     for arm in &g.arms {
                         if self.collecting {
@@ -15005,6 +11195,7 @@ impl<'a> UndeclaredTypeFinder<'a> {
                     for pd in &m.params {
                         self.type_params(pd);
                     }
+                    self.port_list(&m.ports);
                     self.items(&m.items);
                     self.cur_unit = None;
                 }
@@ -15013,6 +11204,7 @@ impl<'a> UndeclaredTypeFinder<'a> {
                     for pd in &m.params {
                         self.type_params(pd);
                     }
+                    self.port_list(&m.ports);
                     self.items(&m.items);
                     self.cur_unit = None;
                 }
@@ -15021,6 +11213,7 @@ impl<'a> UndeclaredTypeFinder<'a> {
                     for pd in &m.params {
                         self.type_params(pd);
                     }
+                    self.port_list(&m.ports);
                     self.items(&m.items);
                     self.cur_unit = None;
                 }
@@ -15053,9 +11246,48 @@ impl<'a> UndeclaredTypeFinder<'a> {
     }
 }
 
-/// §6.18, §8.3, §8.13: report every unscoped type name, in a variable,
-/// property, subroutine-port or return-type declaration or in an `extends`
-/// clause, that nothing in the design declares.
+/// The names that the items of each package declare, `None` when the package
+/// exports names of another one (§26.6).
+fn package_names(defs: &[&SourceDefinition]) -> HashMap<String, Option<HashSet<String>>> {
+    use xezim_core::ast::decl::PackageItem;
+    let mut out = HashMap::new();
+    for d in defs {
+        let SourceDefinition::Package(p) = d else {
+            continue;
+        };
+        let mut names = HashSet::new();
+        let mut open = false;
+        for it in &p.items {
+            match it {
+                PackageItem::Typedef(td) => {
+                    names.insert(td.name.name.clone());
+                }
+                PackageItem::Class(c) => {
+                    names.insert(c.name.name.clone());
+                }
+                PackageItem::Nettype(nt) => {
+                    names.insert(nt.name.name.clone());
+                }
+                PackageItem::Covergroup(cg) => {
+                    names.insert(cg.name.name.clone());
+                }
+                PackageItem::Parameter(pd) => {
+                    if let ParameterKind::Type { assignments } = &pd.kind {
+                        names.extend(assignments.iter().map(|a| a.name.name.clone()));
+                    }
+                }
+                PackageItem::Export(_) | PackageItem::Null => open = true,
+                _ => {}
+            }
+        }
+        out.insert(p.name.name.clone(), (!open).then_some(names));
+    }
+    out
+}
+
+/// §6.18, §8.3, §8.13: report every type name, in a variable, port, net,
+/// parameter, property, typedef or subroutine declaration, in a dimension or in
+/// an `extends` clause, that nothing in the design declares.
 fn check_undeclared_type_names(
     defs: &[&SourceDefinition],
     elab: &ElaboratedModule,
@@ -15067,6 +11299,8 @@ fn check_undeclared_type_names(
         elab,
         pkg_names,
         declared,
+        values: HashSet::new(),
+        packages: package_names(defs),
         collecting: true,
         owner: String::new(),
         seen: HashSet::new(),

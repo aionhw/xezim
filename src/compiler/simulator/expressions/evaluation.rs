@@ -961,6 +961,9 @@ impl Simulator {
                 ExprKind::MemberAccess(_) | ExprKind::Index { .. }
             ) && Self::chain_has_call_base(expr)
             {
+                if let Some(held) = self.held_call_select(expr) {
+                    return self.eval_expr_ctx(&held, ctx_width);
+                }
                 if let Some(v) = self.eval_unpacked_call_member(expr) {
                     return v;
                 }
@@ -1061,6 +1064,13 @@ impl Simulator {
                 Value::from_sv_string_literal(s)
             }
             ExprKind::Ident(hier) => {
+                if hier.root == Some(crate::ast::expr::HierRoot::Root)
+                    && hier.path.len() > 1
+                    && !self.packed_struct_layouts.is_empty()
+                    && let Some(v) = self.parent_packed_member(hier)
+                {
+                    return v;
+                }
                 // §14.3: the flat spelling of `cb.sig[i]` (the select on the
                 // last segment) on an unpacked-array clockvar.
                 if !self.clocking_array_leaves.is_empty()
@@ -4879,8 +4889,11 @@ impl Simulator {
                     }
                     // A bare name inside a SUBMODULE process resolves under
                     // the process's instance scope (name_resolve_hint), like
-                    // scalar reads/writes already do.
-                    if !self.has_array_entry(&*name) && !self.is_associative_array(&name)
+                    // scalar reads/writes already do. A port actual of the
+                    // parent (§23.3.3) does not.
+                    if !self.has_array_entry(&*name)
+                        && !self.is_associative_array(&name)
+                        && Self::name_root(expr) != Some(crate::ast::expr::HierRoot::Root)
                     {
                         if let Some(scoped) = self.hint_scoped(&name) {
                             if self.has_array_entry(&scoped)

@@ -1574,6 +1574,9 @@ impl Simulator {
                     // literal's elements into the reserved ret name and hand
                     // it through `pending_ret_collection` exactly as the
                     // Ident-return path does.
+                    if self.pending_ret_collection.is_none() {
+                        self.return_fixed_array_pattern(e);
+                    }
                     if self.pending_ret_collection.is_none()
                         && self
                             .fn_ret_collection_stack
@@ -1672,7 +1675,10 @@ impl Simulator {
                         // packed container value.
                         Value::zero(32)
                     } else {
-                        match self.struct_elem_type(e) {
+                        match self
+                            .struct_elem_type(e)
+                            .or_else(|| self.class_nested_struct_read(e))
+                        {
                             Some(su) => self.pack_struct_elem_ref(e, &su),
                             None => match self.frame_struct_local(e) {
                                 Some((name, su)) => self
@@ -1723,7 +1729,10 @@ impl Simulator {
                                 | ExprKind::MemberAccess(_)
                                 | ExprKind::Index { .. }
                         )
-                        && self.root_may_hold_struct(e)
+                        && (self.root_may_hold_struct(e)
+                            || (!self.no_class_objects()
+                                && self.chain_may_name_struct_prop(e)
+                                && Self::cond_expr_is_effect_free(e, false)))
                     {
                         self.stage_ret_struct_colls(e);
                     }
@@ -1731,8 +1740,10 @@ impl Simulator {
                     // §25.9: return the interface's handle token as well as
                     // its binding, so a memoized `getter().member` receiver
                     // can resolve the instance without repeating the call.
-                    let vif_free = !self.vif_rhs_possible(e);
-                    if let Some(bound) = (!vif_free).then(|| self.resolve_vif_rhs_name(e)).flatten()
+                    // The value of a member (`return bus.data;`) is no interface.
+                    let vif_free = self.returns_packed_value() || !self.vif_rhs_possible(e);
+                    if let Some(bound) =
+                        (!vif_free).then(|| self.resolve_vif_rhs_name_strict(e)).flatten()
                     {
                         if self.is_interface_instance(&bound) {
                             self.return_value =
@@ -3169,6 +3180,7 @@ impl Simulator {
                     slow: Some(Box::new(NbaSlow {
                         specialization: self.current_spec.clone(),
                         elements: None,
+                        struct_pattern: None,
                         lhs: Some(self.freeze_lvalue_indices(&target)),
                         static_key: None,
                         static_slice: None,
@@ -3197,6 +3209,33 @@ impl Simulator {
                     self.exec_nba_leaf_direct(folded.as_ref().unwrap_or(target), value, d);
                 }
             }
+            return;
+        }
+        // §7.2.1, §10.4.2: a struct with queue, dynamic or associative
+        // members is read whole now and stored whole in the NBA region.
+        if intra_cycles.is_none()
+            && (self.struct_colls_possible() || !self.no_class_objects())
+            && let Some(captured) = self.capture_nba_struct(lvalue, rvalue)
+        {
+            let d = intra_d.unwrap_or_else(|| delay.map_or(0, |e| self.eval_delay_ticks(e)));
+            let entry = NbaEntry {
+                value: Value::zero(1),
+                resolved_id: None,
+                slow: Some(Box::new(NbaSlow {
+                    specialization: self.current_spec.clone(),
+                    elements: None,
+                    struct_pattern: Some(Box::new(captured)),
+                    lhs: Some(self.freeze_lvalue_indices(lvalue)),
+                    static_key: None,
+                    static_slice: None,
+                    this_handle: self.this_stack.last().copied().flatten(),
+                    class_context: self.class_context_stack.last().cloned().flatten(),
+                    root_frame: self.nba_root_frame(lvalue),
+                    local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                    virtual_iface: None,
+                })),
+            };
+            self.enqueue_context_nba(entry, d);
             return;
         }
         // §10.10 / §10.4.2: capture all array operands now; replace
@@ -3232,6 +3271,7 @@ impl Simulator {
                     slow: Some(Box::new(NbaSlow {
                         specialization: self.current_spec.clone(),
                         elements: Some(elements),
+                        struct_pattern: None,
                         lhs: Some(frozen),
                         static_key: None,
                         static_slice: None,
@@ -3626,6 +3666,7 @@ impl Simulator {
                     slow: Some(Box::new(NbaSlow {
                         specialization: self.current_spec.clone(),
                         elements: None,
+                        struct_pattern: None,
                         lhs: None,
                         static_key: Some(key),
                         static_slice: None,
@@ -3683,6 +3724,7 @@ impl Simulator {
                     slow: Some(Box::new(NbaSlow {
                         specialization: self.current_spec.clone(),
                         elements: None,
+                        struct_pattern: None,
                         lhs: Some(frozen),
                         static_key,
                         static_slice: None,
@@ -3721,6 +3763,7 @@ impl Simulator {
                     slow: Some(Box::new(NbaSlow {
                         specialization: self.current_spec.clone(),
                         elements: None,
+                        struct_pattern: None,
                         lhs: Some(frozen),
                         static_key,
                         static_slice: None,

@@ -2268,7 +2268,8 @@ impl Simulator {
             | ExprKind::MemberAccess(_) => self
                 .fold_package_const_expr(e)
                 .or_else(|| self.fold_design_param_expr(e))
-                .or_else(|| self.fold_design_time_expr(e)),
+                .or_else(|| self.fold_design_time_expr(e))
+                .or_else(|| self.scoped_class_fragment(e)),
             ExprKind::Ident(hier)
                 if hier.path.len() == 2
                     && self
@@ -2609,6 +2610,28 @@ impl Simulator {
         let spec = self.spec_from_typedef_dt(&target);
         self.class_context_stack.pop();
         spec
+    }
+
+    /// §26.3, §8.25: the class that `pkg::name` names as the type argument of
+    /// a specialization (`typedef holder #(pkg::item) holder_t;`).
+    fn scoped_class_fragment(&self, e: &Expression) -> Option<String> {
+        let ExprKind::MemberAccess(m) = &e.kind else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &m.expr.kind else {
+            return None;
+        };
+        let [pkg] = h.path.as_slice() else {
+            return None;
+        };
+        if !pkg.selects.is_empty() || !self.module.packages.contains(&pkg.name.name) {
+            return None;
+        }
+        let qualified = format!("{}::{}", pkg.name.name, m.member.name);
+        let class = Some(qualified.as_str())
+            .filter(|c| self.module.classes.contains_key(*c))
+            .or_else(|| Some(m.member.name.as_str()).filter(|c| self.module.classes.contains_key(*c)))?;
+        Some(class.to_string())
     }
 
     /// Build a specialization `(base_class, signature)` from a typedef's
@@ -3736,6 +3759,47 @@ impl Simulator {
         Some((id, off))
     }
 
+    /// The member `name` of the packed structure `base`, `w` bits from `off`
+    /// of its value `whole`, with the member's declared type.
+    fn packed_leaf_value(&self, name: &str, base: &str, whole: &Value, off: u32, w: u32) -> Value {
+        let mut v = whole.range_select((off + w - 1) as usize, off as usize);
+        // §7.2.1: the slice is a raw bit pattern — re-stamp the
+        // member's DECLARED signedness (`int s` in a packed struct
+        // printed as unsigned without this).
+        if let Some(field) = name.strip_prefix(&format!("{}.", base)) {
+            if w == 64 && self.union_real_member(base, field) {
+                return Self::union_real_read(v);
+            }
+            if self.struct_member_signed(base, field) {
+                v.is_signed = true;
+            }
+            // §7.2.1: a 2-state member of a 4-state struct reads
+            // its x/z bits as 0.
+            if v.has_xz()
+                && !self.mixed_packed_vars.is_empty()
+                && self.packed_member_two_state(base, field)
+            {
+                let signed = v.is_signed;
+                v = v.to_two_state();
+                v.is_signed = signed;
+            }
+        }
+        v
+    }
+
+    /// §23.3.3, §7.2.1: the value of a port actual of the parent that is a
+    /// member of a packed structure (`mark_actual_rooted` in core). The
+    /// structure is the parent's, whatever the child declares.
+    pub(super) fn parent_packed_member(&self, hier: &HierarchicalIdentifier) -> Option<Value> {
+        if hier.path.iter().any(|s| !s.selects.is_empty()) {
+            return None;
+        }
+        let name = self.resolve_hier_name(hier);
+        let (base, off, w) = self.packed_leaf_of_hier(&name)?;
+        let id = *self.signal_name_to_id.get(base.as_str())?;
+        Some(self.packed_leaf_value(&name, &base, &self.signal_table[id], off, w))
+    }
+
     pub(super) fn packed_leaf_of_hier(&self, full: &str) -> Option<(String, u32, u32)> {
         // §7.2.1: try EVERY split point, longest base first. `a.b.c.d` may be
         // the signal `a.b` with the field path `c.d` — the layout records a
@@ -3875,29 +3939,7 @@ impl Simulator {
             // §13.5.2: an aliased `ref` formal's member is the actual's.
             let aliased = self.ref_alias_base_value(&base);
             if let Some(cur) = aliased.or_else(|| self.get_local_or_signal(&base)) {
-                let mut v = cur.range_select((off + w - 1) as usize, off as usize);
-                // §7.2.1: the slice is a raw bit pattern — re-stamp the
-                // member's DECLARED signedness (`int s` in a packed struct
-                // printed as unsigned without this).
-                if let Some(field) = name.strip_prefix(&format!("{}.", base)) {
-                    if w == 64 && self.union_real_member(&base, field) {
-                        return Some(Self::union_real_read(v));
-                    }
-                    if self.struct_member_signed(&base, field) {
-                        v.is_signed = true;
-                    }
-                    // §7.2.1: a 2-state member of a 4-state struct reads
-                    // its x/z bits as 0.
-                    if v.has_xz()
-                        && !self.mixed_packed_vars.is_empty()
-                        && self.packed_member_two_state(&base, field)
-                    {
-                        let signed = v.is_signed;
-                        v = v.to_two_state();
-                        v.is_signed = signed;
-                    }
-                }
-                return Some(v);
+                return Some(self.packed_leaf_value(name, &base, &cur, off, w));
             }
         }
         if self.has_any_assoc_tables()
@@ -5959,7 +6001,7 @@ impl Simulator {
     /// Record a local's declared shape under its storage name: a per-call
     /// key (`@l#n`) replaces any earlier one; a bare name never overrides a
     /// same-named module-scope collection's own shape.
-    fn register_local_shape(&mut self, name: &str, shape: CollShape) {
+    pub(super) fn register_local_shape(&mut self, name: &str, shape: CollShape) {
         // A one-dimensional local (`int q[$]`) has no rows to type.
         if shape.dims.len() < 2 {
             return;

@@ -20,6 +20,7 @@ fn output_of(sim: &xezim::compiler::Simulator) -> String {
 
 const SRC: &str = r#"
 module top;
+  typedef class registry;
 
   // A minimal factory: a type-override table mapping a requested type name to
   // the overriding type name.

@@ -65,3 +65,61 @@ fn vhdl_top_ports_through_vpi() {
     );
     assert_eq!(out.status.code(), Some(0), "exit status");
 }
+
+/// IEEE 1076-2008 §15.4.2: a VHDL name matches in any case, also when it is
+/// looked up through VPI. SystemVerilog names are case-sensitive
+/// (IEEE 1800-2023 §5.6).
+#[test]
+fn vhdl_names_match_in_any_case_through_vpi() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vhdl/vpi");
+    let tmp = std::env::temp_dir().join(format!("xezim-vhdl-name-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("temp directory");
+    let so = tmp.join("name_case.so");
+    let ok = Command::new("cc")
+        .args(["-shared", "-fPIC", "-I"])
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("include"))
+        .arg(dir.join("name_case.c"))
+        .arg("-o")
+        .arg(&so)
+        .status()
+        .expect("failed to launch cc")
+        .success();
+    assert!(ok, "cc failed");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
+            .current_dir(&dir)
+            .args(["--ena-vhd", "--no-cache", "-s"])
+            .args(args)
+            .arg("--vpi-lib")
+            .arg(&so)
+            .output()
+            .expect("run xezim");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let mixed = run(&["top", "name_case.vhd", "name_case.sv"]);
+    let vhdl = run(&["namecase", "name_case.vhd"]);
+    let _ = std::fs::remove_dir_all(&tmp);
+    let lines: Vec<&str> = mixed.lines().filter(|l| l.contains("top.")).collect();
+    assert_eq!(
+        lines,
+        [
+            "vpi: top.U_Vh.PixelClk=1",
+            "vpi: top.U_Vh.MixedSig=0101",
+            "vpi: top.U_Vh.mixedsig=0101",
+            "vpi: top.U_Vh.DATA_IN[2]=1",
+            "vpi: no top.U_Vh.Missing",
+            "vpi: no top.u_vh.MixedSig",
+            "vpi: top.Clk=1",
+            "vpi: no top.clk",
+        ],
+        "{mixed}"
+    );
+    let lines: Vec<&str> = vhdl.lines().filter(|l| l.contains("namecase.")).collect();
+    let [clk, sig, missing] = lines[..] else {
+        panic!("{vhdl}");
+    };
+    assert!(clk.starts_with("vpi: namecase.PixelClk="), "{vhdl}");
+    assert_eq!(sig, "vpi: namecase.MixedSig=0000", "{vhdl}");
+    assert_eq!(missing, "vpi: no namecase.Missing", "{vhdl}");
+}

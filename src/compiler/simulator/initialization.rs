@@ -3807,7 +3807,13 @@ impl Simulator {
         // `seq.triggered` resolves to the event machinery; the match is fired
         // by the SVA monitor (see `register_sequence_monitors`). Only
         // non-parameterized, unscoped entries can be evaluated standalone.
+        let mut awaited_sequences = HashSet::default();
         if !module.property_decls.is_empty() {
+            let referenced = seq_instances::declare_sequence_events(
+                &mut module,
+                &deferred_always,
+                &mut awaited_sequences,
+            );
             let seq_decls: Vec<(String, bool)> = module
                 .property_decls
                 .keys()
@@ -3817,6 +3823,7 @@ impl Simulator {
                         && !k.contains('.')
                 })
                 .map(|k| (k.clone(), module.parameters.contains_key(k.as_str())))
+                .chain(referenced.into_iter().map(|k| (k, false)))
                 .collect();
             for (k, is_param) in seq_decls {
                 module.events.insert(k.clone());
@@ -5865,6 +5872,8 @@ impl Simulator {
             class_prop_dim_cache: std::cell::RefCell::new(HashMap::default()),
             sva_sites: Vec::new(),
             seq_monitor_names: std::collections::HashMap::new(),
+            awaited_sequences,
+            sva_calls_off: false,
             seq_monitor_fired: Vec::new(),
             seq_monitor_wake: false,
             seq_endpoint_leaves: HashSet::default(),
@@ -6094,6 +6103,7 @@ impl Simulator {
             may_bind_static_vif: true,
             static_vif_array_names: HashSet::default(),
             recv_call_memo: Vec::new(),
+            struct_cmp_depth: 0,
             let_call_chain: Vec::new(),
             vif_tokens_stored: false,
             tb_cache: task_suspend::CycleMemo::default(),
@@ -6588,7 +6598,7 @@ impl Simulator {
             struct_root_names_built: false,
             multidim_members: None,
             struct_capable_prop_names: std::cell::OnceCell::new(),
-            struct_typed_member_names: std::cell::OnceCell::new(),
+            struct_member_names: std::cell::OnceCell::new(),
             struct_coll_member_prop_names: std::cell::OnceCell::new(),
             indexed_coll_roots: std::cell::OnceCell::new(),
             indexed_coll_mask: std::cell::Cell::new(0),

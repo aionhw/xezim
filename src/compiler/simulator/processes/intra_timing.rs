@@ -612,6 +612,7 @@ impl Simulator {
                                 slow: Some(Box::new(NbaSlow {
                                     specialization: self.current_spec.clone(),
                                     elements: None,
+                                    struct_pattern: None,
                                     lhs: None,
                                     static_key: Some(key),
                                     static_slice: None,
@@ -847,6 +848,132 @@ impl Simulator {
         }
     }
 
+    /// The struct value `e` (a call, a pattern, `q.pop_back()`) stored now as a
+    /// struct of type `su` would be, read back as a pattern of its members.
+    fn snapshot_struct_value(
+        &mut self,
+        e: &Expression,
+        su: &StructUnionType,
+        slots: &mut Vec<u64>,
+    ) -> Expression {
+        const ITEM: &str = "__xz_pattern_item__";
+        self.reset_scratch_struct(ITEM, su);
+        self.assign_pattern_or_leaf(ITEM, &DataType::Struct(su.clone()), e);
+        self.snapshot_struct(ITEM, su, e.span, slots)
+    }
+
+    /// §7.2.1, §10.4.2: the value of `lvalue <= rvalue` read now, when the
+    /// target is an unpacked struct with queue, dynamic or associative
+    /// members, or an array of them: a pattern of the captured members and the
+    /// statement that frees them. `None`, with nothing read, for another target.
+    pub(in crate::compiler::simulator) fn capture_nba_struct(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> Option<(Expression, Option<Statement>)> {
+        // §7.2, §10.4.2: a nested struct in an object has no value of its own
+        // to schedule, with or without collection members.
+        let nested = self.class_nested_struct_read(lvalue);
+        if nested.is_none() && !self.struct_colls_possible() {
+            return None;
+        }
+        let whole = nested.is_some();
+        let in_object = !self.no_class_objects() && self.chain_may_name_struct_prop(lvalue);
+        if !in_object && !self.root_may_hold_struct(lvalue) {
+            return None;
+        }
+        let mut target = nested;
+        if in_object && target.is_none() {
+            target = self
+                .class_struct_nba_target(lvalue)
+                .or_else(|| self.class_member_struct_elem(lvalue).map(|(_, su)| su));
+        }
+        if target.is_none() && self.root_may_hold_struct(lvalue) {
+            target = self
+                .flat_member_name(lvalue)
+                .and_then(|name| self.struct_copy_target(name).1);
+        }
+        let mut rhs = Self::unparen(rvalue);
+        let Some(su) = target else {
+            if let ExprKind::AssignmentPattern(items) = &rhs.kind {
+                return self.capture_nba_struct_items(lvalue, items, rhs.span);
+            }
+            // A whole array of such structs is captured from a plain name.
+            return self.delayed_struct_collections_snapshot(rhs, rhs.span);
+        };
+        if !whole && !self.struct_has_collection_member(&su) {
+            return None;
+        }
+        let selected;
+        if matches!(rhs.kind, ExprKind::Conditional { .. })
+            && let Some(e) = self.selected_aggregate_rhs(Some(lvalue), rhs)
+        {
+            selected = e;
+            rhs = &selected;
+        }
+        if let Some(captured) = self.delayed_struct_collections_snapshot(rhs, rhs.span) {
+            return Some(captured);
+        }
+        let mut slots = Vec::new();
+        let captured = self.snapshot_struct_value(rhs, &su, &mut slots);
+        Some((captured, Some(Self::intra_release_stmt(&slots, rhs.span))))
+    }
+
+    /// §10.4.2, §10.9.1: the pattern `items` for the one-dimensional array of
+    /// structs `lvalue`, each item read now with its collection members.
+    /// `None`, with nothing read, for any other target or item.
+    fn capture_nba_struct_items(
+        &mut self,
+        lvalue: &Expression,
+        items: &[AssignmentPatternItem],
+        span: crate::ast::Span,
+    ) -> Option<(Expression, Option<Statement>)> {
+        let name = self
+            .expr_assoc_name(lvalue)
+            .or_else(|| self.flat_member_name(lvalue))?;
+        if self.has_array_2d_or_nd(&name) {
+            return None;
+        }
+        let su = self.queue_elem_struct(&name)?;
+        if !self.struct_has_collection_member(&su)
+            || !items.iter().all(|item| {
+                matches!(
+                    item,
+                    AssignmentPatternItem::Ordered(e)
+                        | AssignmentPatternItem::Keyed(_, e)
+                        | AssignmentPatternItem::Default(e)
+                    if !matches!(
+                        e.kind,
+                        ExprKind::Replication(_) | ExprKind::Concatenation(_)
+                    )
+                )
+            })
+        {
+            return None;
+        }
+        let mut slots = Vec::new();
+        let mut captured = Vec::with_capacity(items.len());
+        for item in items {
+            captured.push(match item {
+                AssignmentPatternItem::Ordered(e) => {
+                    AssignmentPatternItem::Ordered(self.snapshot_struct_value(e, &su, &mut slots))
+                }
+                AssignmentPatternItem::Keyed(key, e) => AssignmentPatternItem::Keyed(
+                    key.clone(),
+                    self.snapshot_struct_value(e, &su, &mut slots),
+                ),
+                AssignmentPatternItem::Default(e) => {
+                    AssignmentPatternItem::Default(self.snapshot_struct_value(e, &su, &mut slots))
+                }
+                other => other.clone(),
+            });
+        }
+        Some((
+            Expression::new(ExprKind::AssignmentPattern(captured), span),
+            Some(Self::intra_release_stmt(&slots, span)),
+        ))
+    }
+
     /// §7.2.1 and §9.4.5: a struct is sampled with its collection
     /// members, including their lengths, keys and defaults.
     fn delayed_struct_collections_snapshot(
@@ -871,6 +998,8 @@ impl Simulator {
                 return None;
             }
             self.snapshot_struct_rows(&array.names, &extents, &su, span, &mut slots)
+        } else if let Some((root, su)) = self.class_struct_part_storage(expr) {
+            self.snapshot_struct(&root, &su, span, &mut slots)
         } else {
             let name = self
                 .expr_assoc_name(expr)
@@ -1048,7 +1177,11 @@ impl Simulator {
 
     /// Give every member of the scratch struct `name` its default value
     /// (§6.8), so it keeps nothing of the struct it held before.
-    fn reset_scratch_struct(&mut self, name: &str, su: &StructUnionType) {
+    pub(in crate::compiler::simulator) fn reset_scratch_struct(
+        &mut self,
+        name: &str,
+        su: &StructUnionType,
+    ) {
         let mut leaves = Vec::new();
         self.unpacked_struct_leaf_defaults(name, su, 0, &mut leaves);
         for (leaf, value, _) in leaves {
@@ -1241,6 +1374,34 @@ impl Simulator {
         Some((captured, Some(Self::intra_release_stmt(&slots, span))))
     }
 
+    /// §7.6: the pattern to assign for `lvalue = rvalue`, whole arrays, when
+    /// either is a fixed array member of a structure that a subroutine frame
+    /// or an object holds: such a member has no store of its own to copy.
+    pub(in crate::compiler::simulator) fn held_struct_array_copy(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> Option<(Expression, Option<Statement>)> {
+        let source = self.held_struct_array_member(rvalue);
+        if source.is_none() && self.held_struct_array_member(lvalue).is_none() {
+            return None;
+        }
+        if let Some(captured) = self.unpacked_array_snapshot(rvalue, rvalue.span) {
+            return Some(captured);
+        }
+        let (base, member, indices) = source?;
+        let rows = indices
+            .iter()
+            .map(|index| {
+                let value = self.eval_expr(&Self::read_elem_path(&base, &member, index));
+                (index.iter().map(i64::to_string).collect(), value)
+            })
+            .collect();
+        let mut slots = Vec::new();
+        let captured = self.kept_element_pattern(rows, rvalue.span, &mut slots);
+        Some((captured, Some(Self::intra_release_stmt(&slots, rvalue.span))))
+    }
+
     /// Leaf paths (`[1][0]`, `[1].a`) split into one step per dimension or
     /// member, in declared order, so `kept_element_pattern` nests them.
     fn leaf_rows(leaves: Vec<(String, Value)>) -> Vec<(Vec<String>, Value)> {
@@ -1409,10 +1570,7 @@ impl Simulator {
                     {
                         return self.snapshot_struct(&source, su, e.span, slots);
                     }
-                    const ITEM: &str = "__xz_pattern_item__";
-                    self.reset_scratch_struct(ITEM, su);
-                    self.assign_pattern_or_leaf(ITEM, &DataType::Struct(su.clone()), e);
-                    return self.snapshot_struct(ITEM, su, e.span, slots);
+                    return self.snapshot_struct_value(e, su, slots);
                 }
                 let val = self.intra_item_value(shape, e);
                 self.kept_item(val, e.span, slots)

@@ -1122,8 +1122,12 @@ impl Simulator {
     ) -> Option<(f64, u64, u64)> {
         let inst = self.cg_heap.get(idx)?.as_ref()?;
         let cg_name = inst.cg_name.clone();
-        // With `merge_instances` an instance reports its type's coverage.
-        if method == "get_inst_coverage" && !self.cg_merge_instances(&cg_name) {
+        // With `merge_instances` an instance reports its type's coverage,
+        // unless `option.get_inst_coverage` enables per-instance tracking
+        // (§19.7).
+        if method == "get_inst_coverage"
+            && (!self.cg_merge_instances(&cg_name) || self.cg_get_inst_coverage(inst))
+        {
             return self
                 .cg_named_item_counts(&cg_name, item, &[inst])
                 .map(|(c, t, w)| (Self::cg_item_pct(c, t, w), c, t));
@@ -1139,8 +1143,10 @@ impl Simulator {
     }
 
     /// §19.8/§19.11 TYPE coverage of one coverpoint or cross: over the
-    /// instances' hits added up with `merge_instances`, else the average of
-    /// the instances, with their bin counts summed.
+    /// union of the instances' bins with `merge_instances` (§19.11.3),
+    /// else the instances' coverages weighted by the item's
+    /// `option.weight` in each instance (§19.11.3), with their bin
+    /// counts summed.
     pub(super) fn cg_type_item_counts(&self, cg_name: &str, item: &str) -> Option<(f64, u64, u64)> {
         let groups = self.cg_type_instances(cg_name);
         let insts: Vec<_> = groups.iter().map(|g| g.as_ref()).collect();
@@ -1148,15 +1154,28 @@ impl Simulator {
             let (c, t, w) = self.cg_named_item_counts(cg_name, item, &insts)?;
             return Some((Self::cg_item_pct(c, t, w), c, t));
         }
-        let (mut pct, mut c, mut t) = (0.0, 0, 0);
+        let (mut pct, mut c, mut t, mut wsum) = (0.0, 0, 0, 0.0);
         for i in &insts {
             let (ic, it, iw) =
                 self.cg_named_item_counts(cg_name, item, std::slice::from_ref(i))?;
-            pct += Self::cg_item_pct(ic, it, iw);
+            pct += iw * Self::cg_item_pct(ic, it, iw);
+            wsum += iw;
             c += ic;
             t += it;
         }
-        Some((pct / insts.len() as f64, c, t))
+        let pct = if wsum > 0.0 {
+            pct / wsum
+        } else {
+            // Every instance weights the item zero: keep the plain mean.
+            let mut mean = 0.0;
+            for i in &insts {
+                let (ic, it, iw) =
+                    self.cg_named_item_counts(cg_name, item, std::slice::from_ref(i))?;
+                mean += Self::cg_item_pct(ic, it, iw);
+            }
+            mean / insts.len() as f64
+        };
+        Some((pct, c, t))
     }
 
     /// Coverage (percent) and covered / total bin counts of instance
@@ -1166,11 +1185,29 @@ impl Simulator {
         let Some(inst) = self.cg_heap.get(handle).and_then(|x| x.as_ref()) else {
             return (0.0, 0, 0);
         };
-        if self.cg_merge_instances(&inst.cg_name) {
+        if self.cg_merge_instances(&inst.cg_name) && !self.cg_get_inst_coverage(inst) {
             return self.cg_type_counts(&inst.cg_name);
         }
         let (c, t) = self.cg_bin_totals(&inst.cg_name, &[inst]);
         (self.calculate_coverage(handle), c, t)
+    }
+
+    /// §19.7 `option.get_inst_coverage`: only applies when
+    /// `type_option.merge_instances` is set; when true,
+    /// `get_inst_coverage` tracks this instance instead of reporting the
+    /// type coverage. Set in the covergroup definition (its expression
+    /// sees the instance's constructor formals); a procedural write is
+    /// honoured too.
+    pub(super) fn cg_get_inst_coverage(&self, inst: &CovergroupInstance) -> bool {
+        if let Some(v) = inst.options.get("get_inst_coverage") {
+            return v.to_u64().unwrap_or(0) != 0;
+        }
+        let Some(def) = self.module.covergroups.get(&inst.cg_name) else {
+            return false;
+        };
+        let scope = Self::cg_bin_scope(inst);
+        self.cg_option_i64(def, &[], "get_inst_coverage", &scope)
+            .is_some_and(|v| v != 0)
     }
 
     /// Type coverage (percent) and bin counts: of the instances' hits added
@@ -2023,21 +2060,39 @@ impl Simulator {
             })
     }
 
-    /// §19.7 `option.at_least` (default 1) of an item.
+    /// §19.7 `option.at_least` (default 1) of an item. §19.11.1: in a
+    /// cumulative computation a bin is covered only when its cumulative
+    /// hit count reaches the maximum `at_least` of all the instances
+    /// being accumulated, each instance's option seeing its own
+    /// constructor formals.
     pub(super) fn cg_at_least(
         &self,
         def: &crate::ast::decl::CovergroupDeclaration,
         item_opts: &[(String, Expression)],
         insts: &[&CovergroupInstance],
     ) -> u64 {
-        let scope = insts
-            .first()
-            .map(|i| Self::cg_bin_scope(i))
-            .unwrap_or_default();
-        let ctor: &[(String, Value)] = &scope;
-        self.cg_inst_option_i64(def, item_opts, "at_least", insts, ctor)
+        if insts.is_empty() {
+            return self
+                .cg_inst_option_i64(def, item_opts, "at_least", insts, &[])
+                .unwrap_or(1)
+                .max(1) as u64;
+        }
+        insts
+            .iter()
+            .map(|i| {
+                let scope = Self::cg_bin_scope(i);
+                self.cg_inst_option_i64(
+                    def,
+                    item_opts,
+                    "at_least",
+                    std::slice::from_ref(i),
+                    &scope,
+                )
+                .unwrap_or(1)
+                .max(1) as u64
+            })
+            .max()
             .unwrap_or(1)
-            .max(1) as u64
     }
 
     /// §19.5.6 / §19.5.7: values of `ignore_bins` and `illegal_bins` are
@@ -2491,6 +2546,116 @@ impl Simulator {
             .collect()
     }
 
+    /// The §19.11.3 name a bin is compared by when instances merge: its
+    /// hit-counter key (`cp.b`, `cp.b[value]`, `cp.b[index]`,
+    /// `cp.b[transition]`) for a declared bin, and its value range for
+    /// an automatic bin (`auto[value]` / `auto[low:high]`; ignored
+    /// values do not rename it).
+    fn cg_bin_identity(bin: &CgBin) -> String {
+        match &bin.key {
+            Some(key) => key.clone(),
+            None => format!("auto{:?}", bin.ranges),
+        }
+    }
+
+    /// §19.11.3 merged counts of a cross over several instances (see
+    /// `cg_item_counts`). `None` when an instance's product space is too
+    /// large to enumerate, leaving the caller on the single-shape path.
+    fn cg_cross_union_counts(
+        &self,
+        def: &crate::ast::decl::CovergroupDeclaration,
+        cr: &crate::ast::decl::Cross,
+        cr_name: &str,
+        insts: &[&CovergroupInstance],
+        at_least: u64,
+    ) -> Option<(u64, u64)> {
+        let user: Vec<&crate::ast::decl::CrossBin> = cr
+            .bins
+            .iter()
+            .filter(|b| matches!(b.kind, crate::ast::decl::CoverBinKind::Bins))
+            .collect();
+        let mut auto: Vec<(Vec<String>, u64)> = Vec::new();
+        let mut nonempty = vec![false; user.len()];
+        for inst in insts {
+            let axes: Vec<CrossAxis> = cr
+                .items
+                .iter()
+                .map(|it| self.cg_cross_axis(def, &it.name, &[*inst], None))
+                .collect();
+            let n_prod = axes
+                .iter()
+                .fold(1u64, |t, a| t.saturating_mul(a.shape.bins.len() as u64));
+            if n_prod == 0 || n_prod > 1 << 20 {
+                return None;
+            }
+            let scope = Self::cg_bin_scope(inst);
+            let ctor: &[(String, Value)] = &scope;
+            let identity = |prod: &[usize]| -> Vec<String> {
+                prod.iter()
+                    .enumerate()
+                    .map(|(k, &j)| Self::cg_bin_identity(&axes[k].shape.bins[j]))
+                    .collect()
+            };
+            // Every automatic product of this instance joins the union,
+            // hit or not; a user bin is in the union when some instance
+            // has a product it selects.
+            let mut prod = vec![0usize; axes.len()];
+            'enumerate: loop {
+                match self.cg_cross_owner(cr, &axes, &prod, ctor, None) {
+                    CrossOwner::Excluded(_) => {}
+                    CrossOwner::Auto => {
+                        let id = identity(&prod);
+                        if !auto.iter().any(|(n, _)| *n == id) {
+                            auto.push((id, 0));
+                        }
+                    }
+                    CrossOwner::User(js) => {
+                        for j in js {
+                            nonempty[j] = true;
+                        }
+                    }
+                }
+                for k in (0..prod.len()).rev() {
+                    prod[k] += 1;
+                    if prod[k] < axes[k].shape.bins.len() {
+                        continue 'enumerate;
+                    }
+                    prod[k] = 0;
+                }
+                break;
+            }
+            for (t, &c) in inst.cross_hits.get(cr_name).into_iter().flatten() {
+                for prod in Self::cg_tuple_products(&axes, t) {
+                    if matches!(
+                        self.cg_cross_owner(cr, &axes, &prod, ctor, None),
+                        CrossOwner::Auto
+                    ) {
+                        let id = identity(&prod);
+                        match auto.iter_mut().find(|(n, _)| *n == id) {
+                            Some((_, h)) => *h += c,
+                            None => auto.push((id, c)),
+                        }
+                    }
+                }
+            }
+        }
+        let mut covered = auto.iter().filter(|(_, c)| *c >= at_least).count() as u64;
+        for (j, b) in user.iter().enumerate() {
+            let key = format!("{}.{}", cr_name, b.name.name);
+            if nonempty[j]
+                && insts
+                    .iter()
+                    .filter_map(|i| i.cross_bin_hits.get(&key))
+                    .sum::<u64>()
+                    >= at_least
+            {
+                covered += 1;
+            }
+        }
+        let total = auto.len() as u64 + nonempty.iter().filter(|&&n| n).count() as u64;
+        Some((covered, total))
+    }
+
     /// Covered and total bin counts, and the weight, of one covergroup item
     /// over `insts` (§19.8/§19.11). `None` for option items.
     pub(super) fn cg_item_counts(
@@ -2508,9 +2673,39 @@ impl Simulator {
             CovergroupItem::Coverpoint(cp) => {
                 let at_least = self.cg_at_least(def, &cp.options, insts);
                 let cp_name = Self::cg_point_name(cp);
-                let shape = self.cg_point_shape(def, cp, insts, None);
-                let hits = Self::cg_shape_hits(&cp_name, &shape, insts);
-                let covered = hits.iter().filter(|&&c| c >= at_least).count() as u64;
+                // §19.11.3: with several instances the bins are the union
+                // of the instances' bins, compared by bin name — an array
+                // bin `b[value]`, a fixed-array bin `b[index]`, a scalar
+                // or transition bin by its name, an automatic bin by its
+                // `auto[value]` / `auto[low:high]` range. Each instance's
+                // shape sees its own constructor formals (its bin ranges
+                // and `auto_bin_max`), and an overlapping bin's cumulative
+                // count is the sum over the instances containing it.
+                let (covered, total) = if insts.len() > 1 {
+                    let mut union: Vec<(String, u64)> = Vec::new();
+                    for inst in insts {
+                        let shape = self.cg_point_shape(def, cp, &[*inst], None);
+                        let hits = Self::cg_shape_hits(&cp_name, &shape, &[*inst]);
+                        for (bin, &h) in shape.bins.iter().zip(&hits) {
+                            let id = Self::cg_bin_identity(bin);
+                            match union.iter_mut().find(|(n, _)| *n == id) {
+                                Some((_, c)) => *c += h,
+                                None => union.push((id, h)),
+                            }
+                        }
+                    }
+                    (
+                        union.iter().filter(|(_, c)| *c >= at_least).count() as u64,
+                        union.len() as u64,
+                    )
+                } else {
+                    let shape = self.cg_point_shape(def, cp, insts, None);
+                    let hits = Self::cg_shape_hits(&cp_name, &shape, insts);
+                    (
+                        hits.iter().filter(|&&c| c >= at_least).count() as u64,
+                        shape.bins.len() as u64,
+                    )
+                };
                 // §19.7 option.weight (default 1) weights this coverpoint in
                 // the covergroup's mean.
                 let weight = cp
@@ -2523,7 +2718,7 @@ impl Simulator {
                     })
                     .unwrap_or(1)
                     .max(0) as f64;
-                Some((covered, shape.bins.len() as u64, weight))
+                Some((covered, total, weight))
             }
             CovergroupItem::Cross(cr) => {
                 let cr_name = Self::cg_cross_name(cr);
@@ -2538,6 +2733,18 @@ impl Simulator {
                     })
                     .unwrap_or(1)
                     .max(0) as f64;
+                // §19.11.3: with several instances the cross bins are the
+                // union over the instances, an automatic cross bin named
+                // by its product of axis bin names and a user bin by its
+                // name; overlapping bins' counts add up. Each instance's
+                // axes see its own constructor formals.
+                if insts.len() > 1 {
+                    if let Some((covered, total)) =
+                        self.cg_cross_union_counts(def, cr, &cr_name, insts, at_least)
+                    {
+                        return Some((covered, total, weight));
+                    }
+                }
                 // §19.6 automatic cross bins: the Cartesian product of the
                 // crossed items' bins; a sampled tuple hits the product of
                 // the bins each of its values falls into. §19.6.1: the

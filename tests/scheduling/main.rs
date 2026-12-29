@@ -55,6 +55,7 @@ mod clocking_event_cycle_delay;
 mod clocking_iff_samples_this_edge;
 mod clocking_task_context;
 mod comb_collection_element_sensitivity;
+mod sequences_of_instances;
 mod comb_cycle_cut_order;
 mod comb_cycle_driver_before_reader;
 mod comb_member_write_sensitivity;
@@ -267,6 +268,7 @@ mod sampled_action_468;
 mod sampled_action_array_509;
 
 mod sva_abort_properties;
+mod sva_local_output_increment;
 mod sva_until_properties;
 
 mod or_vacuity_508;
@@ -418,6 +420,7 @@ mod sva_empty_repetition;
 
 mod inferred_clock_default_argument;
 
+mod global_clocking_event;
 mod global_clocking_future_functions;
 mod global_clocking_sampled_functions;
 
@@ -503,6 +506,8 @@ mod delayed_two_state;
 mod edge_wake_beside_wait;
 mod sampled_static_property;
 mod clocking_input_edges;
+mod clocking_event_forms;
 mod clocking_output_skew_scopes;
 mod vif_arrays_and_nonblocking;
 mod struct_member_read_deps;
+mod sampled_own_clock;

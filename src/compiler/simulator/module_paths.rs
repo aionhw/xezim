@@ -447,7 +447,12 @@ impl Simulator {
                 moved_ids.insert(from, to);
                 if from < self.sdf_delays.len() && to < self.sdf_delays.len() {
                     self.sdf_delays[to] = self.sdf_delays[to].max(self.sdf_delays[from]);
-                    self.sdf_delays[from] = 0;
+                    // A destination already merged with its parent net
+                    // keeps the delay: zeroing it would let a fused or
+                    // compiled driver bypass the path (§30.4).
+                    if from != to {
+                        self.sdf_delays[from] = 0;
+                    }
                 }
             }
         }

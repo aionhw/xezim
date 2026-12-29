@@ -721,12 +721,13 @@ endmodule
 // §11.4.14 legality (issue #2027): a streaming concat whose width/slice is
 // statically illegal — a stream into a narrower fixed target, an unpack
 // whose source is shorter than the fixed targets need, or a non-positive
-// slice size — is an elaboration rejection (the LRM says these "shall give
-// an error", and the references report the width/slice cases at compile or
-// elaboration time). xezim rejects them during elaboration.
+// slice size — is a *run-time* error (the LRM says these "shall give an
+// error", and the reference simulator reports the width/slice cases at
+// run time). xezim reports them at run time too.
 #[test]
 fn c11_4_14_stream_concat_illegal_forms_error() {
-    let e = t_lines(
+    check_error(
+        "stream_truncate_illegal",
         r#"
 module top;
   logic [31:0] src = 32'h1234_5678;
@@ -737,12 +738,10 @@ module top;
 endmodule
 "#,
         "top",
-    )
-    .err()
-    .unwrap_or_else(|| panic!("stream_truncate_illegal: expected elaboration error"));
-    assert!(e.contains("exceeds fixed-size target width"), "{e}");
-
-    let e2 = t_lines(
+        "streaming concat may not be truncated",
+    );
+    check_error(
+        "stream_fixed_target_width_mismatch",
         r#"
 module top;
   logic [7:0] a, b, c;
@@ -753,12 +752,10 @@ module top;
 endmodule
 "#,
         "top",
-    )
-    .err()
-    .unwrap_or_else(|| panic!("stream_fixed_target_width_mismatch: expected elaboration error"));
-    assert!(e2.contains("too short"), "{e2}");
-
-    let e3 = t_lines(
+        "exceeds the source",
+    );
+    check_error(
+        "stream_zero_slice_size",
         r#"
 module top;
   logic [7:0] a = 8'hA5, b;
@@ -768,16 +765,14 @@ module top;
 endmodule
 "#,
         "top",
-    )
-    .err()
-    .unwrap_or_else(|| panic!("stream_zero_slice_size: expected elaboration error"));
-    assert!(e3.contains("slice size must be positive"), "{e3}");
-
+        "Zero or negative slice size is not allowed.",
+    );
     // Issue #2027 #7: a NEGATIVE slice size (a signed constant or runtime
     // value) must also be rejected, not silently clamped to 1. The reference
     // reports the same "Zero or negative slice size" error for
     // `localparam int NEG = -1; {<< NEG {a}}`.
-    let e4 = t_lines(
+    check_error(
+        "stream_negative_slice_size",
         r#"
 module top;
   logic [7:0] a = 8'hA5, b;
@@ -788,16 +783,14 @@ module top;
 endmodule
 "#,
         "top",
-    )
-    .err()
-    .unwrap_or_else(|| panic!("stream_negative_slice_size: expected elaboration error"));
-    assert!(e4.contains("slice size must be positive"), "{e4}");
-
+        "Zero or negative slice size is not allowed.",
+    );
     // Issue #2027 #7: the slice-size legality check applies to BOTH
     // streaming directions — `{>> 0 {a}}` errors just like `{<< 0 {a}}`,
     // even though `>>` performs no per-slice reversal (the reference
     // reports the same "Zero or negative slice size" error).
-    let e5 = t_lines(
+    check_error(
+        "stream_zero_slice_right_to_left_pack",
         r#"
 module top;
   logic [7:0] a = 8'hA5, b;
@@ -807,12 +800,11 @@ module top;
 endmodule
 "#,
         "top",
-    )
-    .err()
-    .unwrap_or_else(|| panic!("stream_zero_slice_right_to_left_pack: expected elaboration error"));
-    assert!(e5.contains("slice size must be positive"), "{e5}");
-
-    let e6 = t_lines(
+        "Zero or negative slice size is not allowed.",
+    );
+    // The zero-slice UNPACK form (`{>> 0 {a}} = src`) is not a truncation, and
+    // the reference simulator runs it clean, so it must NOT report an error.
+    t_lines(
         r#"
 module top;
   logic [7:0] a;
@@ -824,9 +816,7 @@ endmodule
 "#,
         "top",
     )
-    .err()
-    .unwrap_or_else(|| panic!("stream_zero_slice_right_to_left_unpack: expected elaboration error"));
-    assert!(e6.contains("slice size must be positive"), "{e6}");
+    .unwrap_or_else(|e| panic!("stream_zero_slice_right_to_left_unpack: expected clean run, got {e}"));
 }
 
 // §11.4.14: streaming a QUEUE OF STRINGS into a string target is a *text*

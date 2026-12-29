@@ -911,7 +911,7 @@ impl Simulator {
         // ordered.
         self.fn_ret_collection_stack.push(
             self.fn_returns_collection(&fd.return_type)
-                || self.fn_ret_fixed_nd_dims(&fd.return_type).is_some(),
+                || self.typedef_fixed_nd_dims(&fd.return_type).is_some(),
         );
         let ret_ctx = self
             .scalar_formal_integral(&fd.return_type)
@@ -926,7 +926,7 @@ impl Simulator {
         // returns it like `return f;`.
         let ret_coll = self
             .fn_ret_coll_dims(&fd.return_type)
-            .or_else(|| self.fn_ret_fixed_nd_dims(&fd.return_type));
+            .or_else(|| self.typedef_fixed_nd_dims(&fd.return_type));
         let ret_is_assoc = matches!(
             ret_coll.as_ref().and_then(|d| d.first()),
             Some(crate::ast::types::UnpackedDimension::Associative { .. })
@@ -1028,7 +1028,11 @@ impl Simulator {
             None
         };
         if let Some(cval) = compiled {
-            self.return_value = Some(cval);
+            // §13.4.1: a compiled body that ends without a `return` leaves an
+            // array in the variable named like the function, read below.
+            if ret_coll.is_none() || self.pending_ret_collection.is_some() {
+                self.return_value = Some(cval);
+            }
         } else {
             if aliased_formals
                 && let Some(aliases) = self.ref_alias_stack.last()
@@ -1757,37 +1761,7 @@ impl Simulator {
         }
         let fd = self.module.functions.get(&seg.name.name)?;
         self.fn_ret_coll_dims(&fd.return_type)
-            .or_else(|| self.fn_ret_fixed_nd_dims(&fd.return_type))
-    }
-
-    /// §7.4.5, §13.4.1: the dimensions of a module function's return type
-    /// that names a fixed unpacked array of two or more dimensions (`typedef
-    /// int arr_t [2][3];`); `None` otherwise. Such a return is handed over
-    /// leaf by leaf, as a one-dimensional fixed return is element by element.
-    pub(super) fn fn_ret_fixed_nd_dims(
-        &self,
-        dt: &DataType,
-    ) -> Option<Vec<crate::ast::types::UnpackedDimension>> {
-        use crate::ast::types::UnpackedDimension as UD;
-        let DataType::TypeReference {
-            name, dimensions, ..
-        } = dt
-        else {
-            return None;
-        };
-        if !dimensions.is_empty()
-            || !name.scopes.is_empty()
-            || self.module.classes.contains_key(&name.name.name)
-            || self.class_context_stack.last().is_some_and(|c| c.is_some())
-        {
-            return None;
-        }
-        let dims = Self::typedef_dims_via_tables(&self.module, "", &name.name.name)?;
-        (dims.len() >= 2
-            && dims
-                .iter()
-                .all(|d| matches!(d, UD::Range { .. } | UD::Expression { .. })))
-        .then_some(dims)
+            .or_else(|| self.typedef_fixed_nd_dims(&fd.return_type))
     }
 
     /// The collection dimensions of what the method `name` that `cls`'s
@@ -1809,6 +1783,7 @@ impl Simulator {
                 return Some(match &m.kind {
                     Kind::Function(f) | Kind::Extern(f) | Kind::PureVirtual(f) => {
                         self.fn_ret_coll_dims(&f.return_type)
+                            .or_else(|| self.typedef_fixed_nd_dims(&f.return_type))
                     }
                     Kind::Task(_) => None,
                 });
@@ -1834,7 +1809,10 @@ impl Simulator {
                     self.module.pkg_subr_owner.get(name).map(|s| s.as_str()) == Some(pkg)
                 })
             })
-            .and_then(|fd| self.fn_ret_coll_dims(&fd.return_type))
+            .and_then(|fd| {
+                self.fn_ret_coll_dims(&fd.return_type)
+                    .or_else(|| self.typedef_fixed_nd_dims(&fd.return_type))
+            })
     }
 
     pub(super) fn fn_returns_collection(&self, dt: &DataType) -> bool {

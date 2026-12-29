@@ -116,17 +116,17 @@ fn patterns_of_an_array_of_several_dimensions() {
 
 #[test]
 fn an_array_in_a_structure() {
-    let s = "struct {virtual ifc x[2]; int n;} s, t; virtual ifc r[2];";
+    let s = "struct {virtual ifc x[2]; int n;} s, d; virtual ifc r[2];";
     for (body, cond) in [
         ("s.x[1] = i;", "s.x[1].id == 1 && s.x[0] == null"),
         ("s.x[k] = i; s.x[k].a = 1;", "i.a == 1 && s.x[k].a == 1"),
-        ("s.x[1] = i; t = s;", "t.x[1].id == 1"),
+        ("s.x[1] = i; d = s;", "d.x[1].id == 1"),
         ("s.x = '{i, j};", "s.x[1].id == 2"),
         ("s = '{'{i, j}, 3};", "s.x[1].id == 2 && s.n == 3"),
         ("r[1] = j; s.x = r;", "s.x[1].id == 2"),
         ("s.x[1] <= i;", "s.x[1].id == 1"),
-        ("s.x[1] = i; @(posedge s.x[1].clk) t.n = $time;", "t.n == 5"),
-        ("s.x[1] = i; wait (s.x[1].clk) t.n = $time;", "t.n == 5"),
+        ("s.x[1] = i; @(posedge s.x[1].clk) d.n = $time;", "d.n == 5"),
+        ("s.x[1] = i; wait (s.x[1].clk) d.n = $time;", "d.n == 5"),
     ] {
         check(s, body, cond);
     }

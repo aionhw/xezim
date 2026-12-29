@@ -2795,22 +2795,7 @@ impl Simulator {
         // sample state so subsequent `cb.<sig>` reads see the pre-edge
         // value (`#1step` input skew).
         let _t_cb = profile_timing.then(std::time::Instant::now);
-        self.tick_clocking_blocks();
-        // §14.13: deliver `@(cb.sig)` events for samples just published. The
-        // publish happens after this slot's edge pass, so run one more. An
-        // edge-skew drive made there (§14.3) needs the same pass, after its
-        // combinational fan-out settles.
-        let edge_drove = std::mem::take(&mut self.clocking_edge_drive_dirty);
-        if edge_drove && self.dirty_any {
-            self.settle_combinatorial();
-        }
-        if self.clocking_mirror_dirty || edge_drove {
-            self.clocking_mirror_dirty = false;
-            self.edge_dispatch_phase = "clocking-mirror";
-            self.check_edges();
-            self.edge_dispatch_phase = "active";
-            let _ = self.drain_edge_cascade(cascade_limit);
-        }
+        self.tick_clocking_region(cascade_limit);
         // §16.5, §14.13: the assertions clocked by a clocking input tick now
         // that the blocks have sampled, still in the Observed region.
         self.sva_observed_samples();
@@ -2907,6 +2892,9 @@ impl Simulator {
                     accum.t_edges += t.elapsed().as_nanos() as u64;
                 }
                 let _t_lc = profile_timing.then(std::time::Instant::now);
+                // §4.4.2, §14.13: the clock of a block can change in these
+                // passes too (`always @(c1) v <= !v;`, `clocking c2 @(v)`).
+                self.tick_clocking_region(cascade_limit);
                 self.mature_deferred_observed_if_ready();
                 if self.finished {
                     return;
@@ -2962,6 +2950,30 @@ impl Simulator {
         }
 
         self.loop_iters += 1;
+    }
+
+    /// Advance the clocking blocks whose clocking event occurred, and give
+    /// what they published or drove its own edge pass. That pass can be the
+    /// clocking event of another block, which then samples in this slot too.
+    fn tick_clocking_region(&mut self, cascade_limit: u32) {
+        for _ in 0..=cascade_limit {
+            self.tick_clocking_blocks();
+            // §14.13: deliver `@(cb.sig)` events for samples just published.
+            // The publish happens after this slot's edge pass, so run one
+            // more. An edge-skew drive made there (§14.3) needs the same
+            // pass, after its combinational fan-out settles.
+            let edge_drove = std::mem::take(&mut self.clocking_edge_drive_dirty);
+            if edge_drove && self.dirty_any {
+                self.settle_combinatorial();
+            }
+            if !std::mem::take(&mut self.clocking_mirror_dirty) && !edge_drove {
+                break;
+            }
+            self.edge_dispatch_phase = "clocking-mirror";
+            self.check_edges();
+            self.edge_dispatch_phase = "active";
+            let _ = self.drain_edge_cascade(cascade_limit);
+        }
     }
 
     /// `start`: a `cbStartOfSimulation` routine wrote a value, so the time-0

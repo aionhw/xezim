@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — An increment or decrement match item (`x++`, `++x`,
+  `x--`) on a `local output` formal now flows its updated value out into
+  the actual argument, as an assignment match item does (§16.10). The
+  accumulating-variable counting idiom keeps its count.
+
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
   with large compiled blocks.
@@ -15,7 +20,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Performance** — Partial nonblocking assignments build and merge write
   masks in 64-bit chunks. Unselected bits keep their live values when the
   assignment commits (§10.4.2).
+- A specify module path into an `output logic` driven by a continuous
+  assignment or gate now delays the output (§30.4, §30.5); it was ignored.
 
+- Merged covergroup type coverage (`type_option.merge_instances`) unions
+  the instances' bins by bin name (§19.11.3), a merged bin needs the
+  maximum `at_least` of its instances (§19.11.1), a coverpoint's type
+  coverage without merging weights instances by the coverpoint's
+  `option.weight`, and `option.get_inst_coverage` enables per-instance
+  coverage under merging (§19.7).
 - **Performance** — Signal reads in RTL and memory models skip redundant
   function and class parameter lookups. Unqualified names still resolve
   in the active instance (§23.8).
@@ -28,6 +41,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   can stay in bytecode. Out-of-range writes leave adjacent fields unchanged
   (§7.4.6). The constraint solver uses each object's class parameters to
   resolve multidimensional array indices such as `a[0][N-1]` (§8.25, §18.4).
+- **Performance** — A class method that compares a class-handle member of an
+  unpacked-struct input formal with `==`, `!=`, `===` or `!==` compiles
+  (§8.4, §11.4.5, §13.5.2). The factory's type-pair match, called for each
+  registered override on every create once a type override exists, now runs
+  compiled: a testbench creating objects under three type overrides runs
+  18% fewer instructions. A member access through the handle, a write to it
+  or passing it to a call still runs on the interpreter.
 
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled
@@ -43,6 +63,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   element writes, literal array slice assignments, real accumulators and
   bare `randomize()` calls also stay in bytecode for supported shapes.
 
+- A VPI lookup finds a VHDL name in any case, so cocotb can use the name as
+  the entity declares it. Only the lower-case spelling was found
+  (IEEE 1076 §15.4.2, #2967).
 - Associative arrays preserve nested struct defaults, copy associative
   members by value and share storage between union fields. Wide indices
   retain their high bits, and X/Z conversion follows the declared index
@@ -95,6 +118,31 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `@(seq)`, `seq.triggered` and a sequence operand of an assertion work for a
+  sequence of an instance, an interface, a generate block, a clocking block or a
+  package, and for an instance with arguments (§9.4.2.4, §16.8, §16.13.6). The
+  wait never ended and the assertion never matched.
+- A package class can be the type argument of a class in a typedef or an
+  `extends` clause, and class arguments that read parameters of the module, a
+  string expression or a type are bound for each instance (xezim-core, §8.25,
+  §23.9, §26.3). The class used its default.
+- `$rose`, `$fell`, `$stable`, `$changed` and `$past` in procedural code
+  follow a clock of their own of any form, such as `@(posedge ack iff en)`,
+  a list or a clocking block, and work in a declaration, an immediate
+  assertion and a loop condition (§16.9.3). They gave 0 there.
+- `$global_clock` is the whole event of the global clocking, with its guard
+  and every term (§14.14).
+- A port connected to a member of a packed structure or to an array element
+  (`.q(a.y)`, `.q(a[1])`) reads the parent's data when the child declares its
+  own `a` (§23.3.3, §7.2.1). A continuous assignment, a combinational block
+  or an event of the child read the child's `a` without a message.
+- A clocking block takes any event as its clocking event: one with `iff`, a
+  list, an edge of a select or an expression, any change of a value and a
+  named event (§14.3, §9.4.2). A guard was ignored, a value without an edge
+  ticked at rising edges only, and the other forms had no event.
+- A clocking block whose clock changes after the event of another block, as
+  in `always @(c1) v <= !v;` with `clocking c2 @(v)`, has its event in the
+  same time slot (§4.4.2, §14.3). A process waiting for it ran forever.
 - Clocking blocks honor event lists and guards. Edge-skewed output drives
   follow the original clock. Concurrent assertions can use a block or its
   sampled inputs as clocks (§14.3, §14.4, §16.13).
@@ -156,6 +204,50 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   dimensions (`int n[][][]`) keeps its innermost rows, which were stored
   empty and rejected later writes. Items and rows copied from whole arrays
   (`c.n = '{z, z}`, `c.n[0] = z`) keep their rows too (§7.5, §7.6, §10.9.1).
+- Copying a whole unpacked struct out of a class object (`v = c.s`,
+  `v = c.arr[1]`, `v = c.s.inner`, `return s`) copies its queue, dynamic
+  and associative array members. The target kept its old contents (§7.2.1, §7.6).
+- A nonblocking assignment of a whole unpacked struct (`v <= w`, `c.s <= v`,
+  `v <= f()`) updates its queue, dynamic and associative array members, with
+  the values they had when the statement ran (§7.2.1, §10.4.2).
+- A struct argument of a class method, and an object's struct passed to any
+  subroutine, carries its queue, dynamic and associative array members in and
+  out. They arrived empty and were not copied back (§7.2.1, §13.5).
+- An array, queue or associative array of structs that is a member of a
+  class object's struct keeps the dynamic members of its elements
+  (`c.s.arr[1].d.push_back(1)`, `c.s.q.push_back(v)`), also when the whole
+  struct is copied. `c.s.q[0].k = 1` is stored, and `v = c.q.pop_front()`
+  brings the popped element's dynamic members (§7.2.1, §7.6, §7.10.2).
+- Unpacked structs compare member by member wherever they are stored
+  (`c.s == v`, `c.q[0] == v`, `v == f()`), with their queues, dynamic,
+  associative and fixed arrays and nested structs; so do whole arrays of
+  structs. Such a comparison gave x or 0, or ignored the queues (§7.2, §11.4.5).
+- A struct used as an item of an assignment pattern (`q = '{v, w}`,
+  `f = '{default: v}`, `n = '{i: v, z: 1}`, `q <= '{v}`) keeps its queue,
+  dynamic and associative array members. They arrived empty (§7.2.1, §10.9).
+- Assigning a whole struct to a struct member of a class object's struct
+  (`c.n.i = p`, `c.n.i <= p`, `n.i = o.n.i`) stores it. Only a pattern or a
+  call was stored, without its queue, dynamic and associative array members
+  (§7.2, §7.2.1, §10.4.2).
+- A struct used as an item of an assignment pattern passed to a queue or
+  dynamic array argument (`show('{v, w})`) arrives with its members. They
+  arrived empty (§7.2.1, §10.9, §13.5).
+- An argument declared with a typedef of an array of structs
+  (`typedef st stq[$]`) is bound as that array, not as one struct (§6.18,
+  §13.5).
+- The queue members of a struct argument are set up on every call. From the
+  second call on, `z.d[$]` and `%p` read 0 (§7.10, §13.5).
+- An assignment pattern for a variable whose typedef is an array of structs
+  or vectors (`typedef st stq[$]; stq q; q = '{v};`) is accepted with one
+  item per element. It was rejected unless the array had as many elements as
+  the struct had members. A wrong count for a fixed array is now an error
+  through a typedef too (§6.18, §10.9.1, §10.9.2).
+- A queue of arrays of unpacked structs (`st q[$][$]`, `st q[$][2]`) keeps
+  the structs of a pushed or inserted pattern, concatenation, fixed array or
+  function result, and of the arrays that a push, insert, pop or delete
+  moves. They read 0, or their array became empty (§7.4.5, §7.10.2, §10.9.1).
+- A fixed array variable pushed into a queue of arrays with a descending
+  range (`int q[$][1:0]`) is no longer reversed (§7.6).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
@@ -421,6 +513,9 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   it stores anything goes back to the four-state VM, which computes the x.
   Such a block always ran on the VM, at about twice the time for a multiplexer
   that never takes that arm.
+- A name declared twice in a module, interface, package, class, generate block or
+  structure is an error, whatever the two declarations are (§3.13). One of
+  them was dropped without a message. `--relax-duplicate-decls` accepts it as before.
 - A nonblocking assignment of an x or z constant to a bit or part select in a
   clocked block (`u[6] <= 1'bx`, `m[7:4] <= 4'b1x0z`) stores the x and z bits
   (§10.4.2, §11.5.1). When the block ran on the two-state executor it stored
@@ -447,6 +542,9 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   result, start at the real 0.0. They started as an integral 0, which a
   path that never assigned them returned as an integer (§6.12, Table 6-7,
   §13.4.1).
+- A class or typedef that a variable, member, parameter or class reference uses
+  ahead of its declaration is an error, and so is a `local` or `protected` typedef
+  outside its class (§6.18, §8.18). `--relax-use-before-decl` accepts the first.
 - `C::MEMBER` names a member of an enum written in a `parameter` or
   `localparam` of class `C`. It was rejected as not a member of the class
   (§6.19, §8.23).
@@ -491,6 +589,9 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   `$dumpportsall`, `$dumpportsflush` and `$dumpportslimit` (§21.7.3, §21.7.4).
 - Honour `` `delay_mode_zero `` and `` `delay_mode_unit `` for the modules that
   follow them; a `+delay_mode_*` option overrides them (Annex E.6, E.7).
+- A type that nothing declares is an error also for a port, a net, a structure
+  member, a typedef, a parameter, the index of an associative array and a name in
+  a package (`p::foo_t`) (§6.18, §7.8, §26.3). It was taken as one bit or an int.
 - Annotate SDF `PATHPULSE` and `PATHPULSEPERCENT` entries as the pulse limits
   of the matching module paths; they take precedence over `PATHPULSE$` and turn
   pulse filtering on for those paths. `SCOND` and `CCOND` of a two-port timing
@@ -745,6 +846,9 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   time and delay outputs directly (§38.10, §38.34, §38.36).
 - Let a VPI worker inspect the active system task or function's arguments
   and set the function result while the invoking routine waits (§38.33).
+- A function that returns a member of an interface instance (`return
+  bus.data;`) gives the value of the member (§13.4.1, §25.9). It gave a
+  number that stands for the interface.
 - Answer worker VPI time, timescale and scheduled-event queries from shared
   timing state, without borrowing the simulator (§38.13, §38.34, §38.35).
 - Let VPI workers cancel delayed writes through the scheduler's shared
@@ -755,6 +859,9 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   through the callback queue (§38.36.2).
 - Extend the worker callback queue to future timed callbacks, next-time
   callbacks and registrations that only need handle metadata (§38.36).
+- `u.cfg.vif.data` reads and writes through the virtual interface of an object
+  that the instance `u` holds, also for an array of objects (§23.6, §25.9). The
+  assignment `u.cfg.vif = bus` bound nothing.
 - Validate same-slot timer registrations from workers against the published
   slot-start and read-only phase (§38.36.2).
 - Answer VPI worker queries for the simulator arguments and module default
@@ -811,6 +918,9 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   variable's stores, also for a port with several packed dimensions and in a
   concatenation target (§10.6.2, §23.3.3.2). A force of a whole port updates
   the gates the port drives, and reports `cbForce` and `cbRelease` (§38.36.1).
+- A function result that is a fixed array of two or more dimensions can be
+  indexed (`f()[1][2]`), passed as an argument, returned by a class method and
+  written through the name of the function (§13.4.1, §7.4.5).
 - A force of a whole signal from `vpi_put_value` or `uvm_hdl_force`, or of a
   whole unpacked struct, replaces a part force, and a later part force replaces
   it on its own bits only. A procedural `assign` below a force from C drives
@@ -829,6 +939,11 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
 - A release of a port-connected net by `uvm_hdl_release` or `vpi_put_value`
   gives every name of the net its driven value at once. Reads in the same time
   step saw the forced value (§10.6.2, §23.3.3.7, §38.34).
+- A whole array assigned to or from an array member of a structure in a block, a
+  subroutine or an object pairs the elements from the left, for descending and
+  for multi-dimensional members (§7.6, §7.4.2).
+- `d = obj.s.f;` copies such a member into a dynamic array or a queue (§7.6). The
+  target was empty.
 - A release from `vpi_put_value` of a net that nothing drives gives it `z`, or
   the pull of a `tri0` or `tri1`. It kept the forced value (§6.6.1, §10.6.2,
   §38.34, #2582).

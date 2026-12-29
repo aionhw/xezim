@@ -181,3 +181,27 @@ endmodule
         ]
     );
 }
+
+#[test]
+fn generated_gate_array_in_a_child_uses_its_bounds_and_buffer_truth_table() {
+    let src = r#"
+module child;
+  wire [3:0] data = 4'bz01z;
+  wire [3:0] result;
+  buf z[3:0] (result, data);
+  for (genvar i = 1; i < 2; i++) begin : g
+    wire [3:0] o;
+    buf b[i+1:0] (o[i+1:0], 1'b1);
+  end
+endmodule
+module top;
+  typedef logic [7:4] nib_t;
+  nib_t in = 4'b1001;
+  wire nib_t out;
+  buf b[3:0] (out, in);
+  child c();
+  initial #1 $display("gates %b %b %b", out, c.result, c.g[1].o);
+endmodule
+"#;
+    assert_eq!(lines(src, "gates "), ["gates 1001 x01x z111"]);
+}

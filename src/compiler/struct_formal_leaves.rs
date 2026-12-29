@@ -14,6 +14,12 @@
 //! with a space, which no identifier (§5.6.1, escaped ones included) and no
 //! dotted name the compiler joins from them (`t.a`) can contain.
 //!
+//! A class-handle leaf (§8.4) is rewritten only where it is a direct operand
+//! of an equality (`==`, `!=`, `===`, `!==`, §11.4.5), the comparisons a
+//! handle takes against `null` or another handle. Any other spelling of it
+//! (a member access or method call through it, a select, an assignment, an
+//! argument) is left alone.
+//!
 //! The pass never decides admission. Any use it leaves alone (a whole member
 //! that is itself a struct, an element of an unpacked member array, a
 //! construct it does not walk) still names the formal, and the caller's use
@@ -25,18 +31,23 @@ use crate::ast::{Identifier, Span};
 use xezim_core::hasher::HashSet;
 
 /// The rewrite of `body` for `formal`, whose admitted leaves are `leaves`
-/// (frame keys, `<formal>.<path>`), and how many leaf uses it rewrote. None
-/// when some identifier of the body already spells a leaf's local name.
+/// (frame keys, `<formal>.<path>`), and how many leaf uses it rewrote. The
+/// keys in `handles` are class-handle leaves, rewritten only as equality
+/// operands. None when some identifier of the body already spells a leaf's
+/// local name.
 pub(crate) fn rewrite(
     body: &[Statement],
     formal: &str,
     leaves: &HashSet<String>,
+    handles: &HashSet<String>,
 ) -> Option<(Vec<Statement>, usize)> {
     let mut rw = Rewriter {
         formal,
         leaves,
+        handles,
         count: 0,
         collides: false,
+        equality_operand: false,
     };
     let mut out = body.to_vec();
     for st in &mut out {
@@ -48,8 +59,12 @@ pub(crate) fn rewrite(
 struct Rewriter<'a> {
     formal: &'a str,
     leaves: &'a HashSet<String>,
+    handles: &'a HashSet<String>,
     count: usize,
     collides: bool,
+    /// The expression being walked is a direct operand (through
+    /// parentheses) of an equality operator. Cleared on entry to `expr`.
+    equality_operand: bool,
 }
 
 /// The register local a struct leaf with frame key `key` (`t.a`) becomes.
@@ -201,8 +216,14 @@ impl Rewriter<'_> {
         }
     }
 
+    /// May the leaf `key`, spelled whole, become its local here?
+    fn takes(&self, key: &str, equality_operand: bool) -> bool {
+        equality_operand || !self.handles.contains(key)
+    }
+
     fn expr(&mut self, e: &mut Expression) {
         let span = e.span;
+        let equality_operand = std::mem::take(&mut self.equality_operand);
         match &mut e.kind {
             ExprKind::Ident(h) => {
                 if h.path.iter().any(|s| {
@@ -230,6 +251,12 @@ impl Rewriter<'_> {
                     }
                     if let Some((k, key)) = found
                         && self.rooted(h, k)
+                        && self.takes(
+                            &key,
+                            equality_operand
+                                && k + 1 == h.path.len()
+                                && h.path[k].selects.is_empty(),
+                        )
                     {
                         let mut selects = std::mem::take(&mut h.path[k].selects);
                         for s in &mut selects {
@@ -279,7 +306,9 @@ impl Rewriter<'_> {
                     }
                     _ => None,
                 };
-                if let Some(key) = key.filter(|k| self.leaves.contains(k)) {
+                if let Some(key) =
+                    key.filter(|k| self.leaves.contains(k) && self.takes(k, equality_operand))
+                {
                     self.count += 1;
                     *e = leaf_ident(&key, Vec::new(), Vec::new(), span);
                 } else {
@@ -287,8 +316,14 @@ impl Rewriter<'_> {
                 }
             }
             ExprKind::Unary { operand, .. } => self.expr(operand),
-            ExprKind::Binary { left, right, .. } => {
+            ExprKind::Binary { op, left, right } => {
+                let equality = matches!(
+                    op,
+                    BinaryOp::Eq | BinaryOp::Neq | BinaryOp::CaseEq | BinaryOp::CaseNeq
+                );
+                self.equality_operand = equality;
                 self.expr(left);
+                self.equality_operand = equality;
                 self.expr(right);
             }
             ExprKind::Conditional {
@@ -346,7 +381,10 @@ impl Rewriter<'_> {
                 self.expr(a);
                 self.expr(b);
             }
-            ExprKind::Paren(x) => self.expr(x),
+            ExprKind::Paren(x) => {
+                self.equality_operand = equality_operand;
+                self.expr(x)
+            }
             ExprKind::AssignExpr { lvalue, rvalue } => {
                 self.expr(lvalue);
                 self.expr(rvalue);

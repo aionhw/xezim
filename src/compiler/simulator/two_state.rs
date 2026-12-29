@@ -7078,8 +7078,14 @@ impl Simulator {
                     };
                     if self.module.sampled_input_ports.contains(ln.as_ref())
                         // Cached designs materialize assigns before this pass.
-                        // Keep storage for each specify destination (§30.5).
+                        // Keep storage for each specify destination (§30.5),
+                        // and keep its output connection a real copy: the
+                        // path delay applies at that connection (§30.4), so
+                        // merging the parent net into the destination would
+                        // let the destination's driver write the parent
+                        // undelayed.
                         || self.module.specify_delays.contains_key(ln.as_ref())
+                        || self.module.specify_delays.contains_key(rn.as_ref())
                         || alias_members.contains(ln.as_ref())
                         || alias_members.contains(rn.as_ref())
                         || is_unpacked_array(&self.module, ln.as_ref())
@@ -7531,42 +7537,13 @@ impl Simulator {
     }
 
     /// A sampled-value call anywhere `scan_sampled_stmt` and
-    /// `collect_sampled_sites_stmt` look (a superset of both).
+    /// `collect_sampled_sites_stmt` look.
     pub(super) fn stmt_has_sampled_call(st: &Statement) -> bool {
-        use crate::ast::stmt::StatementKind as SK;
-        match &st.kind {
-            SK::SeqBlock { stmts, .. } | SK::ParBlock { stmts, .. } => {
-                stmts.iter().any(Self::stmt_has_sampled_call)
-            }
-            SK::If {
-                condition,
-                then_stmt,
-                else_stmt,
-                ..
-            } => {
-                Self::expr_has_sampled_call(condition)
-                    || Self::stmt_has_sampled_call(then_stmt)
-                    || else_stmt
-                        .as_deref()
-                        .is_some_and(Self::stmt_has_sampled_call)
-            }
-            SK::TimingControl { stmt, .. } => Self::stmt_has_sampled_call(stmt),
-            SK::For { body, .. }
-            | SK::While { body, .. }
-            | SK::DoWhile { body, .. }
-            | SK::Repeat { body, .. }
-            | SK::Forever { body }
-            | SK::Foreach { body, .. } => Self::stmt_has_sampled_call(body),
-            SK::Case { expr, items, .. } => {
-                Self::expr_has_sampled_call(expr)
-                    || items.iter().any(|it| Self::stmt_has_sampled_call(&it.stmt))
-            }
-            SK::BlockingAssign { rvalue, .. } | SK::NonblockingAssign { rvalue, .. } => {
-                Self::expr_has_sampled_call(rvalue)
-            }
-            SK::Expr(e) => Self::expr_has_sampled_call(e),
-            _ => false,
-        }
+        let mut found = false;
+        Self::for_each_procedural_expr(st, &mut |e| {
+            found = found || Self::expr_has_sampled_call(e);
+        });
+        found
     }
 
     /// Free the source statement of every edge block whose bytecode now

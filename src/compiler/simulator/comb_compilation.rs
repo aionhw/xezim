@@ -1139,7 +1139,13 @@ impl Simulator {
         // A constant unpacked select can name a stored scalar leaf. Resolve
         // the complete path first, then peel any remaining packed selects.
         if let Some(flat) = self.constant_selected_storage(e) {
-            return Some(Self::flat_name_ident(flat, e.span));
+            let mut stored = Self::flat_name_ident(flat, e.span);
+            // §23.3.3: an actual of the parent stays one, so that a child's
+            // own array of the name does not take its place.
+            if let ExprKind::Ident(h) = &mut stored.kind {
+                h.root = Self::name_root(e);
+            }
+            return Some(stored);
         }
         let expr = match &e.kind {
             ExprKind::Index { expr, .. } => expr,
@@ -1154,6 +1160,17 @@ impl Simulator {
             _ => {}
         }
         Some(out)
+    }
+
+    /// The root of the name at the head of a chain of selects and members.
+    pub(super) fn name_root(e: &Expression) -> Option<crate::ast::expr::HierRoot> {
+        match &e.kind {
+            ExprKind::Ident(h) => h.root.clone(),
+            ExprKind::Index { expr, .. } => Self::name_root(expr),
+            ExprKind::MemberAccess(m) => Self::name_root(&m.expr),
+            ExprKind::RangeSelect(r) => Self::name_root(&r.expr),
+            _ => None,
+        }
     }
 
     pub(super) fn constant_selected_storage(&self, expr: &Expression) -> Option<String> {
@@ -3936,6 +3953,13 @@ impl Simulator {
                             && let Some(&id) = self.signal_name_to_id.get(q.as_str())
                         {
                             rids.push(id);
+                            // `a[1]` can be an element of the parent's `a`.
+                            if let Some((array, _)) = r.split_once('[')
+                                && rooted_reads.contains(array)
+                                && let Some(&id) = self.signal_name_to_id.get(r.as_str())
+                            {
+                                rids.push(id);
+                            }
                             continue;
                         }
                     }

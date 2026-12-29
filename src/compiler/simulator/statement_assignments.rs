@@ -1122,6 +1122,53 @@ impl Simulator {
         true
     }
 
+    /// §13.4.1: `return '{..}` of a function whose result is a fixed array of
+    /// more dimensions or of unpacked structures is `f = '{..}; return f;`,
+    /// as such a value is only ever held element by element.
+    pub(super) fn return_fixed_array_pattern(&mut self, e: &Expression) {
+        if !matches!(self.unpacked_pattern(e).kind, ExprKind::AssignmentPattern(_)) {
+            return;
+        }
+        let Some(dt) = self.return_frame_type() else {
+            return;
+        };
+        let of_structs = |sim: &mut Self| {
+            sim.fn_ret_coll_dims(&dt).is_some_and(|dims| {
+                matches!(
+                    dims.first(),
+                    Some(
+                        crate::ast::types::UnpackedDimension::Range { .. }
+                            | crate::ast::types::UnpackedDimension::Expression { .. }
+                    )
+                )
+            }) && sim.unpacked_struct_of(&dt).is_some()
+        };
+        if self.typedef_fixed_nd_dims(&dt).is_none() && !of_structs(self) {
+            return;
+        }
+        let Some(name) = self.return_variable_name() else {
+            return;
+        };
+        let target = Self::bare_ident_expr(name.clone(), e.span);
+        let stmt = Statement::new(
+            StatementKind::BlockingAssign { lvalue: target.clone(), rvalue: e.clone() },
+            e.span,
+        );
+        self.exec_stmt_blocking_assign(&stmt, &target, e);
+        let stored = self.dyn_name_lookup(&name).map_or(name, str::to_string);
+        self.snapshot_ret_fixed(&stored);
+    }
+
+    /// The variable of the running function that holds its result.
+    fn return_variable_name(&self) -> Option<String> {
+        if let Some(ReturnPatternType::Method(m)) = self.fn_ret_frames.last()
+            && let crate::ast::decl::ClassMethodKind::Function(f) = &m.kind
+        {
+            return Some(f.name.name.name.clone());
+        }
+        self.func_call_stack.last().cloned()
+    }
+
     /// The element names of the multi-dimensional fixed unpacked array
     /// `name` of scalar elements, left to right in every dimension (§7.4.5,
     /// §7.6); `None` for a one-dimensional, dynamic or struct-element array.
@@ -1361,7 +1408,7 @@ impl Simulator {
             // type without executing it during the collection probe.
             let decl = self.call_return_type(func)?;
             self.fn_ret_coll_dims(&decl)
-                .or_else(|| self.fn_ret_fixed_nd_dims(&decl))?;
+                .or_else(|| self.typedef_fixed_nd_dims(&decl))?;
             decl
         } else {
             if !self.call_returns_collection(func) {
@@ -1940,22 +1987,82 @@ impl Simulator {
         None
     }
 
+    /// §7.2.1, §13.4.1: `o.s.arr[1] = f()`, an element of an array that is a
+    /// member of an object's struct, takes the members of the call's result.
+    /// So does `o.arr[1]` of a struct with dynamic members.
+    fn try_assign_call_to_member_elem(&mut self, lhs: &Expression, call: &Expression) -> bool {
+        const BUILT: &str = "__xz_elem_call__";
+        if !self.chain_may_name_struct_prop(lhs) {
+            return false;
+        }
+        let target = |sim: &mut Self| {
+            sim.class_member_struct_elem(lhs).or_else(|| {
+                sim.class_struct_part_storage(lhs)
+                    .filter(|(_, su)| sim.struct_has_collection_member(su))
+            })
+        };
+        let Some((_, su)) = target(self) else {
+            return false;
+        };
+        self.pending_ret_struct = None;
+        let value = self.eval_expr(call);
+        self.reset_staged_struct(BUILT, &su);
+        self.spread_into_unpacked_struct(BUILT, &su, &value);
+        if self.pending_ret_struct.is_some() {
+            self.copy_ret_struct_colls(BUILT, &su);
+        }
+        // The call may have changed the array or an index.
+        let Some((path, _)) = target(self) else {
+            return true;
+        };
+        if let Some(open) = path.rfind('[')
+            && self.is_queue_store(&path[..open])
+        {
+            let index = path[open + 1..path.len() - 1].parse::<i64>().unwrap_or(-1);
+            let index = Value::from_val_xz_words(&[index as u64], &[0], 64, true);
+            if self.prepare_sequence_write(&path[..open], &index).is_none() {
+                return true;
+            }
+        }
+        self.copy_unpacked_struct(&path, BUILT, &su);
+        true
+    }
+
     /// §7.2.2, §7.8.6, §7.10.1, §10.9.2: a collection element
     /// takes its declared unpacked struct type and is stored member by member.
     fn try_assign_collection_struct_value(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
         if !matches!(lhs.kind, ExprKind::Index { .. })
             || !Self::cond_expr_is_effect_free(lhs, false)
-            || !Self::cond_expr_is_effect_free(rhs, false)
         {
             return false;
         }
         let rhs = self.unpacked_pattern(Self::unparen(rhs));
+        if matches!(rhs.kind, ExprKind::Call(_)) {
+            return self.try_assign_call_to_member_elem(lhs, rhs);
+        }
+        // A pattern is read once, when its members are stored.
+        if !matches!(rhs.kind, ExprKind::AssignmentPattern(_))
+            && !Self::cond_expr_is_effect_free(rhs, false)
+        {
+            return false;
+        }
         if !matches!(
             rhs.kind,
             ExprKind::AssignmentPattern(_) | ExprKind::Ident(_) | ExprKind::MemberAccess(_)
                 | ExprKind::Index { .. }
         ) {
             return false;
+        }
+        // §10.9.2: an element of a fixed array inside an object's struct
+        // (`o.s.arr[0] = '{...}`), built apart since the pattern may read it.
+        if matches!(rhs.kind, ExprKind::AssignmentPattern(_))
+            && self.chain_may_name_struct_prop(lhs)
+            && let Some((path, su)) = self.class_member_struct_elem(lhs)
+            && self.elem_kept_in_object(&path)
+            && let Some(built) = self.stage_struct_pattern_arg("__xz_elem_pattern__", &su, rhs)
+        {
+            self.copy_unpacked_struct(&path, &built, &su);
+            return true;
         }
         // §7.10.1: prepare the queue element once, before spreading
         // the struct into field stores. This also covers local and ref queues.
@@ -1998,6 +2105,14 @@ impl Simulator {
             };
             Some(index)
         } else if self.is_associative_array(base) || assoc_row.is_some() {
+            None
+        } else if base.contains('#') && self.has_dynamic_array(base) {
+            // §7.5: an object's dynamic array; a write outside it is ignored.
+            let index = target[base.len()..].strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']')).and_then(|s| s.parse::<u64>().ok());
+            if index.is_none_or(|i| i >= self.get_queue_size(base)) {
+                return false;
+            }
             None
         } else {
             return false;
@@ -2438,6 +2553,16 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) {
+        // §13.4.1: `x = f()[0].b[1]` selects from an array that the call
+        // returns, which no held value of the call carries.
+        if matches!(rvalue.kind, ExprKind::MemberAccess(_) | ExprKind::Index { .. })
+            && let Some(call) = Self::recv_chain_call(rvalue)
+            && self.recv_call_memo_hit(call).is_none()
+            && let Some(held) = self.held_call_select(rvalue)
+        {
+            self.exec_stmt_blocking_assign(stmt, lvalue, &held);
+            return;
+        }
         if (Self::recv_chain_call(rvalue).is_some() || Self::recv_chain_call(lvalue).is_some())
             && let Some(base) = self.pin_stmt_recv_calls(&[rvalue, lvalue])
         {
@@ -3221,6 +3346,20 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
+        // §7.6: a fixed array member of a structure that a subroutine frame
+        // or an object holds takes a whole array element by element, left to
+        // right. Such a member has no store of its own to copy into.
+        if matches!(
+            rvalue.kind,
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
+        ) && let Some((items, release)) = self.held_struct_array_copy(lvalue, rvalue)
+        {
+            self.exec_stmt_blocking_assign_body(stmt, lvalue, &items);
+            if let Some(release) = release {
+                self.exec_statement(&release);
+            }
+            return;
+        }
         if self.simple_blocking_assign(lvalue, rvalue) || self.member_target_assign(lvalue, rvalue)
         {
             return;
@@ -3733,6 +3872,14 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
+        // §7.6: `d = o.s.f` of a queue or dynamic array `d`.
+        if let Some(items) = self.class_struct_fixed_member(rvalue)
+            && let Some(dst) = self.queue_actual_storage(lvalue)
+            && self.has_dynamic_array(&dst)
+        {
+            self.exec_stmt_blocking_assign_body(stmt, lvalue, &items);
+            return;
+        }
         // §7.2.2: a nested unpacked-struct MEMBER of an element of a class
         // property's collection (`arr[0].inner = arr[2].inner`,
         // `s.inner = q[1].inner`) is a whole structure whose leaves live in
@@ -3750,6 +3897,12 @@ impl Simulator {
                     && self.chain_may_name_struct_prop(e))
                 .then(|| self.struct_elem_type(e))
                 .flatten()
+                .or_else(|| {
+                    (self.chain_may_name_struct_prop(e) && Self::is_struct_elem_ref(e))
+                        .then(|| self.class_member_struct_elem(e))
+                        .flatten()
+                        .map(|(_, su)| su)
+                })
             })
         {
             self.assign_struct_memberwise(lvalue, rvalue, &su, 0);
@@ -3829,10 +3982,10 @@ impl Simulator {
                             }
                             // §13.4.1: a call's result carries its dynamic
                             // members through the return staging.
-                            if xezim_core::vhdl::enabled() { self.pending_ret_struct = None; }
+                            self.pending_ret_struct = None;
                             let v = self.eval_expr(rvalue);
                             if self.spread_into_unpacked_struct(&dst_s, &su, &v) {
-                                if xezim_core::vhdl::enabled() && self.pending_ret_struct.is_some() {
+                                if self.pending_ret_struct.is_some() {
                                     self.copy_ret_struct_colls(&dst_s, &su);
                                 }
                                 self.settle_after_proc_write();

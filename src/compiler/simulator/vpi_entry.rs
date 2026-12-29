@@ -1633,50 +1633,68 @@ pub(crate) extern "C" fn vpi_handle_by_name(
         .to_string();
 
     try_active_sim("vpi_handle_by_name", |sim| {
-        // VPI object model (vpi_model.rs): every declared object, scope and
-        // generate block by its full name, or relative to `scope`.
-        if let Some(h) = vpi_model::handle_by_name(sim, &full_name, vpi_lookup(scope).as_deref()) {
-            return h;
+        let handle = find_by_name(sim, &full_name, scope);
+        // A design without SystemVerilog sources has VHDL names only, which
+        // match in any case (IEEE 1076-2008 §15.4.2) and are kept in lower case.
+        if handle.is_null()
+            && sim.module.source_files.is_empty()
+            && sim.module.adopted_libs.is_empty()
+            && xezim_core::vhdl::configured()
+        {
+            return find_by_name(sim, &full_name.to_ascii_lowercase(), scope);
         }
-        // The top module itself, and any instance in the hierarchy.
-        let rel = vpi_strip_top(sim, &full_name);
-        if rel.is_empty() {
-            return vpi_module_handle(sim, -1);
-        }
-        if let Some(i) = sim.instance_index_by_path(&rel) {
-            return vpi_module_handle(sim, i as isize);
-        }
-
-        let mut rest: &str = full_name.as_str();
-        loop {
-            // An instance's 1-bit placeholder signal must not be handed out
-            // as a signal object.
-            if !vpi_is_instance_name(sim, rest) {
-                // Arrays first: a continuous assignment that reads an element
-                // leaves a 1-bit placeholder signal under the array's own
-                // name, which must not shadow the array.
-                if let Some(h) = vpi_memory_of(sim, rest) {
-                    return h.into_raw();
-                }
-                // Multi-dimensional arrays, their sub-arrays, and elements
-                // of arrays too large to have named elements.
-                if let Some(h) = vpi_api::array_object_of(sim, rest) {
-                    return h.into_raw();
-                }
-                if let Some(&id) = sim.signal_name_to_id.get(rest) {
-                    return new_vpi_handle(sim, rest, id);
-                }
-                if let Some(h) = vpi_slice_of(sim, rest) {
-                    return h.into_raw();
-                }
-            }
-            match rest.find('.') {
-                Some(dot) => rest = &rest[dot + 1..],
-                None => return std::ptr::null_mut(),
-            }
-        }
+        handle
     })
     .unwrap_or(std::ptr::null_mut())
+}
+
+fn find_by_name(
+    sim: &mut Simulator,
+    full_name: &str,
+    scope: *mut libc::c_void,
+) -> *mut libc::c_void {
+    // VPI object model (vpi_model.rs): every declared object, scope and
+    // generate block by its full name, or relative to `scope`.
+    if let Some(h) = vpi_model::handle_by_name(sim, full_name, vpi_lookup(scope).as_deref()) {
+        return h;
+    }
+    // The top module itself, and any instance in the hierarchy.
+    let rel = vpi_strip_top(sim, full_name);
+    if rel.is_empty() {
+        return vpi_module_handle(sim, -1);
+    }
+    if let Some(i) = sim.instance_index_by_path(&rel) {
+        return vpi_module_handle(sim, i as isize);
+    }
+
+    let mut rest: &str = full_name;
+    loop {
+        // An instance's 1-bit placeholder signal must not be handed out
+        // as a signal object.
+        if !vpi_is_instance_name(sim, rest) {
+            // Arrays first: a continuous assignment that reads an element
+            // leaves a 1-bit placeholder signal under the array's own
+            // name, which must not shadow the array.
+            if let Some(h) = vpi_memory_of(sim, rest) {
+                return h.into_raw();
+            }
+            // Multi-dimensional arrays, their sub-arrays, and elements
+            // of arrays too large to have named elements.
+            if let Some(h) = vpi_api::array_object_of(sim, rest) {
+                return h.into_raw();
+            }
+            if let Some(&id) = sim.signal_name_to_id.get(rest) {
+                return new_vpi_handle(sim, rest, id);
+            }
+            if let Some(h) = vpi_slice_of(sim, rest) {
+                return h.into_raw();
+            }
+        }
+        match rest.find('.') {
+            Some(dot) => rest = &rest[dot + 1..],
+            None => return std::ptr::null_mut(),
+        }
+    }
 }
 
 /// An unpacked array (`int mem [0:3]`) as a `vpiMemory` object. Its words
