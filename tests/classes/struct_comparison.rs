@@ -135,3 +135,40 @@ endmodule"#,
         &["variables 11111", "object 1111", "variables 00000", "object 0000"],
     );
 }
+
+#[test]
+fn four_state_class_property_return_operands() {
+    check(
+        r#"module top;
+  typedef struct {logic [3:0] tag; logic [3:0] q[$];} st;
+  class C;
+    st s;
+    function st copy(); st tmp; tmp=s; return tmp; endfunction
+  endclass
+  C c;
+  st expected, got;
+  function automatic st read(); return c.s; endfunction
+  task automatic check(input logic eq, input bit same);
+    got=read();
+    if (got.tag !== c.s.tag || got.q !== c.s.q) $fatal(1,"bad return");
+    if ((read() == expected) !== eq || (expected != read()) !== !eq ||
+        (expected === read()) !== same || (read() !== expected) !== !same)
+      $fatal(1,"bad equality");
+    if (c.copy() !== read()) $fatal(1,"direct vs local");
+  endtask
+  initial begin
+    c=new;
+    c.s.tag=4'ha; c.s.q='{4'h1,4'h3};
+    expected=c.s; check(1,1);
+    c.s.tag=4'b1xz0; expected=c.s; check(1'bx,1);
+    expected.tag=4'b1zx0; check(1'bx,0);
+    expected.q[1]=4'h5; check(0,0);
+    c.s.tag=4'd2; c.s.q[0]=4'b0zx1; expected=c.s; check(1'bx,1);
+    expected.q[0]=4'b0xz1; check(1'bx,0);
+    expected.tag=4'd3; check(0,0);
+    $display("four-state PASS");
+  end
+endmodule"#,
+        &["four-state PASS"],
+    );
+}

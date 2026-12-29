@@ -95,3 +95,25 @@ endmodule"#,
         ],
     );
 }
+
+#[test]
+fn swap_captures_both_operands_before_mutation() {
+    check(
+        r#"module top;
+  typedef struct {int q[$]; int tag;} st;
+  st a,b,x,y;
+  initial begin
+    a.q='{2,3}; a.tag=1; b.q='{4,5,6}; b.tag=7;
+    x=a; y=b;
+    a<=b; b<=a;
+    if (a!==x || b!==y) $fatal(1,"early NBA");
+    a.q[0]=99; b.q.delete(); b.tag=0;
+    #1;
+    if (a!==y || b!==x || a.q[2]!==6 || b.q[0]!==2)
+      $fatal(1,"NBA swap");
+    $display("swap PASS");
+  end
+endmodule"#,
+        &["swap PASS"],
+    );
+}

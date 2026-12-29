@@ -12,6 +12,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   queue, a dynamic or an associative array (`typedef int row_t [3];`) keeps
   its elements in every call (§6.18, §13.5). They read zero once the method
   had been compiled, after some 30 calls.
+- **Correctness** — Returning an unpacked struct directly from a class
+  property preserves its scalar fields alongside collection members, including
+  X and Z bits. Restoring a checkpoint keeps distinct captured values in
+  pending nonblocking assignments.
+
+- **Performance** — Compiled package functions can load parameters from
+  their declaring package. Compiled methods can call static functions with
+  fixed-width input arguments and resolve zero-argument calls through type
+  parameters. Calls that need reference writeback retain interpreter binding.
+
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
