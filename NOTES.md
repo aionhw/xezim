@@ -12,6 +12,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
   accumulating-variable counting idiom keeps its count.
+- **Correctness** — A `default disable iff` extends to assertions in nested
+  module declarations, with its signals resolving in the declaring scope
+  (§16.15); it still does not reach child instances.
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs

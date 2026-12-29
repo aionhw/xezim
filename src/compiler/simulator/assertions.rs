@@ -7411,8 +7411,10 @@ impl Simulator {
     }
 
     /// §16.15: the `default disable iff` that governs an assertion in
-    /// `scope` — declared there or in an enclosing generate scope of the same
-    /// module instance.
+    /// `scope` — declared there, in an enclosing generate scope of the same
+    /// module instance, or in an enclosing nested module/interface/program
+    /// declaration (`t::m1::m2` is governed by a default declared in
+    /// `t::m1` or in `t`). It does not reach into a child instance.
     pub(super) fn sva_default_disable_for(&self, scope: &str) -> Option<Expression> {
         if self.sva_default_disable.is_empty() {
             return None;
@@ -7423,18 +7425,36 @@ impl Simulator {
             if let Some(g) = self.sva_default_disable.get(cur) {
                 return Some(g.clone());
             }
-            // A module instance's default does not reach its children.
-            let rel = cur
-                .strip_prefix(top)
-                .map(|r| r.trim_start_matches('.'))
-                .unwrap_or(cur);
-            if rel.is_empty() || self.instance_by_path(&*rel).is_some() {
-                return None;
+            // The enclosing scope: a `.` step leaves a generate or named
+            // block (or a child instance, which stops the walk below); a
+            // `::` step leaves a nested declaration, which §16.15 extends
+            // through.
+            let dot = cur.rfind('.');
+            let decl = cur.rfind("::");
+            let (parent, nested_decl) = match (dot, decl) {
+                (Some(d), Some(c)) if c > d => (&cur[..c], true),
+                (Some(d), _) => (&cur[..d], false),
+                (None, Some(c)) => (&cur[..c], true),
+                (None, None) => return None,
+            };
+            if !nested_decl {
+                // A module instance's default does not reach its children:
+                // stepping out of an instance scope ends the walk. The
+                // instance path is the scope below the top module, with
+                // nested-declaration segments spelled either way.
+                let rel = cur
+                    .strip_prefix(top)
+                    .map(|r| r.trim_start_matches('.'))
+                    .unwrap_or(cur);
+                let dotted = rel.trim_start_matches(':').replace("::", ".");
+                if rel.is_empty()
+                    || self.instance_by_path(rel).is_some()
+                    || self.instance_by_path(&dotted).is_some()
+                {
+                    return None;
+                }
             }
-            match cur.rfind('.') {
-                Some(i) => cur = &cur[..i],
-                None => return None,
-            }
+            cur = parent;
         }
     }
 
