@@ -876,6 +876,27 @@ impl Simulator {
         Some(dt)
     }
 
+    /// Does the running function return a value of a built-in packed type,
+    /// a structure or an enumeration, which is never an interface (§25.9)?
+    pub(super) fn returns_packed_value(&self) -> bool {
+        let dt = match self.fn_ret_frames.last() {
+            Some(ReturnPatternType::Func(dt)) => &**dt,
+            Some(ReturnPatternType::Method(m)) => match &m.kind {
+                crate::ast::decl::ClassMethodKind::Function(f) => &f.return_type,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        matches!(
+            dt,
+            DataType::IntegerVector { .. }
+                | DataType::IntegerAtom { .. }
+                | DataType::Implicit { .. }
+                | DataType::Struct(_)
+                | DataType::Enum(_)
+        )
+    }
+
     pub(super) fn return_frame_is_event(&self) -> bool {
         matches!(self.fn_ret_frames.last(), Some(ReturnPatternType::Event))
     }

@@ -783,6 +783,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   time and delay outputs directly (§38.10, §38.34, §38.36).
 - Let a VPI worker inspect the active system task or function's arguments
   and set the function result while the invoking routine waits (§38.33).
+- A function that returns a member of an interface instance (`return
+  bus.data;`) gives the value of the member (§13.4.1, §25.9). It gave a
+  number that stands for the interface.
 - Answer worker VPI time, timescale and scheduled-event queries from shared
   timing state, without borrowing the simulator (§38.13, §38.34, §38.35).
 - Let VPI workers cancel delayed writes through the scheduler's shared

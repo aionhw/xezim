@@ -1737,8 +1737,10 @@ impl Simulator {
                     // §25.9: return the interface's handle token as well as
                     // its binding, so a memoized `getter().member` receiver
                     // can resolve the instance without repeating the call.
-                    let vif_free = !self.vif_rhs_possible(e);
-                    if let Some(bound) = (!vif_free).then(|| self.resolve_vif_rhs_name(e)).flatten()
+                    // The value of a member (`return bus.data;`) is no interface.
+                    let vif_free = self.returns_packed_value() || !self.vif_rhs_possible(e);
+                    if let Some(bound) =
+                        (!vif_free).then(|| self.resolve_vif_rhs_name_strict(e)).flatten()
                     {
                         if self.is_interface_instance(&bound) {
                             self.return_value =
