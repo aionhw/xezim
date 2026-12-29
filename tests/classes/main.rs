@@ -513,6 +513,7 @@ mod uvm_ral_coverage;
 mod uvm_tlm_coverage;
 mod uvm_groups;
 mod vif_member_read_nested_receiver;
+mod specialization_arguments;
 mod vif_null_compare_this_receiver;
 mod vif_clocking_bare_event;
 mod vif_inherited_type_param;

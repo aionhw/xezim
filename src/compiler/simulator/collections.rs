@@ -2268,7 +2268,8 @@ impl Simulator {
             | ExprKind::MemberAccess(_) => self
                 .fold_package_const_expr(e)
                 .or_else(|| self.fold_design_param_expr(e))
-                .or_else(|| self.fold_design_time_expr(e)),
+                .or_else(|| self.fold_design_time_expr(e))
+                .or_else(|| self.scoped_class_fragment(e)),
             ExprKind::Ident(hier)
                 if hier.path.len() == 2
                     && self
@@ -2609,6 +2610,28 @@ impl Simulator {
         let spec = self.spec_from_typedef_dt(&target);
         self.class_context_stack.pop();
         spec
+    }
+
+    /// §26.3, §8.25: the class that `pkg::name` names as the type argument of
+    /// a specialization (`typedef holder #(pkg::item) holder_t;`).
+    fn scoped_class_fragment(&self, e: &Expression) -> Option<String> {
+        let ExprKind::MemberAccess(m) = &e.kind else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &m.expr.kind else {
+            return None;
+        };
+        let [pkg] = h.path.as_slice() else {
+            return None;
+        };
+        if !pkg.selects.is_empty() || !self.module.packages.contains(&pkg.name.name) {
+            return None;
+        }
+        let qualified = format!("{}::{}", pkg.name.name, m.member.name);
+        let class = Some(qualified.as_str())
+            .filter(|c| self.module.classes.contains_key(*c))
+            .or_else(|| Some(m.member.name.as_str()).filter(|c| self.module.classes.contains_key(*c)))?;
+        Some(class.to_string())
     }
 
     /// Build a specialization `(base_class, signature)` from a typedef's
