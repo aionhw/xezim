@@ -2103,10 +2103,10 @@ impl Simulator {
                 (!class_prop_over_flat && task_string.unwrap_or(global_string))
                     || self.class_member_is_string(expr)
                     || self.ident_type_is_string(h, expr, &name, frame.is_some(), task_string)
-                    || self.local_struct_member_is_string(h)
-                    || self.member_chain_is_string(expr)
-                    // §13.5.5: a method call written without parentheses.
-                    || (h.path.len() >= 2 && self.call_returns_string(expr))
+                    // A member after a select needs at least two segments.
+                    || (!bare && (self.local_struct_member_is_string(h)
+                        || self.member_chain_is_string(expr)
+                        || self.call_returns_string(expr)))
             }
             ExprKind::Index { expr: base, .. } => {
                 (if let ExprKind::Ident(h) = &base.kind {

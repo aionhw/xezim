@@ -3916,6 +3916,14 @@ impl Simulator {
                             self.ts_ctl_set_masked(eidx, &mut dep_edges, false);
                         }
                     } else if self.ts_has_overflow
+                        // Only these two variants call dispatch_comb_plan.
+                        // A large program elsewhere in the design should
+                        // not make every direct connection fetch a plan.
+                        && matches!(
+                            entries[eidx].item,
+                            CombItem::CompiledAlwaysBlock { .. }
+                                | CombItem::CompiledContAssign { .. }
+                        )
                         && let Some(CombPlan::Ts(ts)) = self.comb_plan.get(eidx)
                     {
                         let ts = std::sync::Arc::clone(ts);
@@ -3945,14 +3953,16 @@ impl Simulator {
                     // dependent reads only part of: copying more per
                     // evaluation would cost more than the wakes it saves.
                     // (Any other output keeps the mask its write reports.)
-                    if entries[eidx].cold.write_signal_ids.len() <= 8
-                        && matches!(
-                            entries[eidx].item,
-                            CombItem::CompiledAlwaysBlock { .. }
-                                | CombItem::CompiledContAssign { .. }
-                                | CombItem::AlwaysBlock { .. }
-                                | CombItem::ContAssign { .. }
-                        )
+                    // Test the inline item first. Direct copies and fanouts
+                    // report their own change masks and never need the
+                    // separately allocated list of possible outputs.
+                    if matches!(
+                        entries[eidx].item,
+                        CombItem::CompiledAlwaysBlock { .. }
+                            | CombItem::CompiledContAssign { .. }
+                            | CombItem::AlwaysBlock { .. }
+                            | CombItem::ContAssign { .. }
+                    ) && entries[eidx].cold.write_signal_ids.len() <= 8
                     {
                         for &wid in &entries[eidx].cold.write_signal_ids {
                             let wid = wid as usize;
@@ -3988,7 +3998,7 @@ impl Simulator {
                             if self.forced_signals.is_empty()
                                 || !self.forced_signals.contains_key(dst_id)
                             {
-                                let (mut sv, mut sx) = self.signal_table[*src_id].raw_bits();
+                                let (mut sv, mut sx) = self.signal_table[*src_id].raw_bits_fast();
                                 // §6.11.1/§10.7: a 2-state destination drops X/Z
                                 // (X/Z -> 0) on every write; the raw-bit copy would
                                 // otherwise keep it (e.g. an X-at-time-0 4-state driver).
@@ -3998,7 +4008,7 @@ impl Simulator {
                                     sv &= !sx;
                                     sx = 0;
                                 }
-                                let (dv, dx) = self.signal_table[*dst_id].raw_bits();
+                                let (dv, dx) = self.signal_table[*dst_id].raw_bits_fast();
                                 if warn_x_on {
                                     self.warn_x_note_bits(*dst_id, dv, dx, sv, sx);
                                 }
@@ -4017,7 +4027,7 @@ impl Simulator {
                             n_dc += 1;
                         }
                         CombItem::FastDirectFanout { src_id, dst_ids } => {
-                            let (src_v, src_x) = self.signal_table[*src_id].raw_bits();
+                            let (src_v, src_x) = self.signal_table[*src_id].raw_bits_fast();
                             // Hoist the empty-check: skip per-dst hashing entirely
                             // when nothing is forced (the common case).
                             let any_forced = !self.forced_signals.is_empty();
@@ -4032,7 +4042,7 @@ impl Simulator {
                                     sv &= !sx;
                                     sx = 0;
                                 }
-                                let (dv, dx) = self.signal_table[dst_id].raw_bits();
+                                let (dv, dx) = self.signal_table[dst_id].raw_bits_fast();
                                 if warn_x_on {
                                     self.warn_x_note_bits(dst_id, dv, dx, sv, sx);
                                 }

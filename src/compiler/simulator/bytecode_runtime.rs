@@ -14,29 +14,31 @@ pub(super) type TsFallbackScope = (Option<String>, Option<String>, Option<usize>
 /// commit writes only them (#1872 P1 item 5).
 pub(super) fn nba_range_mask(sig_w: u32, low: i64, high: i64) -> Value {
     let mut m = Value::zero(sig_w);
-    let max = sig_w.saturating_sub(1) as i64;
-    let l = low.max(0) as usize;
-    let h = high.max(0).min(max) as usize;
-    for i in l..=h {
-        m.set_bit_code(i, 1);
-    }
+    mark_nba_range(&mut m, low, high);
     m
 }
 
-/// Union `low..=high` into `entry.mask`. A previous WHOLE-vector entry (mask
-/// `None`) already determines every bit, so it stays `None` — the partial
-/// just patches that entry's value bits; only an existing PARTIAL mask grows.
+/// Mark only the intersection with the destination (§11.5.1). The
+/// end-exclusive bound keeps a wholly negative select away from bit 0.
+#[inline]
+fn mark_nba_range(mask: &mut Value, low: i64, high: i64) {
+    let end = (high.saturating_add(1)).clamp(0, i64::from(mask.width)) as usize;
+    let mut pos = low.max(0) as usize;
+    while pos < end {
+        let n = (end - pos).min(64);
+        mask.splice_bits64(pos, u64::MAX, 0, n);
+        pos += n;
+    }
+}
+
+/// Union a partial write into the pending mask. A previous whole-vector
+/// write already determines every bit and keeps its absent mask.
 pub(super) fn nba_mask_union_range(entry: &mut NbaFast, sig_w: u32, low: i64, high: i64) {
     if let Some(m) = &mut entry.mask {
         if m.width != sig_w {
             *m = m.resize(sig_w);
         }
-        let max = sig_w.saturating_sub(1) as i64;
-        let l = low.max(0) as usize;
-        let h = high.max(0).min(max) as usize;
-        for i in l..=h {
-            m.set_bit_code(i, 1);
-        }
+        mark_nba_range(m, low, high);
     }
 }
 

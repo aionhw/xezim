@@ -436,7 +436,9 @@ impl Simulator {
                 {
                     return value;
                 }
-                if let Some(v) = self.plain_ident_read(h) {
+                if (!self.local_stack.is_empty() || self.this_stack.last().copied().flatten().is_some())
+                    && let Some(v) = self.plain_ident_read(h)
+                {
                     return v;
                 }
                 // §23.6: `$root.top.u.s.m` reads exactly like the absolute
@@ -887,6 +889,23 @@ impl Simulator {
             // aggregate (no object holds it): the aggregate arm below read the
             // object's own cell, and the later arms a 32-bit 0.
             // No object need exist: a static is reachable through its class.
+            // §23.8. After reference, interface and static-local rewrites,
+            // a registered single-segment RTL signal does not need another
+            // walk through class, aggregate and zero-argument call lookup.
+            if let ExprKind::Ident(h) = &expr.kind
+                && let [seg] = h.path.as_slice()
+                && h.root.is_none()
+                && seg.selects.is_empty()
+                && self.module.classes.is_empty()
+                && !self.ref_redirect_possible()
+                && self.clocking_array_leaves.is_empty()
+                && !self.any_events_possible()
+                && !self.name_stats_on
+                && (h.module_scoped || self.local_stack.last().is_none_or(|f| !f.contains_key(&seg.name.name)))
+                && let Some(v) = self.registered_leaf_read(h, &seg.name.name)
+            {
+                return v;
+            }
             if let Some(v) = self.static_packed_member_value(expr) {
                 return v;
             }
@@ -2459,9 +2478,9 @@ impl Simulator {
                 if hier.path.iter().all(|seg| seg.selects.is_empty()) {
                     if hier.path.len() == 1 {
                         let name = hier.path[0].name.name.as_str();
-                        if self.get_signal_value_by_name(name).is_none()
-                            && (self.module.functions.contains_key(name)
-                                || self.module.lets.contains_key(name))
+                        if (self.module.functions.contains_key(name)
+                            || self.module.lets.contains_key(name))
+                            && self.get_signal_value_by_name(name).is_none()
                         {
                             return self.eval_call(expr, &[]);
                         }

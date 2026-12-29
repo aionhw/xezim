@@ -165,3 +165,62 @@ endmodule
     );
     expect(&o, "T|pkg=2/2 pkgbare=2/2");
 }
+
+/// §8.7, §8.8, §8.25. Repeated construction must evaluate actuals once,
+/// create fresh nested objects and preserve per-specialization statics.
+#[test]
+fn repeated_construction_keeps_fresh_state_and_base_order() {
+    super::check_output::check(
+        r#"
+class plain;
+  int value;
+endclass
+class item #(int W = 8);
+  static int calls;
+  bit [W-1:0] value;
+  plain child;
+  function new(int n = 19);
+    calls++;
+    value = n;
+    child = new;
+    child.value = n;
+  endfunction
+endclass
+class derived extends item #(8);
+  int saved = value + 1;
+  function new(int n);
+    super.new(n);
+    saved += 10;
+  endfunction
+endclass
+module top;
+  item #(8) a, b, first;
+  item #(12) wide;
+  derived d;
+  int count;
+  function automatic int next_value();
+    count++;
+    return 256 + count;
+  endfunction
+  initial begin
+    for (int i=0; i<32; i++) begin
+      a = new(next_value());
+      if (i == 0) first = a;
+    end
+    b = new();
+    wide = new(.n(1029));
+    $display("objects %0d %0d %0d %0d %0d %0d", first != a, first.child != a.child,
+             first.value, first.child.value, a.value, a.child.value);
+    $display("calls %0d %0d %0d %0d", count, a.calls, b.value, wide.value);
+    d = new(7);
+    $display("derived %0d %0d %0d", d.value, d.saved, d.calls);
+  end
+endmodule
+"#,
+        &[
+            "objects 1 1 1 257 32 288",
+            "calls 32 33 19 1029",
+            "derived 7 18 34",
+        ],
+    );
+}

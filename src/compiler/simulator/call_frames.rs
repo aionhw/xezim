@@ -56,6 +56,8 @@ pub(super) struct MethodCallPlan {
     /// Keeps the method alive, and with it the address the plan is keyed by.
     pub(super) _method: Arc<crate::ast::decl::ClassMethod>,
     pub(super) type_gen: u64,
+    /// §8.7. An explicit super.new suppresses implicit base construction.
+    pub(super) calls_super_new: bool,
     pub(super) ports: Vec<PortPlan>,
     pub(super) ret: Option<RetPlan>,
     /// Every formal has `never_vif == true` (type tables): no formal can

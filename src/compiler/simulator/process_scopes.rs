@@ -6074,6 +6074,40 @@ impl Simulator {
 });
     }
 
+    /// §10.4.2. Only a known 1 in the mask selects the scheduled value.
+    /// Merge both planes against the live word, including on X/Z writes.
+    #[inline]
+    fn merge_nba_mask(live: &mut Value, val: &Value, mask: &Value) {
+        let bits = live.width.min(val.width).min(mask.width) as usize;
+        if bits == 0 {
+            return;
+        }
+        if bits <= 64
+            && let (Some((lv, lx)), Some((v, x)), Some((m, mx))) =
+                (live.inline_bits(), val.inline_bits(), mask.inline_bits())
+        {
+            let select = m & !mx & (u64::MAX >> (64 - bits));
+            live.set_inline_bits(lv ^ ((lv ^ v) & select), lx ^ ((lx ^ x) & select));
+            return;
+        }
+        Self::merge_wide_nba_mask(live, val, mask, bits);
+    }
+
+    #[inline(never)]
+    fn merge_wide_nba_mask(live: &mut Value, val: &Value, mask: &Value, bits: usize) {
+        for pos in (0..bits).step_by(64) {
+            let n = (bits - pos).min(64);
+            let (m, mx) = mask.slice_bits_swar(pos, n);
+            let select = m & !mx;
+            if select == 0 {
+                continue;
+            }
+            let (v, x) = val.slice_bits_swar(pos, n);
+            let (lv, lx) = live.slice_bits_swar(pos, n);
+            live.splice_bits64(pos, lv ^ ((lv ^ v) & select), lx ^ ((lx ^ x) & select), n);
+        }
+    }
+
     #[inline(always)]
     pub(super) fn apply_nba_entry(&mut self, entry: NbaFast) {
         // Defensive landing for a packed-arena id: the per-signal table
@@ -6173,34 +6207,8 @@ impl Simulator {
         // each other (#1872 P1 item 5).
         if let Some(mask) = entry.mask {
             let live = &self.signal_table[id];
-            // #1872 P2 item 5: merge the masked runs from `val` into a copy
-            // of the live vector in SLICE ops, not one wide indirect
-            // get_bit_code/set_bit_code dispatch per bit. The full-width
-            // clone of `live` stays (the commit writes a dense vector), but
-            // the merge is now O(set mask bits), and for a contiguous
-            // partial of a wide vector it is one slice per run instead of
-            // width-many per-bit wide dispatches.
             let mut merged = live.clone();
-            let bits = val.width.min(merged.width) as usize;
-            // Ensure the mask has enough bits to describe every `bits` slot
-            // (a narrower mask means trailing bits stay live).
-            let mbits = mask.width as usize;
-            let mut i = 0usize;
-            while i < bits {
-                if i < mbits && mask.get_bit_code(i) == 1 {
-                    let start = i;
-                    i += 1;
-                    while i < bits && i < mbits && mask.get_bit_code(i) == 1 {
-                        i += 1;
-                    }
-                    merged.copy_bits_from(start, &val, start, i - start);
-                } else {
-                    i += 1;
-                }
-            }
-            if merged.width != live.width {
-                merged = merged.resize(live.width);
-            }
+            Self::merge_nba_mask(&mut merged, &val, &mask);
             merged.is_signed = signed;
             val = merged;
         }
@@ -8446,5 +8454,42 @@ mod wide_snapshot_tests {
         assert!(!sim.check_edge_id(id, EdgeKind::AnyEdge));
         assert_eq!(sim.preponed_value_of(id).get_bit(129), LogicBit::Z);
         assert!(!sim.prev_wide.contains_key(&(id + 1)));
+    }
+}
+
+#[cfg(test)]
+mod nba_mask_tests {
+    use super::*;
+
+    /// §10.4.2 and §11.5.1. Compare against individual bit writes across
+    /// storage boundaries and with short masks and unknown enable bits.
+    #[test]
+    fn partial_nba_matches_per_bit_merge() {
+        for width in [1, 7, 63, 64, 65, 127, 128, 129, 257] {
+            for (lo, hi) in [(-8, -1), (-2, 2), (0, 63), (17, 153), (63, 64), (127, 300)] {
+                let mask = bytecode_runtime::nba_range_mask(width, lo, hi);
+                for bit in 0..width as usize {
+                    assert_eq!(mask.get_bit_code(bit), u8::from((lo..=hi).contains(&(bit as i64))));
+                }
+            }
+            for mask_width in [width, width / 2 + 1, width + 3] {
+                let mut live = Value::zero(width);
+                let mut val = Value::zero(width);
+                let mut mask = Value::zero(mask_width);
+                for bit in 0..width as usize {
+                    live.set_bit_code(bit, (bit % 4) as u8);
+                    val.set_bit_code(bit, 3 - (bit % 4) as u8);
+                    mask.set_bit_code(bit, ((bit / 5) % 4) as u8);
+                }
+                let mut expected = live.clone();
+                for bit in 0..mask_width.min(width) as usize {
+                    if mask.get_bit_code(bit) == 1 {
+                        expected.set_bit_code(bit, val.get_bit_code(bit));
+                    }
+                }
+                Simulator::merge_nba_mask(&mut live, &val, &mask);
+                assert_eq!(live, expected, "width={width} mask={mask_width}");
+            }
+        }
     }
 }

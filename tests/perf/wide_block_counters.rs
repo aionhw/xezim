@@ -251,3 +251,41 @@ endmodule
         "the wide memory-read flop left two-state:\n{text}"
     );
 }
+
+/// §9.2.2.2, §10.3. A long compiled block exceeds the 12-bit
+/// instruction count in the arena header. The neighboring fanout
+/// must still propagate both planes on every change.
+#[test]
+fn long_comb_plan_and_direct_fanout() {
+    let src = r#"
+module tb;
+  logic [31:0] n;
+  logic [31:0] total;
+  logic [63:0] data;
+  wire [63:0] a, b;
+  assign a = data;
+  assign b = data;
+  always_comb begin
+    total = 0;
+    STEPS
+  end
+  initial begin
+    n = 1; data = 64'hf000_0001_2233_4455;
+    #1;
+    if (total !== 2050 || a !== data || b !== data) $fatal(1);
+    n = 3; data = 64'hxz01_0000_ffff_7ffe;
+    #1;
+    if (total !== 6150 || a !== data || b !== data) $fatal(1);
+    n = 5; data = ~64'b0;
+    #1;
+    if (total !== 10250 || a !== data || b !== data) $fatal(1);
+    $display("FANOUT_PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let src = src.replace("STEPS", &"total = total + n;\n    ".repeat(2050));
+    let text = run("long_comb_fanout", &src);
+    assert!(text.contains("FANOUT_PASS"), "{text}");
+    assert!(stat(&text, "two_state_evals=") >= 3, "{text}");
+}

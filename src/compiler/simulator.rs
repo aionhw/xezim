@@ -378,7 +378,8 @@ thread_local! {}
 // 5f80: struct cells, class ranges, collection operations and formatted output.
 // Collection projections, fixed cells and class-member NBA operands.
 // 5f82: scale class member slices, preserve select widths and restart type inheritance at explicit directions.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f82;
+// 5f83: use declared field bounds for indexed packed stores (§7.4.6).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f83;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -955,7 +956,8 @@ macro_rules! write_sig {
 // and the two-state lowering reads the bit conversions' operands as bits.
 // §14.13, §7.4: a block that reads an element of an array clocking input depends on its sample.
 // RangeSelect carries the declared element width (§11.5.1).
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TB";
+// §7.4.6: keep indexed packed stores within the selected field.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TC";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
