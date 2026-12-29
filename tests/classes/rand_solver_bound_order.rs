@@ -18,8 +18,8 @@ fn wide_products_use_hard_bounds_regardless_of_constraint_order() {
     for constraints in [
         format!("constraint c {{ {relation} {bounds} }}"),
         format!("constraint c {{ {bounds} {relation} }}"),
-        format!("constraint a {{ {relation} }} constraint z {{ {bounds} }}"),
-        format!("constraint z {{ {relation} }} constraint a {{ {bounds} }}"),
+        format!("constraint a {{ {relation} }} constraint c {{ {bounds} }}"),
+        format!("constraint c {{ {relation} }} constraint a {{ {bounds} }}"),
     ] {
         check(&format!(
             r#"

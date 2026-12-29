@@ -22,7 +22,9 @@ fn design(directive: &str) -> String {
         r#"
 `timescale 1ns/1ns
 {directive}
-module dcell(input a, output g, n, c, p);
+module dcell(a, g, n, c, p);
+  input a;
+  output g, n, c, p;
   not #5 (g, a);
   wire #6 n = a;
   assign #7 c = a;
