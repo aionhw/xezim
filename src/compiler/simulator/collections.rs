@@ -5897,6 +5897,18 @@ impl Simulator {
             .is_some_and(|f| f.contains_key(bare))
     }
 
+    /// §23.9: the running subroutine declares an unpacked struct `bare`, or an
+    /// array of them. Its frame holds the leaves (`bare.a`, `bare[0].a`) and
+    /// no entry under the name itself, so `frame_scalar_shadows` misses it.
+    pub(super) fn frame_struct_hides(&self, bare: &str) -> bool {
+        self.local_stack.last().is_some_and(|f| {
+            f.keys().any(|k| {
+                k.strip_prefix(bare)
+                    .is_some_and(|leaf| leaf.starts_with(['.', '[']))
+            })
+        })
+    }
+
     /// §23.9 / §8.10: a MODULE-level collection named `bare` is out of scope
     /// in a subroutine whose own frame, or whose `this`, declares a scalar of
     /// that name — a `string str` formal or property hides a module-level

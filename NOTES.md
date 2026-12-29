@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A struct local or formal of a class method hides a
+  collection of its class with the same name (§23.9). In a parameterized
+  class, and when another class or the module had a collection of that name
+  too, writes to its members were lost and they read 0.
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
