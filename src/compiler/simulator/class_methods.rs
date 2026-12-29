@@ -2647,6 +2647,7 @@ impl Simulator {
                 let dyn_ret_type: Option<DataType> =
                     plan.ret.as_ref().and_then(|r| r.dyn_ret.clone());
                 self.push_queue_frame();
+                let struct_coll_in_base = self.pending_struct_coll_in.len();
                 let formal_dyn = self.begin_formal_dyn();
                 // `output`/`inout`/`ref` formals copy back to the caller's
                 // actual on return (e.g. `randomize_instr(output riscv_instr
@@ -2793,6 +2794,7 @@ impl Simulator {
                             self.bind_unpacked_struct_arg(
                                 &port.name.name,
                                 &port.data_type,
+                                port.direction,
                                 actual,
                                 &mut locals,
                                 Some(handle),
@@ -2801,6 +2803,7 @@ impl Simulator {
                             None
                         };
                         if let Some(struct_entries) = struct_arg_binding {
+                            queue_writebacks.append(&mut self.pending_struct_coll_wb);
                             // §13.5.2: a struct METHOD formal binds member-wise (above) but
                             // skips the scalar formal registration below, so `p_elem_type`
                             // misses it and a whole-struct reference to the formal reads a
@@ -3707,6 +3710,7 @@ impl Simulator {
                     self.ref_binding_stack.push(HashMap::default());
                     self.refresh_ref_redirect_hot();
                 }
+                self.install_struct_formal_colls(struct_coll_in_base);
                 self.push_local_frame_typed(locals, frame_types);
                 // §8.6, §6.21: class methods have their own automatic
                 // activation even when called by a static task.
