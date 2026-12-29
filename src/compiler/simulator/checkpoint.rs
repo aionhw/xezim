@@ -124,6 +124,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // Clock event lists, sampled sites and the original clock for output skew.
 // §8.4, §13.5.2: PreboundCompiledMethod::frame_leaves may hold class-handle leaves.
 // §10.4.2: NbaSlow::struct_pattern.
+// §14.3, §4.4.2: clocking blocks tick again in the late passes of a slot.
 const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb6";
 
 #[derive(Default)]

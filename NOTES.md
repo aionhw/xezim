@@ -123,6 +123,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`.q(a.y)`, `.q(a[1])`) reads the parent's data when the child declares its
   own `a` (§23.3.3, §7.2.1). A continuous assignment, a combinational block
   or an event of the child read the child's `a` without a message.
+- A clocking block takes any event as its clocking event: one with `iff`, a
+  list, an edge of a select or an expression, any change of a value and a
+  named event (§14.3, §9.4.2). A guard was ignored, a value without an edge
+  ticked at rising edges only, and the other forms had no event.
+- A clocking block whose clock changes after the event of another block, as
+  in `always @(c1) v <= !v;` with `clocking c2 @(v)`, has its event in the
+  same time slot (§4.4.2, §14.3). A process waiting for it ran forever.
 - Clocking blocks honor event lists and guards. Edge-skewed output drives
   follow the original clock. Concurrent assertions can use a block or its
   sampled inputs as clocks (§14.3, §14.4, §16.13).

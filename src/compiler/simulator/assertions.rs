@@ -4449,6 +4449,7 @@ impl Simulator {
         } else if let Some((clk, _)) = self.clocking_meta.get("__xz_default_clocking") {
             let edge = match self.clocking_edge.get("__xz_default_clocking") {
                 Some(EdgeKind::Negedge) => Edge::Negedge,
+                Some(EdgeKind::LsbEdge | EdgeKind::AnyEdge) => Edge::Edge,
                 _ => Edge::Posedge,
             };
             let event = EventExpr {

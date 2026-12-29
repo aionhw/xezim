@@ -2057,15 +2057,36 @@ impl Simulator {
     /// signal on the edge the block declares.
     fn clocking_event_sens(&self, cb: &str, iff: Option<Rc<Expression>>) -> Option<Sensitivity> {
         let (clk, _) = self.clocking_meta.get(cb)?;
+        // §7.2.1: a member of a packed structure is a part of the structure's
+        // signal, as it is in an ordinary event control below.
+        let member = (!self.signal_name_to_id.contains_key(clk.as_str()))
+            .then(|| self.packed_leaf_of_hier(clk))
+            .flatten();
+        let (signal_name, value_of) = match member {
+            Some((base, ..)) => {
+                let span = crate::ast::Span::dummy();
+                let segs = clk.split('.').map(|seg| crate::ast::expr::HierPathSegment {
+                    name: crate::ast::Identifier {
+                        name: seg.to_string(),
+                        span,
+                    },
+                    selects: Vec::new(),
+                    scoped: false,
+                });
+                let clock = Self::hier_ident_expr(segs.collect(), span);
+                (base, Some(Rc::new(clock)))
+            }
+            None => (clk.clone(), None),
+        };
         Some(Sensitivity {
-            signal_name: clk.clone(),
+            signal_name,
             edge: self
                 .clocking_edge
                 .get(cb)
                 .copied()
                 .unwrap_or(EdgeKind::Posedge),
             iff,
-            value_of: None,
+            value_of,
         })
     }
 
