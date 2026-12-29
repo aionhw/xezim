@@ -3959,6 +3959,9 @@ impl Simulator {
             self.timing_cond_evals[0],
             self.timing_cond_evals[1]
         );
+        for line in self.pure_stats_lines() {
+            chatter!("{line}");
+        }
         chatter!("[PROF] select_store_copies={}", self.select_store_copies);
         chatter!("[PROF] local_meta_reapplies={}", self.local_meta_reapplies);
         chatter!(

@@ -59,3 +59,5 @@ mod review_970_static_task_inline;
 mod compiled_local_part_select_incdec;
 
 mod review_declarations_and_assignments;
+
+mod sva_signed_operands;

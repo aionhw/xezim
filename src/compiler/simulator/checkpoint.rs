@@ -125,7 +125,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.4, §13.5.2: PreboundCompiledMethod::frame_leaves may hold class-handle leaves.
 // §10.4.2: NbaSlow::struct_pattern.
 // §14.3, §4.4.2: clocking blocks tick again in the late passes of a slot.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb7";
+// §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb8";
 
 #[derive(Default)]
 struct Session {

@@ -860,6 +860,18 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Print process-triggered settle statistics",
     ),
     (
+        "XEZIM_PURE_EXPRS",
+        "Assertions: 0 leaves every boolean of a concurrent assertion to the interpreter (default: compiled at its first evaluation)",
+    ),
+    (
+        "XEZIM_PURE_SITES",
+        "Assertions: name each boolean of a concurrent assertion that is not compiled, and why",
+    ),
+    (
+        "XEZIM_PURE_VERIFY",
+        "Assertions: check every evaluation of a compiled boolean against the interpreter (default: the first four)",
+    ),
+    (
         "XEZIM_PURITY_STATS",
         "Print function-purity classification statistics",
     ),

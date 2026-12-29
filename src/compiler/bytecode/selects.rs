@@ -1234,6 +1234,116 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// §7.4.1, §7.4.2: the declared bounds of the dimension that `select`, of
+    /// `base`, picks from: an array's next unpacked dimension, then the packed
+    /// ones, a vector's or an integer type's bits (§6.11), or the bits of a
+    /// packed structure (§7.2.1). With them the width and the sign (§11.8.1)
+    /// of one element of it, None for a row of an unpacked array. None when
+    /// one of them is not on file.
+    fn select_range(
+        &self,
+        select: &Expression,
+        base: &Expression,
+    ) -> Option<((i64, i64), Option<(u32, bool)>)> {
+        let mut root = base;
+        let mut layers = 0;
+        while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &root.kind {
+            layers += usize::from(matches!(root.kind, ExprKind::Index { .. }));
+            root = expr;
+        }
+        if let ExprKind::Ident(h) = &root.kind {
+            // The type of the array is that of its elements.
+            let signed = || {
+                self.declared_type_walk(select, false, |_, _, _, (dt, at, _)| {
+                    self.decl_signedness(dt, at.lookup_scope())
+                })
+            };
+            if let Some((_, (first, second, w))) = self.arrays_2d_entry(h) {
+                match layers {
+                    0 => return Some((first, None)),
+                    1 => return Some((second, Some((w, signed()?)))),
+                    _ => {}
+                }
+            } else if self.is_multi_dim_array(h) {
+                return None;
+            } else if layers == 0
+                && let Some(&(lo, hi, w)) =
+                    self.lookup_array_name(h).and_then(|n| self.arrays.get(&n))
+            {
+                return Some(((lo, hi), Some((w, signed()?))));
+            }
+        }
+        self.declared_type_walk(base, false, |dims, elem, at, (dt, dt_at, selects)| {
+            let Some((&range, rest)) = dims.split_first() else {
+                let bits = self.packed_shape_width(&[], Some(elem?), at)?;
+                return Some(((i64::from(bits) - 1, 0), Some((1, false))));
+            };
+            let signed = self.packed_elem_signed(dt, dt_at, selects + 1)?;
+            let width = self.packed_shape_width(rest, elem, at)?;
+            Some((range, Some((width, signed))))
+        })
+    }
+
+    /// §11.5.1: the lowest and the highest index with which `select`, one
+    /// element or a part, lies in the declared range as a whole. Err: the
+    /// range is not on file (`select_range`), no index does (`index_range`),
+    /// or the compiler does not take the select for one of its declared width
+    /// (`select_width`) or sign (`select_sign`), so that an operator could cut
+    /// it or extend it wrongly.
+    pub(crate) fn select_labels(
+        &mut self,
+        select: &Expression,
+    ) -> Result<(i64, i64), &'static str> {
+        use crate::ast::expr::RangeKind;
+        let (base, part) = match &select.kind {
+            ExprKind::Index { expr, .. } => (expr, None),
+            ExprKind::RangeSelect(r) => (&r.expr, Some(r)),
+            _ => return Err("select_range"),
+        };
+        let ((left, right), elem) = self.select_range(select, base).ok_or("select_range")?;
+        let (mut lo, mut hi) = (left.min(right), left.max(right));
+        let mut count = 1;
+        if let Some(part) = part {
+            // The other bound of `[l:r]`, or the width of `[i +: w]`.
+            let bound = self.fold_select_i64(&part.right).ok_or("index_range")?;
+            if part.kind == RangeKind::Constant {
+                if !(lo..=hi).contains(&bound) {
+                    return Err("index_range");
+                }
+                let first = self.fold_select_i64(&part.left).ok_or("index_range")?;
+                count = first.abs_diff(bound).saturating_add(1);
+                if left >= right {
+                    lo = bound;
+                } else {
+                    hi = bound;
+                }
+            } else {
+                count = u64::try_from(bound).unwrap_or(0);
+                if count == 0 {
+                    return Err("index_range");
+                } else if part.kind == RangeKind::IndexedUp {
+                    hi = hi.saturating_sub(bound - 1);
+                } else {
+                    lo = lo.saturating_add(bound - 1);
+                }
+            }
+        }
+        if lo > hi {
+            return Err("index_range");
+        }
+        if let Some((width, signed)) = elem {
+            let read_as = u64::from(self.lrm_self_width(select));
+            if u64::from(width).saturating_mul(count) != read_as {
+                return Err("select_width");
+            }
+            // A part select is unsigned, whatever it selects from.
+            if self.expr_signedness(select) != Some(signed && part.is_none()) {
+                return Err("select_sign");
+            }
+        }
+        Ok((lo, hi))
+    }
+
     /// Combined guard for the plain bit/range select and store arms: bail
     /// when the base needs a label mapping those arms do not emit. A packed
     /// multi-D Ident base is excluded — its element machinery normalizes
@@ -1509,7 +1619,6 @@ impl<'a> BytecodeCompiler<'a> {
     /// None when `e` ends in no select of a member or when the walk does not
     /// resolve the chain. The compiled read stamps the sign this gives.
     pub(super) fn member_select_signed(&self, e: &Expression) -> Option<bool> {
-        use crate::ast::types::DataType;
         let mut root = e;
         let mut selects = 0usize;
         while let ExprKind::Index { expr, .. } = &root.kind {
@@ -1523,22 +1632,36 @@ impl<'a> BytecodeCompiler<'a> {
         self.member_chain_walk(e, |_, _, _, _| Some(()))?;
         self.member_chain_walk(root, |_, _, _, member| {
             let (dt, at) = member?;
-            if let Some(types) = self.typedef_types
-                && signed_named_packed_elem_depth(dt, types) == Some(selects)
-            {
-                return Some(true);
-            }
-            if let DataType::Enum(en) = self.resolved_decl_type(dt, at.lookup_scope())
-                && en.dimensions.len() == selects
-            {
-                // §6.19: the default base type is `int`.
-                return match en.base_type.as_deref() {
-                    Some(base) => self.decl_signedness(base, at.lookup_scope()),
-                    None => Some(true),
-                };
-            }
-            Some(false)
+            self.packed_elem_signed(dt, at, selects)
         })
+    }
+
+    /// §7.4.1, §11.8.1: the sign of what `selects` selects, one at least,
+    /// take from a packed value of the type `dt`, written `at`: that of the
+    /// named type or of the enum's base type for a whole element, else
+    /// unsigned.
+    fn packed_elem_signed(
+        &self,
+        dt: &crate::ast::types::DataType,
+        at: TypeAt<'_>,
+        selects: usize,
+    ) -> Option<bool> {
+        use crate::ast::types::DataType;
+        if let Some(types) = self.typedef_types
+            && signed_named_packed_elem_depth(dt, types) == Some(selects)
+        {
+            return Some(true);
+        }
+        if let DataType::Enum(en) = self.resolved_decl_type(dt, at.lookup_scope())
+            && en.dimensions.len() == selects
+        {
+            // §6.19: the default base type is `int`.
+            return match en.base_type.as_deref() {
+                Some(base) => self.decl_signedness(base, at.lookup_scope()),
+                None => Some(true),
+            };
+        }
+        Some(false)
     }
 
     /// §7.2.1, §7.3.1: the width of a packed value of the shape
@@ -1594,11 +1717,31 @@ impl<'a> BytecodeCompiler<'a> {
             Option<(&'t crate::ast::types::DataType, TypeAt<'_>)>,
         ) -> Option<R>,
     ) -> Option<R> {
-        use crate::ast::types::DataType;
-        use crate::compiler::packed_assignment_pattern_plan as pp;
         // A select of a plain name (`a[i]`, `a[i][j]`) has no member: it
         // takes no type lookup.
         Self::member_chain_root(e)?;
+        self.declared_type_walk(e, true, |dims, elem, at, (dt, dt_at, selects)| {
+            finish(dims, elem, at, (selects == 0).then_some((dt, dt_at)))
+        })
+    }
+
+    /// `member_chain_walk`, also for a variable and its elements unless
+    /// `members`: then a chain without a member select gives None. `finish`
+    /// always receives the declared type of the last member, or of the
+    /// variable, with the number of packed selects after it.
+    fn declared_type_walk<'t, R>(
+        &'t self,
+        e: &Expression,
+        members: bool,
+        finish: impl FnOnce(
+            Vec<(i64, i64)>,
+            Option<&'t crate::ast::types::DataType>,
+            TypeAt<'_>,
+            (&'t crate::ast::types::DataType, TypeAt<'_>, usize),
+        ) -> Option<R>,
+    ) -> Option<R> {
+        use crate::ast::types::DataType;
+        use crate::compiler::packed_assignment_pattern_plan as pp;
         // The selects below the root, innermost first: a member name, or
         // None for an element select.
         let mut steps: Vec<Option<&str>> = Vec::new();
@@ -1686,7 +1829,7 @@ impl<'a> BytecodeCompiler<'a> {
         })?;
         let mut path: Vec<Option<&str>> = (k..h.path.len()).map(|i| Some(seg(i))).collect();
         path.extend(steps.into_iter().rev());
-        if !path.iter().any(Option::is_some) {
+        if members && !path.iter().any(Option::is_some) {
             return None;
         }
         // An element select of an unpacked array picks the stored element,
@@ -1701,13 +1844,13 @@ impl<'a> BytecodeCompiler<'a> {
             }
         }
         let at = scope.as_deref().map_or(TypeAt::Caller, TypeAt::Scope);
+        let mut last = (ty, at, 0);
         let (mut dims, mut elem, mut at) = self.packed_type_shape(ty, at)?;
-        let mut member = None;
         for step in path {
             match step {
                 None if !dims.is_empty() => {
                     dims.remove(0);
-                    member = None;
+                    last.2 += 1;
                 }
                 Some(name) if dims.is_empty() => {
                     let DataType::Struct(su) = elem? else {
@@ -1719,13 +1862,13 @@ impl<'a> BytecodeCompiler<'a> {
                             .any(|d| d.name.name == name && d.dimensions.is_empty())
                     })?;
                     // A member's type is written in the struct's scope.
-                    member = Some((&m.data_type, at));
+                    last = (&m.data_type, at, 0);
                     (dims, elem, at) = self.packed_type_shape(&m.data_type, at)?;
                 }
                 _ => return None,
             }
         }
-        finish(dims, elem, at, member)
+        finish(dims, elem, at, last)
     }
 
     /// The identifier a select chain (`a.R[i].d`, `s.e`) roots in, when the

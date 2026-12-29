@@ -385,7 +385,8 @@ thread_local! {}
 // 5f83: a rooted port actual connected to a packed member or an element reads the parent's data
 // (§23.3.3, §7.2.1), not a same-named declaration of the child.
 // 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f88;
+// 5f89: a cast to an integral type has that type's sign (§6.24.1, §11.8.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f89;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -963,7 +964,8 @@ macro_rules! write_sig {
 // §14.13, §7.4: a block that reads an element of an array clocking input depends on its sample.
 // RangeSelect carries the declared element width (§11.5.1).
 // §7.4.6: keep indexed packed stores within the selected field.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TC";
+// §6.24.1, §11.8.1: a cast to an integral type has that type's sign.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TD";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1060,6 +1062,7 @@ mod process_control;
 mod process_scopes;
 mod processes;
 mod profiling;
+mod pure_code;
 mod self_latch;
 mod sens_check;
 mod seq_instances;
@@ -1775,6 +1778,10 @@ pub struct Simulator {
     /// edge-detect the clock signal each loop iteration; `pending`
     /// queues consequents deferred by `|=>` or `##N`.
     sva_sites: Vec<SvaClockedSite>,
+    /// `[PROF] pure_exprs`: the compiled booleans of concurrent
+    /// assertions (see `pure_code`).
+    #[serde(skip)]
+    pure_stats: pure_code::PureStats,
     /// §16.9.5 (#1717): for each sequence-monitor site (`kind == 3`), the
     /// canonical event name its match fires (`fire_named_event`), keyed by
     /// the site's `stat_key`. Not saved: monitors re-register on restore.
