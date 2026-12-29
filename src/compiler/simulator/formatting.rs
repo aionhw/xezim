@@ -598,8 +598,9 @@ impl Simulator {
         out
     }
 
-    /// §21.2.1.4 `%z`: the 4-state data as raw little-endian bytes — for each
-    /// 32-bit word, the bval (x/z mask) word then the aval word. VPI encoding:
+    /// §21.2.1.2 `%z`: the 4-state data as raw little-endian bytes — for each
+    /// 32-bit word, the aval word then the bval (x/z mask) word, as in an
+    /// `s_vpi_vecval` (§38.15). VPI encoding:
     /// 0=(a0,b0), 1=(a1,b0), z=(a0,b1), x=(a1,b1).
     pub(super) fn unformatted_4state(bin: &str) -> String {
         let bits: Vec<char> = bin.chars().rev().collect(); // LSB first
@@ -624,8 +625,8 @@ impl Simulator {
                     out.push(byte as char);
                 }
             };
-            word_bytes(false, &mut out); // bval word
             word_bytes(true, &mut out); // aval word
+            word_bytes(false, &mut out); // bval word
         }
         out
     }

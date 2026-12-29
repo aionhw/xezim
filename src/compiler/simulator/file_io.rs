@@ -43,7 +43,12 @@ fn update_file_error<T>(errors: &mut HashMap<i32, (i32, String)>, fd: i32, resul
 /// File input advances only as far as the current directive requires. A
 /// nonmatching byte stays available to subsequent scans and other file reads.
 enum ScanInput<'a> {
-    Text(std::iter::Peekable<std::str::Chars<'a>>),
+    Text {
+        chars: std::iter::Peekable<std::str::Chars<'a>>,
+        /// Bytes of a character past Latin-1 that a `%u`/`%z` read has
+        /// partly consumed; they stay ahead of the remaining text.
+        pending: std::collections::VecDeque<u8>,
+    },
     File(ScanFile),
 }
 
@@ -55,7 +60,17 @@ struct ScanFile {
 impl ScanInput<'_> {
     fn take_if(&mut self, sim: &mut Simulator, accept: impl FnOnce(char) -> bool) -> Option<char> {
         match self {
-            Self::Text(chars) => chars.next_if(|&c| accept(c)),
+            Self::Text { chars, pending } => {
+                if let Some(&b) = pending.front() {
+                    let c = char::from(b);
+                    if accept(c) {
+                        pending.pop_front();
+                        return Some(c);
+                    }
+                    return None;
+                }
+                chars.next_if(|&c| accept(c))
+            }
             Self::File(file) => {
                 let mut byte = [0];
                 let fd = file.fd;
@@ -87,8 +102,44 @@ impl ScanInput<'_> {
     /// read that meets it (`Simulator::file_eof`).
     fn text_at_end(&mut self) -> bool {
         match self {
-            Self::Text(chars) => chars.peek().is_none(),
+            Self::Text { chars, pending } => pending.is_empty() && chars.peek().is_none(),
             Self::File(_) => false,
+        }
+    }
+
+    /// One raw byte for a `%u`/`%z` conversion (§21.3.4.3): binary data
+    /// is not whitespace-skipped and a NUL byte is data, not a terminator.
+    /// Text bytes follow the simulator's Latin-1 string convention.
+    fn take_byte(&mut self, sim: &mut Simulator) -> Option<u8> {
+        match self {
+            Self::Text { chars, pending } => {
+                if let Some(b) = pending.pop_front() {
+                    return Some(b);
+                }
+                let c = chars.next()?;
+                if (c as u32) <= 0xff {
+                    Some(c as u8)
+                } else {
+                    let mut tmp = [0u8; 4];
+                    let bytes = c.encode_utf8(&mut tmp).as_bytes().to_vec();
+                    pending.extend(&bytes[1..]);
+                    Some(bytes[0])
+                }
+            }
+            Self::File(file) => {
+                let mut byte = [0];
+                let fd = file.fd;
+                if file.failed && sim.ungetc_buf.get(&fd).is_some_and(|b| !b.is_empty()) {
+                    file.failed = false;
+                }
+                if sim.fread_bytes(fd, &mut byte) == 0 {
+                    if sim.file_errors.contains_key(&fd) {
+                        file.failed = true;
+                    }
+                    return None;
+                }
+                Some(byte[0])
+            }
         }
     }
 
@@ -418,7 +469,91 @@ impl Simulator {
     /// conversions to `outs` in order (C-scanf semantics — stops at the
     /// first mismatch). Returns the number of conversions assigned.
     pub(super) fn sv_sscanf(&mut self, src: &str, fmt: &str, outs: &[Expression]) -> i64 {
-        self.scan_format(&mut ScanInput::Text(src.chars().peekable()), fmt, outs)
+        self.scan_format(
+            &mut ScanInput::Text {
+                chars: src.chars().peekable(),
+                pending: std::collections::VecDeque::new(),
+            },
+            fmt,
+            outs,
+        )
+    }
+
+    /// §21.3.4.3 `$sscanf(str, format, args)`: `str` may be integral,
+    /// an unpacked array of byte, or string; the format may be string,
+    /// string-typed or integral. If either contains unknown (x/z) bits
+    /// the function returns EOF (-1) without assigning.
+    pub(super) fn sscanf_impl(&mut self, args: &[Expression]) -> i64 {
+        if args.len() < 2 {
+            return 0;
+        }
+        let Some(src) = self.sscanf_source_text(&args[0]) else {
+            return -1;
+        };
+        let fmt = if let ExprKind::StringLiteral(f) = &args[1].kind {
+            f.clone()
+        } else {
+            let v = self.eval_expr(&args[1]);
+            if v.has_xz() {
+                return -1;
+            }
+            v.to_sv_string()
+        };
+        self.sv_sscanf(&src, &fmt, &args[2..])
+    }
+
+    /// The `$sscanf` source as text, or `None` when it carries x/z bits.
+    /// An unpacked array of byte reads in declared (left-to-right)
+    /// order; its NUL elements are white space to the scan (§21.3.4.3),
+    /// which the text form preserves.
+    fn sscanf_source_text(&mut self, arg: &Expression) -> Option<String> {
+        if let ExprKind::StringLiteral(t) = &arg.kind {
+            return Some(t.clone());
+        }
+        if let Some(name) = self.array_operand_name(arg) {
+            let elem_w = self
+                .array_bounds_opt(&name)
+                .map(|(_, _, w)| w)
+                .or_else(|| self.width_get(&name));
+            if elem_w == Some(8) {
+                let indices: Vec<i64> = if self.has_dynamic_array(&name) {
+                    (0..self.get_queue_size(&name) as i64).collect()
+                } else if let Some(&(left, right)) = self
+                    .unpacked_decl_dims_opt(&name)
+                    .and_then(|d| d.first())
+                {
+                    if left <= right {
+                        (left..=right).collect()
+                    } else {
+                        (right..=left).rev().collect()
+                    }
+                } else if let Some((lo, hi, _)) = self.array_bounds_opt(&name) {
+                    if self.is_descending_array(&name) {
+                        (lo..=hi).rev().collect()
+                    } else {
+                        (lo..=hi).collect()
+                    }
+                } else {
+                    Vec::new()
+                };
+                let mut text = String::with_capacity(indices.len());
+                for i in indices {
+                    let v = self
+                        .get_signal_value_by_name(&format!("{name}[{i}]"))
+                        .unwrap_or_else(|| Value::zero(8));
+                    if v.has_xz() {
+                        return None;
+                    }
+                    text.push(char::from(v.to_u64().unwrap_or(0) as u8));
+                }
+                return Some(text);
+            }
+        }
+        let v = self.eval_expr(arg);
+        if v.has_xz() {
+            return None;
+        }
+        Some(v.to_sv_string())
     }
 
     fn scale_scanned_time(&self, raw: f64) -> f64 {
@@ -470,7 +605,10 @@ impl Simulator {
                 // display-side meaning of `%0d` (§21.2.1.3).
                 let w: usize = width.parse().ok().filter(|&n| n != 0).unwrap_or(usize::MAX);
                 let Some(spec) = fi.next() else { break };
-                if spec != 'c' {
+                // §21.3.4.3: leading white space is ignored for every
+                // descriptor except %c; %u/%z transfer raw binary data,
+                // whose leading bytes may themselves be white space.
+                if !matches!(spec, 'c' | 'u' | 'U' | 'z' | 'Z') {
                     input.skip_whitespace(self);
                 }
                 text_ended = input.text_at_end();
@@ -588,6 +726,60 @@ impl Simulator {
                             v = Self::negate_twos_complement(v);
                         } else {
                             v.is_signed = signed;
+                        }
+                        v
+                    }
+                    'u' | 'U' | 'z' | 'Z' => {
+                        // §21.3.4.3 Table 21-8: %u transfers the 2-value
+                        // binary representation and %z the 4-value
+                        // (vecval) representation, in 32-bit units with
+                        // the LSB word first (§21.2.1.2), native endian.
+                        // A vecval word is aval then bval (§38.15).
+                        let dest_width = outs
+                            .get(assigned)
+                            .filter(|_| !suppress)
+                            .map_or(32, |out| self.infer_lhs_width(out).max(1));
+                        let words = (dest_width as usize).div_ceil(32);
+                        let nbytes = words * if matches!(spec, 'u' | 'U') { 4 } else { 8 };
+                        let mut bytes = Vec::with_capacity(nbytes);
+                        for _ in 0..nbytes {
+                            match input.take_byte(self) {
+                                Some(b) => bytes.push(b),
+                                None => break,
+                            }
+                        }
+                        if bytes.len() < nbytes {
+                            // EOF inside the binary field: an input
+                            // failure, not a partial assignment.
+                            text_ended = true;
+                            break;
+                        }
+                        let mut v = Value::zero(dest_width);
+                        for word in 0..words {
+                            for bit in 0..32usize {
+                                let idx = word * 32 + bit;
+                                if idx >= dest_width as usize {
+                                    break;
+                                }
+                                let byte_at = |off: usize| {
+                                    (bytes[off + bit / 8] >> (bit % 8)) & 1 == 1
+                                };
+                                let logic = if matches!(spec, 'u' | 'U') {
+                                    if byte_at(word * 4) {
+                                        super::value::LogicBit::One
+                                    } else {
+                                        super::value::LogicBit::Zero
+                                    }
+                                } else {
+                                    match (byte_at(word * 8), byte_at(word * 8 + 4)) {
+                                        (false, false) => super::value::LogicBit::Zero,
+                                        (true, false) => super::value::LogicBit::One,
+                                        (false, true) => super::value::LogicBit::Z,
+                                        (true, true) => super::value::LogicBit::X,
+                                    }
+                                };
+                                v.set_bit(idx, logic);
+                            }
                         }
                         v
                     }

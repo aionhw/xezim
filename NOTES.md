@@ -91,6 +91,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A `default disable iff` extends to assertions in nested
   module declarations, with its signals resolving in the declaring scope
   (§16.15). Child instances keep their own defaults.
+- **Correctness** — `%u`/`%z` scan unformatted binary/vecval data in
+  `$fscanf`/`$sscanf`; `$sscanf` returns -1 on empty or x/z-bearing
+  input and accepts an unpacked byte-array source (§21.3.4.3). `%z`
+  writes each vecval word aval-first, as `s_vpi_vecval` lays it out
+  (§21.2.1.2, §38.15).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs

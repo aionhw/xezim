@@ -1310,19 +1310,7 @@ impl Simulator {
                 self.vcd_limit = args.first().and_then(|a| self.eval_expr(a).to_u64());
             }
             "$sscanf" => {
-                if args.len() >= 2 {
-                    let src_str = if let ExprKind::StringLiteral(t) = &args[0].kind {
-                        t.clone()
-                    } else {
-                        self.eval_expr(&args[0]).to_sv_string()
-                    };
-                    let fmt = if let ExprKind::StringLiteral(f) = &args[1].kind {
-                        f.clone()
-                    } else {
-                        self.eval_expr(&args[1]).to_sv_string()
-                    };
-                    let _ = self.sv_sscanf(&src_str, &fmt, &args[2..]);
-                }
+                let _ = self.sscanf_impl(args);
             }
             // §20.15 stochastic-analysis tasks. All four write an output status
             // code (Table 20-11) to their last argument; `$q_remove`/
@@ -4724,9 +4712,9 @@ impl Simulator {
                                         ));
                                     }
                                     'z' | 'Z' => {
-                                        // §21.2.1.4: unformatted 4-state dump —
-                                        // per 32-bit word the bval (x/z mask)
-                                        // word then the aval word, little-endian.
+                                        // §21.2.1.2: unformatted 4-state dump —
+                                        // per 32-bit word the aval word then
+                                        // the bval (x/z mask) word, little-endian.
                                         result.push_str(&Self::unformatted_4state(
                                             &v.to_bin_string(),
                                         ));
