@@ -550,14 +550,25 @@ impl Simulator {
     /// array; contested package variables likewise get their own `pkg::name`
     /// storage. `None` when the qualified spelling names no collection
     /// (ordinary package variables hoist bare as before).
+    ///
+    /// #2852: a PACKED parameter with recorded geometry (`packed_full_dims`)
+    /// or an element field layout (`packed_struct_fields`) is likewise a
+    /// qualified object — its element/member selects slice the flat vector,
+    /// so they need the qualified registration to survive resolution. Without
+    /// it `p::P[i]` / `p::P[i].f` stripped to the bare name and bound to a
+    /// same-named local or hoisted signal in the using scope. A scalar packed
+    /// param records neither table and still hoists bare, as before.
     pub(super) fn pkg_qual_collection_key(&self, pkg: &str, leaf: &str) -> Option<String> {
         let q = format!("{}::{}", pkg, leaf);
         (self.has_array_entry(&q)
             || self.has_array_2d_or_nd(&q)
             || self.has_dynamic_array(&q)
-            || self.has_assoc_entry(&q))
+            || self.has_assoc_entry(&q)
+            || self.module.packed_full_dims.contains_key(&q)
+            || self.module.packed_struct_fields.contains_key(&q))
         .then_some(q)
     }
+
 
     pub(super) fn resolve_hier_name<'h>(
         &self,

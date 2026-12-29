@@ -1391,3 +1391,21 @@ fn issue_1997_deferred_assertion_scheduling() {
         bad.join("\n")
     );
 }
+
+
+/// #2852 (+ cousins): an *indexed* read of a package- or class-qualified
+/// packed parameter (`p::P[i]`, `p::P[i].f`, `p::P[i][b+:w]`, `C::CP[1].f`, …)
+/// must keep its qualifier — the resolver must not strip the prefix to a bare
+/// name that then binds to a same-named local, an imported name, another
+/// package's item, another module's local, or nothing. Whole-array reads,
+/// scalar reads, and the unshadowed controls already worked; the reporters'
+/// 282-check matrix pairs every broken shape with its control.
+#[test]
+fn pkg_qualified_packed_param_2852() {
+    let msgs = outputs(
+        include_str!("../issue_cases/pkg_qualified_packed_param_2852.sv"),
+        100_000,
+    );
+    assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{msgs:?}");
+}
