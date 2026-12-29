@@ -815,6 +815,87 @@ impl Simulator {
         clear_file_error_in(&mut self.file_errors, fd);
     }
 
+    fn bad_file_descriptor(&mut self, fd: i32) {
+        let (code, message) = BAD_FILE_DESCRIPTOR;
+        self.file_errors.insert(fd, (code, message.into()));
+    }
+
+    /// §21.3.5: `$ftell` returns the logical position (pushed-back bytes
+    /// are still unread, so they lie before it), or EOF (-1) on error,
+    /// with `$ferror` reporting the cause. A closed or never-opened
+    /// descriptor is an error, not position 0.
+    pub(super) fn ftell_impl(&mut self, fd: i32) -> i64 {
+        use std::io::Seek;
+        let pushback = self.ungetc_buf.get(&fd).map_or(0, Vec::len) as u64;
+        let Some(f) = self.file_handles.get_mut(&fd) else {
+            self.bad_file_descriptor(fd);
+            return -1;
+        };
+        let result = f.stream_position();
+        match self.file_io_result(fd, result) {
+            Some(pos) => pos.saturating_sub(pushback) as i64,
+            None => -1,
+        }
+    }
+
+    /// §21.3.5: `$fseek(fd, offset, operation)` sets the position to
+    /// `offset` bytes from the beginning (0), the current position (1)
+    /// or EOF (2); `offset` is signed, so a negative offset backs up.
+    /// Returns 0, or -1 on error (a bad descriptor, an operation other
+    /// than 0/1/2, or a resulting position before the beginning), with
+    /// `$ferror` reporting the cause. Repositioning cancels `$ungetc`.
+    /// `$fseek`/`$rewind` argument form shared by the function and task
+    /// spellings. The offset converts to a signed 32-bit `integer`
+    /// (§21.3.5), so an unsigned 32-bit pattern with the top bit set is
+    /// still a negative offset.
+    pub(super) fn fseek_args_impl(&mut self, args: &[Expression], rewind: bool) -> i64 {
+        let fd = args
+            .first()
+            .map(|a| self.eval_file_handle_arg(a))
+            .unwrap_or(0);
+        if rewind {
+            return self.fseek_impl(fd, 0, 0);
+        }
+        let off = args.get(1).map_or(0, |a| {
+            let v = self.eval_expr(a);
+            if v.width <= 32 {
+                i64::from(v.to_u64().unwrap_or(0) as u32 as i32)
+            } else {
+                v.to_i64().unwrap_or(0)
+            }
+        });
+        let whence = args
+            .get(2)
+            .map(|a| self.eval_expr(a).to_u64().unwrap_or(0))
+            .unwrap_or(0);
+        self.fseek_impl(fd, off, whence)
+    }
+
+    pub(super) fn fseek_impl(&mut self, fd: i32, offset: i64, operation: u64) -> i64 {
+        use std::io::{Seek, SeekFrom};
+        let from = match operation {
+            0 if offset >= 0 => SeekFrom::Start(offset as u64),
+            1 => SeekFrom::Current(offset),
+            2 => SeekFrom::End(offset),
+            _ => {
+                let (code, message) = (22, "Invalid argument");
+                self.file_errors.insert(fd, (code, message.into()));
+                return -1;
+            }
+        };
+        let Some(f) = self.file_handles.get_mut(&fd) else {
+            self.bad_file_descriptor(fd);
+            return -1;
+        };
+        let result = f.seek(from);
+        if self.file_io_result(fd, result).is_none() {
+            return -1;
+        }
+        self.file_eof.remove(&fd);
+        self.ungetc_buf.remove(&fd);
+        0
+    }
+
     pub(super) fn ferror_impl(&mut self, args: &[Expression]) -> Value {
         let raw = args
             .first()

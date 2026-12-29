@@ -843,46 +843,8 @@ impl Simulator {
                     .unwrap_or(0);
                 self.flush_channels(raw);
             }
-            "$fseek" => {
-                use std::io::{Seek, SeekFrom};
-                let fd = args
-                    .first()
-                    .map(|a| self.eval_file_handle_arg(a))
-                    .unwrap_or(0);
-                let off = args
-                    .get(1)
-                    .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as i64)
-                    .unwrap_or(0);
-                let whence = args
-                    .get(2)
-                    .map(|a| self.eval_expr(a).to_u64().unwrap_or(0))
-                    .unwrap_or(0);
-                let from = match whence {
-                    1 => SeekFrom::Current(off),
-                    2 => SeekFrom::End(off),
-                    _ => SeekFrom::Start(off as u64),
-                };
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let result = f.seek(from);
-                    self.file_io_result(fd, result);
-                    self.file_eof.remove(&fd);
-                    // Seeking discards pushed-back characters (§21.3.4.1
-                    // NOTE: "$fseek might erase any pushed back characters").
-                    self.ungetc_buf.remove(&fd);
-                }
-            }
-            "$rewind" => {
-                use std::io::{Seek, SeekFrom};
-                let fd = args
-                    .first()
-                    .map(|a| self.eval_file_handle_arg(a))
-                    .unwrap_or(0);
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let result = f.seek(SeekFrom::Start(0));
-                    self.file_io_result(fd, result);
-                    self.file_eof.remove(&fd);
-                    self.ungetc_buf.remove(&fd);
-                }
+            "$fseek" | "$rewind" => {
+                let _ = self.fseek_args_impl(args, name == "$rewind");
             }
             "$ungetc" => {
                 let ch = args
