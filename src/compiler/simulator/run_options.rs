@@ -145,6 +145,29 @@ pub fn relax_format_zero_pad() -> bool {
         })
 }
 
+/// §7.3.2/§11.9: reading or dot-writing a member of a tagged union when a
+/// different member is the current tag is a run-time error. The reference
+/// simulators report it as a (suppressible) error rather than aborting, and
+/// Questa suppresses the equivalent `(vsim-8011)` with its severity control.
+/// `--relax-tagged-member` (or `XEZIM_RELAX_TAGGED_MEMBER=1`) downgrades
+/// that runtime tag-check to a non-fatal warning (the write takes effect,
+/// switching the active member) so existing designs that dot-write a tagged
+/// member can proceed without editing source.
+static RELAX_TAGGED_MEMBER: AtomicBool = AtomicBool::new(false);
+
+pub fn set_relax_tagged_member(enabled: bool) {
+    RELAX_TAGGED_MEMBER.store(enabled, Ordering::Relaxed);
+}
+
+/// `--relax-tagged-member` or `XEZIM_RELAX_TAGGED_MEMBER=1`.
+pub fn relax_tagged_member() -> bool {
+    static ENV: OnceLock<bool> = OnceLock::new();
+    RELAX_TAGGED_MEMBER.load(Ordering::Relaxed)
+        || *ENV.get_or_init(|| {
+            std::env::var("XEZIM_RELAX_TAGGED_MEMBER").is_ok_and(|v| v == "1")
+        })
+}
+
 /// XTrace header knobs that only the CLI sets: `--xtrace-profile` (the §6.5
 /// `@profile` token) and `--xtrace-compress` (the §6.8 `@compression` token).
 ///

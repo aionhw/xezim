@@ -81,6 +81,7 @@ how to use them together, see the [user guide](user-guide.md).
 | `--relax-duplicate-decls` | Ignore a second declaration of a name in a task, function, class method or `begin`/`fork` block, keeping the first's type and initializer (§3.13), with a warning — for sources written against tools that accept it |
 | `--relax-enum-no-base` | Read `enum [N:0] {...}`, a packed dimension with no base type, as `enum bit [N:0]` (§6.19), with a warning — for sources written against tools that accept it |
 | `--relax-static-const` | Read `static const` / `automatic const` in a task, function or block as `const static` (§6.20.6), with a warning — for sources written against tools that accept it |
+| `--relax-tagged-member` | Downgrade the run-time tag-mismatch error when a tagged-union member is read or dot-written out of tag (IEEE 1800-2023 §7.3.2, §11.9) to a warning, so the write takes effect and the run continues — reference tools report the same error as suppressible rather than aborting. Same as `XEZIM_RELAX_TAGGED_MEMBER=1` |
 | `--relax-event-this` | Read `@this.ev` without parentheses as `@(this.ev)` (§9.4.2), with a warning — for sources written against tools that accept it |
 | `--relax-casex-inside` | Read `casex (e) inside` and `casez (e) inside` as `case (e) inside` (§12.5.4), with a warning — for sources written against tools that accept it |
 | `--relax-macro-space` | Read white space between a backtick and a macro or directive name (`` ` NAME ``) as none (§22.5.1), with a warning — for sources written against tools that accept it |
@@ -143,6 +144,7 @@ unless noted.
 | `XEZIM_RELAX_DUPLICATE_DECLS=1` | Same as `--relax-duplicate-decls` |
 | `XEZIM_RELAX_ENUM_NO_BASE=1` | Same as `--relax-enum-no-base` |
 | `XEZIM_RELAX_STATIC_CONST=1` | Same as `--relax-static-const` |
+| `XEZIM_RELAX_TAGGED_MEMBER=1` | Same as `--relax-tagged-member` |
 | `XEZIM_RELAX_EVENT_THIS=1` | Same as `--relax-event-this` |
 | `XEZIM_RELAX_CASEX_INSIDE=1` | Same as `--relax-casex-inside` |
 | `XEZIM_RELAX_MACRO_SPACE=1` | Same as `--relax-macro-space` |

@@ -5600,7 +5600,6 @@ fn check_tagged_legality<'a>(
         stmts: &'b [Statement],
         local_tds: &mut HashMap<&'b str, &'b DataType>,
         var_types: &mut HashMap<&'b str, (&'b DataType, usize)>,
-        tagged_written_vars: &HashSet<&'b str>,
         ctx: Ctx<'b, 'b>,
         errs: &mut Vec<String>,
     ) {
@@ -5625,122 +5624,8 @@ fn check_tagged_legality<'a>(
                         var_types.insert(v.name.name.as_str(), (data_type, v.dimensions.len()));
                     }
                 }
-                _ => check_stmt(s, local_tds, var_types, tagged_written_vars, ctx, errs),
+                _ => check_stmt(s, local_tds, var_types, ctx, errs),
             }
-        }
-    }
-
-    fn check_tagged_member_write<'b>(
-        lvalue: &'b Expression,
-        local_tds: &HashMap<&'b str, &'b DataType>,
-        var_types: &HashMap<&'b str, (&'b DataType, usize)>,
-        tagged_written_vars: Option<&HashSet<&'b str>>,
-        ctx: Ctx<'b, 'b>,
-        errs: &mut Vec<String>,
-    ) {
-        let mut cur = lvalue;
-        loop {
-            match &cur.kind {
-                ExprKind::Paren(inner) | ExprKind::Index { expr: inner, .. } => cur = inner,
-                ExprKind::RangeSelect(rs) => cur = &rs.expr,
-                _ => break,
-            }
-        }
-        let base_var: Option<&str> = match &cur.kind {
-            ExprKind::MemberAccess(ma) => {
-                let mut b = ma.expr.as_ref();
-                loop {
-                    match &b.kind {
-                        ExprKind::Paren(inner) | ExprKind::Index { expr: inner, .. } => b = inner,
-                        _ => break,
-                    }
-                }
-                match &b.kind {
-                    ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
-                        Some(h.path[0].name.name.as_str())
-                    }
-                    _ => None,
-                }
-            }
-            ExprKind::Ident(h) if h.root.is_none() && h.path.len() >= 2 => {
-                Some(h.path[0].name.name.as_str())
-            }
-            _ => None,
-        };
-        if let Some(name) = base_var
-            && tagged_written_vars.is_none_or(|set| !set.contains(name))
-            && let Some((dt, _)) = var_types.get(name)
-            && resolve_tagged_union(dt, local_tds, ctx).is_some()
-        {
-            errs.push(xezim_core::elaborate::span_error_of(
-                ctx.elab,
-                lvalue.span,
-                ctx.owner,
-                "cannot assign directly to a member of a tagged union (LRM §7.3.2)",
-            ));
-        }
-    }
-
-    fn expr_has_tagged_value(e: &Expression) -> bool {
-        let mut found = false;
-        for_each_expr(e, &mut |sub| {
-            if matches!(sub.kind, ExprKind::Tagged(_)) {
-                found = true;
-            }
-        });
-        found
-    }
-
-    fn collect_tagged_written_vars_stmt<'b>(s: &'b Statement, out: &mut HashSet<&'b str>) {
-        match &s.kind {
-            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                for st in stmts {
-                    collect_tagged_written_vars_stmt(st, out);
-                }
-            }
-            StatementKind::VarDecl { declarators, .. } => {
-                for v in declarators {
-                    if let Some(init) = &v.init
-                        && expr_has_tagged_value(init)
-                    {
-                        out.insert(v.name.name.as_str());
-                    }
-                }
-            }
-            StatementKind::BlockingAssign { lvalue, rvalue }
-            | StatementKind::NonblockingAssign { lvalue, rvalue, .. } => {
-                if expr_has_tagged_value(rvalue)
-                    && let ExprKind::Ident(h) = &lvalue.kind
-                    && h.root.is_none()
-                    && h.path.len() == 1
-                {
-                    out.insert(h.path[0].name.name.as_str());
-                }
-            }
-            StatementKind::If {
-                then_stmt,
-                else_stmt,
-                ..
-            } => {
-                collect_tagged_written_vars_stmt(then_stmt, out);
-                if let Some(e) = else_stmt {
-                    collect_tagged_written_vars_stmt(e, out);
-                }
-            }
-            StatementKind::Case { items, .. } => {
-                for it in items {
-                    collect_tagged_written_vars_stmt(&it.stmt, out);
-                }
-            }
-            StatementKind::For { body, .. }
-            | StatementKind::While { body, .. }
-            | StatementKind::DoWhile { body, .. }
-            | StatementKind::Repeat { body, .. }
-            | StatementKind::Forever { body }
-            | StatementKind::Foreach { body, .. }
-            | StatementKind::TimingControl { stmt: body, .. }
-            | StatementKind::Wait { stmt: body, .. } => collect_tagged_written_vars_stmt(body, out),
-            _ => {}
         }
     }
 
@@ -5748,7 +5633,6 @@ fn check_tagged_legality<'a>(
         stmt: &'b Statement,
         local_tds: &HashMap<&'b str, &'b DataType>,
         var_types: &HashMap<&'b str, (&'b DataType, usize)>,
-        tagged_written_vars: &HashSet<&'b str>,
         ctx: Ctx<'b, 'b>,
         errs: &mut Vec<String>,
     ) {
@@ -5756,24 +5640,9 @@ fn check_tagged_legality<'a>(
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
                 let mut blk_tds = local_tds.clone();
                 let mut blk_vars = var_types.clone();
-                check_stmt_list(
-                    stmts,
-                    &mut blk_tds,
-                    &mut blk_vars,
-                    tagged_written_vars,
-                    ctx,
-                    errs,
-                );
+                check_stmt_list(stmts, &mut blk_tds, &mut blk_vars, ctx, errs);
             }
             StatementKind::BlockingAssign { lvalue, rvalue } => {
-                check_tagged_member_write(
-                    lvalue,
-                    local_tds,
-                    var_types,
-                    Some(tagged_written_vars),
-                    ctx,
-                    errs,
-                );
                 scan_expr_untyped(lvalue, local_tds, var_types, ctx, errs);
                 if let Some(ty) = lvalue_type(lvalue, var_types) {
                     check_expr_with_context(rvalue, ty, local_tds, var_types, ctx, errs);
@@ -5786,7 +5655,6 @@ fn check_tagged_legality<'a>(
                 rvalue,
                 delay,
             } => {
-                check_tagged_member_write(lvalue, local_tds, var_types, None, ctx, errs);
                 scan_expr_untyped(lvalue, local_tds, var_types, ctx, errs);
                 if let Some(ty) = lvalue_type(lvalue, var_types) {
                     check_expr_with_context(rvalue, ty, local_tds, var_types, ctx, errs);
@@ -5807,15 +5675,15 @@ fn check_tagged_legality<'a>(
                 ..
             } => {
                 scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
-                check_stmt(then_stmt, local_tds, var_types, tagged_written_vars, ctx, errs);
+                check_stmt(then_stmt, local_tds, var_types, ctx, errs);
                 if let Some(e) = else_stmt {
-                    check_stmt(e, local_tds, var_types, tagged_written_vars, ctx, errs);
+                    check_stmt(e, local_tds, var_types, ctx, errs);
                 }
             }
             StatementKind::Case { expr, items, .. } => {
                 scan_expr_untyped(expr, local_tds, var_types, ctx, errs);
                 for it in items {
-                    check_stmt(&it.stmt, local_tds, var_types, tagged_written_vars, ctx, errs);
+                    check_stmt(&it.stmt, local_tds, var_types, ctx, errs);
                 }
             }
             StatementKind::For {
@@ -5830,30 +5698,30 @@ fn check_tagged_legality<'a>(
                 for s in step {
                     scan_expr_untyped(s, local_tds, var_types, ctx, errs);
                 }
-                check_stmt(body, local_tds, var_types, tagged_written_vars, ctx, errs);
+                check_stmt(body, local_tds, var_types, ctx, errs);
             }
             StatementKind::While { condition, body }
             | StatementKind::DoWhile { body, condition } => {
                 scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
-                check_stmt(body, local_tds, var_types, tagged_written_vars, ctx, errs);
+                check_stmt(body, local_tds, var_types, ctx, errs);
             }
             StatementKind::Repeat { count, body } => {
                 scan_expr_untyped(count, local_tds, var_types, ctx, errs);
-                check_stmt(body, local_tds, var_types, tagged_written_vars, ctx, errs);
+                check_stmt(body, local_tds, var_types, ctx, errs);
             }
             StatementKind::Forever { body } => {
-                check_stmt(body, local_tds, var_types, tagged_written_vars, ctx, errs);
+                check_stmt(body, local_tds, var_types, ctx, errs);
             }
             StatementKind::Foreach { array, body, .. } => {
                 scan_expr_untyped(array, local_tds, var_types, ctx, errs);
-                check_stmt(body, local_tds, var_types, tagged_written_vars, ctx, errs);
+                check_stmt(body, local_tds, var_types, ctx, errs);
             }
             StatementKind::TimingControl { stmt, .. } => {
-                check_stmt(stmt, local_tds, var_types, tagged_written_vars, ctx, errs);
+                check_stmt(stmt, local_tds, var_types, ctx, errs);
             }
             StatementKind::Wait { condition, stmt } => {
                 scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
-                check_stmt(stmt, local_tds, var_types, tagged_written_vars, ctx, errs);
+                check_stmt(stmt, local_tds, var_types, ctx, errs);
             }
             StatementKind::Return(Some(e)) => {
                 scan_expr_untyped(e, local_tds, var_types, ctx, errs);
@@ -5870,7 +5738,6 @@ fn check_tagged_legality<'a>(
     };
     let mut local_tds: HashMap<&str, &DataType> = HashMap::default();
     let mut var_types: HashMap<&str, (&DataType, usize)> = HashMap::default();
-    let mut tagged_written_vars: HashSet<&str> = HashSet::default();
     for item in items {
         match item {
             ModuleItem::TypedefDeclaration(t) => {
@@ -5878,33 +5745,9 @@ fn check_tagged_legality<'a>(
             }
             ModuleItem::DataDeclaration(d) => {
                 for v in &d.declarators {
-                    if let Some(init) = &v.init
-                        && expr_has_tagged_value(init)
-                    {
-                        tagged_written_vars.insert(v.name.name.as_str());
-                    }
                     var_types
                         .entry(v.name.name.as_str())
                         .or_insert((&d.data_type, v.dimensions.len()));
-                }
-            }
-            ModuleItem::InitialConstruct(i) => {
-                collect_tagged_written_vars_stmt(&i.stmt, &mut tagged_written_vars);
-            }
-            ModuleItem::AlwaysConstruct(a) => {
-                collect_tagged_written_vars_stmt(&a.stmt, &mut tagged_written_vars);
-            }
-            ModuleItem::FinalConstruct(fc) => {
-                collect_tagged_written_vars_stmt(&fc.stmt, &mut tagged_written_vars);
-            }
-            ModuleItem::FunctionDeclaration(func) => {
-                for s in &func.items {
-                    collect_tagged_written_vars_stmt(s, &mut tagged_written_vars);
-                }
-            }
-            ModuleItem::TaskDeclaration(task) => {
-                for s in &task.items {
-                    collect_tagged_written_vars_stmt(s, &mut tagged_written_vars);
                 }
             }
             _ => {}
@@ -5933,7 +5776,6 @@ fn check_tagged_legality<'a>(
             }
             ModuleItem::ContinuousAssign(ca) => {
                 for (l, r) in &ca.assignments {
-                    check_tagged_member_write(l, &local_tds, &var_types, None, ctx, errs);
                     scan_expr_untyped(l, &local_tds, &var_types, ctx, errs);
                     if let Some(ty) = lvalue_type(l, &var_types) {
                         check_expr_with_context(r, ty, &local_tds, &var_types, ctx, errs);
@@ -5943,13 +5785,13 @@ fn check_tagged_legality<'a>(
                 }
             }
             ModuleItem::InitialConstruct(i) => {
-                check_stmt(&i.stmt, &local_tds, &var_types, &tagged_written_vars, ctx, errs);
+                check_stmt(&i.stmt, &local_tds, &var_types, ctx, errs);
             }
             ModuleItem::AlwaysConstruct(a) => {
-                check_stmt(&a.stmt, &local_tds, &var_types, &tagged_written_vars, ctx, errs);
+                check_stmt(&a.stmt, &local_tds, &var_types, ctx, errs);
             }
             ModuleItem::FinalConstruct(fc) => {
-                check_stmt(&fc.stmt, &local_tds, &var_types, &tagged_written_vars, ctx, errs);
+                check_stmt(&fc.stmt, &local_tds, &var_types, ctx, errs);
             }
             ModuleItem::FunctionDeclaration(func) => {
                 let mut fn_tds = local_tds.clone();
@@ -5957,14 +5799,7 @@ fn check_tagged_legality<'a>(
                 for p in &func.ports {
                     fn_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
                 }
-                check_stmt_list(
-                    &func.items,
-                    &mut fn_tds,
-                    &mut fn_vars,
-                    &tagged_written_vars,
-                    ctx,
-                    errs,
-                );
+                check_stmt_list(&func.items, &mut fn_tds, &mut fn_vars, ctx, errs);
             }
             ModuleItem::TaskDeclaration(task) => {
                 let mut t_tds = local_tds.clone();
@@ -5972,14 +5807,7 @@ fn check_tagged_legality<'a>(
                 for p in &task.ports {
                     t_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
                 }
-                check_stmt_list(
-                    &task.items,
-                    &mut t_tds,
-                    &mut t_vars,
-                    &tagged_written_vars,
-                    ctx,
-                    errs,
-                );
+                check_stmt_list(&task.items, &mut t_tds, &mut t_vars, ctx, errs);
             }
             _ => {}
         }

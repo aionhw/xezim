@@ -2268,16 +2268,24 @@ impl Simulator {
                 member,
                 active_tag
             );
-            self.emit_severity_text("Error", &body);
-            self.saw_fatal = true;
+            if relax_tagged_member() {
+                self.emit_severity_text("Warning", &body);
+            } else {
+                self.emit_severity_text("Error", &body);
+                self.saw_fatal = true;
+            }
         } else {
             let body = format!(
                 "Read of inactive tagged union member '{}.{}' (active member is '<uninitialized>')",
                 base.unwrap_or("<union>"),
                 member
             );
-            self.emit_severity_text("Error", &body);
-            self.saw_fatal = true;
+            if relax_tagged_member() {
+                self.emit_severity_text("Warning", &body);
+            } else {
+                self.emit_severity_text("Error", &body);
+                self.saw_fatal = true;
+            }
         }
         let (_, _, members) = self.tagged_layout(su);
         let mw = members
@@ -2367,8 +2375,10 @@ impl Simulator {
         member: &str,
         rhs: &Value,
     ) -> Option<Value> {
-        let (tag_w, max_w, _members) = self.tagged_layout(su);
-        if let Some((_, active_tag, mw, _mdt)) = self.decode_tagged_union_val(su, v, base) {
+        let (tag_w, max_w, members) = self.tagged_layout(su);
+        let tag_idx = members.iter().position(|(n, _, _)| n == member)?;
+        let mw: u32 = members[tag_idx].1;
+        if let Some((_, active_tag, _, _)) = self.decode_tagged_union_val(su, v, base) {
             if active_tag != member {
                 let body = format!(
                     "Write to inactive tagged union member '{}.{}' (active member is '{}')",
@@ -2376,39 +2386,60 @@ impl Simulator {
                     member,
                     active_tag
                 );
+                if relax_tagged_member() {
+                    self.emit_severity_text("Warning", &body);
+                    // Fall through: switch the active member to the written
+                    // member so the write takes effect and the run continues
+                    // (reference simulators keep running with the new value).
+                } else {
+                    self.emit_severity_text("Error", &body);
+                    self.saw_fatal = true;
+                    return None;
+                }
+            }
+        } else {
+            let body = format!(
+                "Write to inactive tagged union member '{}.{}' (active member is '<uninitialized>')",
+                base.unwrap_or("<union>"),
+                member
+            );
+            if relax_tagged_member() {
+                self.emit_severity_text("Warning", &body);
+            } else {
                 self.emit_severity_text("Error", &body);
                 self.saw_fatal = true;
                 return None;
             }
-            let total_w = (tag_w + max_w).max(1);
-            let mut out = v.clone();
-            if out.width < total_w {
-                out = out.resize(total_w);
-            }
-            if mw > 0 {
-                let mut fitted = if rhs.is_real {
-                    Value::from_u64(rhs.to_f64().to_bits(), 64).resize(mw)
-                } else {
-                    rhs.resize_for_assign(mw)
-                };
-                if fitted.width != mw {
-                    fitted = fitted.resize(mw);
-                }
-                out.copy_bits_from(0, &fitted, 0, mw as usize);
-            }
-            // The whole-union value carries the tag in its own bits, so a
-            // later decode (reads, NBA syncs, `b = a` copies) sees the same
-            // active member without needing the `active_union_tag` map.
-            return Some(out);
         }
-        let body = format!(
-            "Write to inactive tagged union member '{}.{}' (active member is '<uninitialized>')",
-            base.unwrap_or("<union>"),
-            member
-        );
-        self.emit_severity_text("Error", &body);
-        self.saw_fatal = true;
-        None
+        // Rebuild the whole-union value: payload LSB-aligned with the tag
+        // bits switched to the written member. When the tag already matched
+        // this rewrites its own index, which is a no-op; when relaxing a
+        // mismatch it moves the active member so later reads see the value.
+        let total_w = (tag_w + max_w).max(1);
+        let mut out = v.clone();
+        if out.width < total_w {
+            out = out.resize(total_w);
+        }
+        for b in 0..tag_w {
+            let bit = if ((tag_idx >> b) & 1) != 0 {
+                LogicBit::One
+            } else {
+                LogicBit::Zero
+            };
+            out.set_bit((max_w + b) as usize, bit);
+        }
+        if mw > 0 {
+            let mut fitted = if rhs.is_real {
+                Value::from_u64(rhs.to_f64().to_bits(), 64).resize(mw)
+            } else {
+                rhs.resize_for_assign(mw)
+            };
+            if fitted.width != mw {
+                fitted = fitted.resize(mw);
+            }
+            out.copy_bits_from(0, &fitted, 0, mw as usize);
+        }
+        return Some(out);
     }
 
     /// IEEE 1800-2023 §7.3.2/§11.9: a tagged union stores ONE member at a
@@ -2433,8 +2464,12 @@ impl Simulator {
                 "Read of inactive tagged union member '{}.{}' (active member is '{}')",
                 base, member, tag
             );
-            self.emit_severity_text("Error", &body);
-            self.saw_fatal = true;
+            if relax_tagged_member() {
+                self.emit_severity_text("Warning", &body);
+            } else {
+                self.emit_severity_text("Error", &body);
+                self.saw_fatal = true;
+            }
             Some(Value::new(w))
         }
     }
