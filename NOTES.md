@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- A specify module path into an `output logic` driven by a continuous
+  assignment or gate now delays the output (§30.4, §30.5); it was ignored.
+
 - **Performance** — Signal reads in RTL and memory models skip redundant
   function and class parameter lookups. Unqualified names still resolve
   in the active instance (§23.8).
