@@ -4972,6 +4972,7 @@ impl Simulator {
             Insn::ForeachKeys(..) => "ForeachKeys",
             Insn::ForeachNext(..) => "ForeachNext",
             Insn::RetCollection(..) => "RetCollection",
+            Insn::CopyLocalQueue(..) => "CopyLocalQueue",
             Insn::AssignPendingColl(..) => "AssignPendingColl",
             Insn::LoadConst(..) => "LoadConst",
             Insn::LoadSignal(..) => "LoadSignal",

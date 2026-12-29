@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — The bytecode compiler now handles static calls through
+  class typedefs, zero-argument calls on explicit specializations, scope
+  formatting with `%m`, local sequence copies into instance queues and
+  iteration over static string queues.
+
 - **Correctness** — Returning an unpacked struct directly from a class
   property preserves its scalar fields alongside collection members, including
   X and Z bits. Restoring a checkpoint keeps distinct captured values in

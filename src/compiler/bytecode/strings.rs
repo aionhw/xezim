@@ -348,10 +348,16 @@ impl<'a> BytecodeCompiler<'a> {
     /// Parse a `$sformatf` template into segments, or None when any piece
     /// falls outside the natively-supported subset (specs d/b/h/x/o/s/c and
     /// `%%`; optional `-` flag and numeric width; no `+`, no precision, no
-    /// t/p/m/u/z/e/f/g/v). The consumed-argument COUNT must be settled here
+    /// t/p/u/z/e/f/g/v). Only non-inlined method frames admit %m.
+    /// The consumed-argument COUNT must be settled here
     /// so the compile arm can match it against the actual list.
-    pub(super) fn parse_format_template(fmt: &str) -> Option<(Vec<FmtSeg>, usize)> {
-        Self::parse_format_template_with(fmt, false)
+    pub(super) fn parse_format_template(&self, fmt: &str) -> Option<(Vec<FmtSeg>, usize)> {
+        Self::parse_template_mode(
+            fmt,
+            false,
+            false,
+            self.method_mode && self.inlining_stack.is_empty(),
+        )
     }
 
     /// `parse_format_template`, and with `reals` also the real specs
@@ -363,10 +369,15 @@ impl<'a> BytecodeCompiler<'a> {
         fmt: &str,
         reals: bool,
     ) -> Option<(Vec<FmtSeg>, usize)> {
-        Self::parse_template_mode(fmt, reals, false)
+        Self::parse_template_mode(fmt, reals, false, false)
     }
 
-    fn parse_template_mode(fmt: &str, reals: bool, console: bool) -> Option<(Vec<FmtSeg>, usize)> {
+    fn parse_template_mode(
+        fmt: &str,
+        reals: bool,
+        console: bool,
+        scope: bool,
+    ) -> Option<(Vec<FmtSeg>, usize)> {
         let mut segs: Vec<FmtSeg> = Vec::new();
         let mut lit = String::new();
         let mut nargs = 0usize;
@@ -374,6 +385,14 @@ impl<'a> BytecodeCompiler<'a> {
         while let Some(c) = chars.next() {
             if c != '%' {
                 lit.push(c);
+                continue;
+            }
+            if scope && matches!(chars.peek(), Some('m' | 'M')) {
+                chars.next();
+                if !lit.is_empty() {
+                    segs.push(FmtSeg::Lit(std::mem::take(&mut lit)));
+                }
+                segs.push(FmtSeg::Scope);
                 continue;
             }
             let mut left = false;
@@ -1005,7 +1024,7 @@ impl BytecodeCompiler<'_> {
         let Some(ExprKind::StringLiteral(fmt)) = args.first().map(|e| &e.kind) else {
             return false;
         };
-        let Some((mut segs, nargs)) = Self::parse_template_mode(fmt, false, true) else {
+        let Some((mut segs, nargs)) = Self::parse_template_mode(fmt, false, true, false) else {
             return false;
         };
         if nargs != args.len() - 1 || args.iter().any(|e| matches!(e.kind, ExprKind::Empty)) {

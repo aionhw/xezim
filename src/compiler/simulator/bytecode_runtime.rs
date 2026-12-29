@@ -86,7 +86,7 @@ Insn::ForeachKeys(..) | Insn::ForeachNext(..) => {
     debug_assert!(false, "foreach insn in isolated comb exec");
     break;
 }
-Insn::RetCollection(..) | Insn::AssignPendingColl(..) => {
+Insn::RetCollection(..) | Insn::CopyLocalQueue(..) | Insn::AssignPendingColl(..) => {
     debug_assert!(false, "ret-collection insn in isolated comb exec");
     break;
 }
@@ -2437,7 +2437,24 @@ impl Simulator {
                 // resolution walk + `try_run_compiled_method` prologue
                 // (singleton getters in hot loops). `None` falls through to
                 // the historic interpreter route, byte-identical.
-                let v = if n == 0 && self.module.classes.contains_key(recv) {
+                use super::bytecode::StaticReceiver;
+                let target = match &b_call_static_scoped.receiver {
+                    StaticReceiver::Plain => None,
+                    StaticReceiver::MemberTypedef(alias) => self.resolve_class_member_typedef_spec(recv, alias),
+                    StaticReceiver::Specialized(text) => self.resolve_call_spec_params(
+                        Some((recv.to_owned(), text.to_string())), &self.lexical_spec(),
+                    ),
+                };
+                let v = if let Some((base_class, sig)) = target {
+                    // Only input arguments are admitted for class member typedefs.
+                    let args: Vec<_> = (base..base + n)
+                        .map(|r| self.value_method_arg_expr(&self.vm_regs[r])).collect();
+                    self.exec_static_in_spec(&base_class, sig, method, &args)
+                        .unwrap_or_else(|| Value::zero(32))
+                } else if matches!(b_call_static_scoped.receiver, StaticReceiver::MemberTypedef(_)) {
+                    // Never dispatch an unresolved alias on the owner itself.
+                    Value::zero(32)
+                } else if n == 0 && self.module.classes.contains_key(recv) {
                     self.vm_try_direct_static_call(recv, method, base, n)
                         .unwrap_or_else(|| {
                             let (args, temps) =
@@ -3255,6 +3272,14 @@ impl Simulator {
                 self.foreach_arena[s] = (vals, 0);
                 local_count += 1;
             }
+            Insn::CopyLocalQueue(names) => {
+                let src = self.local_coll_store(&names.1);
+                if let Some(dst) = self.instance_assoc_member(&names.0) {
+                    self.copy_whole_queue(&dst, &src);
+                    self.settle_after_proc_write();
+                }
+                local_count += 1;
+            }
             // class-perf collection-return: materialize the returned literal
             // into the reserved interpreter snapshot store and hand it
             // through `pending_ret_collection`, byte-identical to the AST
@@ -3845,6 +3870,7 @@ impl Simulator {
                 | Insn::Cast(..)
                 | Insn::ForeachKeys(..)
                 | Insn::RetCollection(..)
+                | Insn::CopyLocalQueue(..)
                 | Insn::AssignPendingColl(..) => {
                     local_count += self.exec_class_opcode(&insns[pc]);
                     if self.finished {
@@ -4526,7 +4552,7 @@ impl Simulator {
                     continue;
                 }
                 Insn::Format(dst, f) => {
-                    self.vm_regs[*dst as usize] = Self::exec_format(f, self.vm_regs.as_slice());
+                    self.vm_regs[*dst as usize] = Value::from_string(&Self::exec_format_text(f, self.vm_regs.as_slice(), Some(self)));
                 }
                 // §21.3.1: `write_file_handle_named` on register values.
                 Insn::FormatWrite(d) => {

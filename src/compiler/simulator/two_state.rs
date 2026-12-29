@@ -8827,6 +8827,7 @@ impl Simulator {
                         | BcInsn::ForeachKeys(..)
                         | BcInsn::ForeachNext(..)
                         | BcInsn::RetCollection(..)
+                        | BcInsn::CopyLocalQueue(..)
                         | BcInsn::AssignPendingColl(..)
                         | BcInsn::WaitDelayReg(..)
                         | BcInsn::WaitEdge(..)

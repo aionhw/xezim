@@ -147,6 +147,21 @@ impl<'a> BytecodeCompiler<'a> {
         Some(name)
     }
 
+    /// §8.9, §12.7.3: a static queue or dynamic array has an integer
+    /// iteration index. A bare name lets the VM resolve the store from
+    /// the instance or static method's current specialization.
+    fn static_sequence<'e>(&self, expr: &'e Expression) -> Option<&'e str> {
+        let name = self.loop_collection_name(expr)?;
+        if !self.static_coll_member_names.contains(name) {
+            return None;
+        }
+        let cd = self.classes?.get(self.method_class.as_ref()?)?;
+        cd.static_collections
+            .iter()
+            .any(|(n, assoc, _)| n == name && !assoc)
+            .then_some(name)
+    }
+
     fn loop_index(&self, e: &Expression, store: &str) -> Option<RegId> {
         let ExprKind::Ident(h) = &e.kind else {
             return None;
@@ -286,6 +301,9 @@ impl<'a> BytecodeCompiler<'a> {
         // The iterable must be exactly a member-collection element-access
         // receiver (bare member / `this.member` / `obj.member`), with the
         // same collision exclusions as the 9b element reads.
+        if let Some(name) = self.static_sequence(array) {
+            return self.emit_member_loop(name, 0, true, var, None, None, body);
+        }
         let (coll, bare, base_expr) = self.member_coll_elem_target(array).or_else(|| {
             let name=self.loop_collection_name(array)?;
             self.loop_fields.get(name).map(|(store,..)|(store.clone(),true,None))
@@ -1468,7 +1486,16 @@ impl<'a> BytecodeCompiler<'a> {
     /// Is `base` (select-free) a bare instance-member queue / dynamic /
     /// associative array of `string` elements (`string m_q[$];` read as
     /// `m_q[i]` in a method body) that no local or formal shadows?
+    fn static_string_sequence<'e>(&self, expr: &'e Expression) -> Option<&'e str> {
+        let name = self.static_sequence(expr)?;
+        let cd = self.classes?.get(self.method_class.as_ref()?)?;
+        Self::dt_is_string(cd.property_types.get(name)?).then_some(name)
+    }
+
     pub(super) fn member_string_coll(&self, base: &Expression) -> bool {
+        if self.static_string_sequence(base).is_some() {
+            return true;
+        }
         match &base.kind {
             ExprKind::Ident(h) if self.method_mode && h.root.is_none() && h.path.len() == 1 => {
                 let n = h.path[0].name.name.as_str();
@@ -1830,6 +1857,15 @@ impl<'a> BytecodeCompiler<'a> {
         index: &crate::ast::expr::Expression,
         ctx_width: u32,
     ) -> Option<RegId> {
+        // String cells keep their full byte width. The foreach register
+        // already contains the current index, evaluated exactly once.
+        if let Some(name) = self.static_string_sequence(expr)
+            && let Some(idx) = self.loop_index(index, name)
+        {
+            let dest = self.alloc_reg();
+            self.emit(Insn::LoadCollElem(LoadCollElemData::boxed(dest, 0, name.into(), idx)));
+            return Some(dest);
+        }
         let Some((coll, bare, base_expr)) = self.member_coll_elem_target(expr) else {
             return None;
         };

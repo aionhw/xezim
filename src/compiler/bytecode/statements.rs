@@ -1150,6 +1150,30 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("blocking_intra_timing");
                     return self.emit_fallback(stmt);
                 }
+                // §7.6: a local queue or dynamic array lives in the call
+                // frame, so a scalar load would lose its elements and size.
+                if self.method_mode
+                    && let Some(dst) = self.loop_collection_name(lvalue)
+                    && self.coll_elem_member_names.contains(dst)
+                    && let ExprKind::Ident(h) = &rvalue.kind
+                    && !h.module_scoped
+                    && h.root.is_none()
+                    && let [seg] = h.path.as_slice()
+                    && seg.selects.is_empty()
+                    && !seg.scoped
+                    && self.local_coll_names.contains(&seg.name.name)
+                    && !self.local_var_regs.contains_key(&seg.name.name)
+                    && let Some(cd) = self.classes.and_then(|cs| cs.get(self.method_class.as_ref()?))
+                    && cd.queue_property_names.contains(dst)
+                    && !cd.static_properties.contains(dst)
+                    && !cd.prop_coll_shapes.contains_key(dst)
+                {
+                    self.emit(Insn::CopyLocalQueue(Box::new(NamePair(
+                        dst.into(),
+                        seg.name.name.as_str().into(),
+                    ))));
+                    return true;
+                }
                 if self.method_mode && matches!(rvalue.kind, ExprKind::AssignmentPattern(_)) {
                     let start = self.insns.len();
                     let next = self.next_reg;
@@ -2212,7 +2236,8 @@ impl<'a> BytecodeCompiler<'a> {
                 // §21.3.3: format into a temporary before assigning the string.
                 if self.method_mode
                     && let ExprKind::SystemCall(call) = &e.kind
-                    && call.name == "$sformat"
+                    && (call.name == "$sformat"
+                        || (call.name == "$swrite" && call.args.len() == 2))
                     && call.args.len() >= 2
                     && self.expr_is_string_static(&call.args[0])
                     && matches!(call.args[1].kind, ExprKind::StringLiteral(_))

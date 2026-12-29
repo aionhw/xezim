@@ -177,6 +177,8 @@ pub enum FmtSeg {
         plus: bool,
         precision: Option<u32>,
     },
+    /// §21.2.1.7: %m consumes no value and reads the executing scope.
+    Scope,
 }
 
 /// Payload of `Insn::FormatWrite`.
@@ -985,6 +987,8 @@ pub enum Insn {
     DynamicBits(RegId, Arc<Expression>),
     InsideEq(RegId, RegId, RegId),
     BitQuery(RegId, RegId, bool), // dest, source, isunknown (otherwise countones)
+    /// §7.6, §7.10: copy a local sequence into an instance queue.
+    CopyLocalQueue(Box<NamePair>), // destination property, source local
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1574,7 +1578,15 @@ impl ConstructObjectData {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StaticReceiver {
+    Plain,
+    MemberTypedef(Box<str>),
+    Specialized(Box<str>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CallStaticScopedData {
+    pub receiver: StaticReceiver,
     pub dest: RegId,
     pub target: Box<NamePair>,
     pub arg_start: RegId,
@@ -1584,6 +1596,7 @@ impl CallStaticScopedData {
     #[inline]
     pub fn boxed(dest: RegId, target: Box<NamePair>, arg_start: RegId, n_args: u32) -> Box<Self> {
         Box::new(Self {
+            receiver: StaticReceiver::Plain,
             dest,
             target,
             arg_start,
@@ -2632,7 +2645,7 @@ impl Insn {
             // The collection-return hand-off reads a contiguous arg range
             // (no rebasing needed beyond the range itself — the base is an
             // absolute slot like CallFreeFunction's).
-            RetCollection(_, _) => {}
+            RetCollection(_, _) | CopyLocalQueue(_) => {}
             RangeSelectW(d) => {
                 d.dest += rb;
                 d.base += rb;
@@ -2810,6 +2823,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::ForeachKeys(..) => "FeKeys",
         Insn::ForeachNext(..) => "FeNext",
         Insn::RetCollection(..) => "RetColl",
+        Insn::CopyLocalQueue(..) => "CopyQueue",
         Insn::AssignPendingColl(..) => "AssignPC",
         Insn::QueuePop(..) => "QueuePop",
         Insn::StoreDynElem(..) => "StoreDynElem",

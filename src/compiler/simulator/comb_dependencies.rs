@@ -435,6 +435,7 @@ fn instruction<const COUNT: bool>(
         | ForeachKeys(..)
         | ForeachNext(..)
         | RetCollection(..)
+        | CopyLocalQueue(..)
         | AssignPendingColl(..)
         | WaitDelayReg(..)
         | WaitEdge(..)

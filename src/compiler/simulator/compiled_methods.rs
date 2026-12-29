@@ -4,6 +4,21 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// Direct calls omit the method frame. In particular, %m must see
+/// the callee's own lexical scope, even after the direct-call cache warms.
+fn needs_method_frame(insn: &super::bytecode::Insn) -> bool {
+    use super::bytecode::{FmtSeg, Insn};
+    match insn {
+        Insn::EvalExprFallback(..)
+        | Insn::StmtFallback(..)
+        | Insn::StoreDynElem(..)
+        | Insn::LoadProcessLocal(..)
+        | Insn::Cast(..) => true,
+        Insn::Format(_, fmt) => fmt.segs.iter().any(|seg| matches!(seg, FmtSeg::Scope)),
+        _ => false,
+    }
+}
+
 /// Name prefix of a compiled caller's frame temp bound to a non-input
 /// `string` formal (`vm_args_with_writeback`); other temps are `\0vmarg<i>`.
 pub(super) const VM_STRING_TEMP: &str = "\u{0}vmstr";
@@ -5433,16 +5448,7 @@ impl Simulator {
         // (via `push_queue_frame`) so the per-call `@key` registration is
         // correct and cleaned up on exit.
         let block = rc_entry.block.clone();
-        let has_forbidden = block.instructions.iter().any(|i| {
-            matches!(
-                i,
-                Insn::EvalExprFallback(..)
-                    | Insn::StmtFallback(..)
-                    | Insn::StoreDynElem(..)
-                    | Insn::LoadProcessLocal(..)
-                    | Insn::Cast(..)
-            )
-        });
+        let has_forbidden = block.instructions.iter().any(needs_method_frame);
         if has_forbidden {
             never(self);
             return None;
@@ -5700,7 +5706,6 @@ impl Simulator {
         fname: &str,
         fd: &FunctionDeclaration,
     ) -> Option<std::rc::Rc<FastCallEntry>> {
-        use super::bytecode::Insn;
         let ids = &self.compiled_class_method_ids;
         let (cid, mid) = match (ids.get(cname), ids.get(fname)) {
             (Some(&c), Some(&m)) => (c, m),
@@ -5776,16 +5781,7 @@ impl Simulator {
             return None;
         }
         let block = rc_entry.block.clone();
-        let has_forbidden = block.instructions.iter().any(|i| {
-            matches!(
-                i,
-                Insn::EvalExprFallback(..)
-                    | Insn::StmtFallback(..)
-                    | Insn::StoreDynElem(..)
-                    | Insn::LoadProcessLocal(..)
-                    | Insn::Cast(..)
-            )
-        });
+        let has_forbidden = block.instructions.iter().any(needs_method_frame);
         if has_forbidden {
             never(self);
             return None;
@@ -5987,7 +5983,6 @@ impl Simulator {
         method: &str,
         mdef: &std::sync::Arc<crate::ast::decl::ClassMethod>,
     ) -> Option<std::rc::Rc<FastCallEntry>> {
-        use super::bytecode::Insn;
         let crate::ast::decl::ClassMethodKind::Function(f) = &mdef.kind else {
             return None;
         };
@@ -6057,16 +6052,7 @@ impl Simulator {
         // per-formal class/enum recordings). `InitLocalColl` stays legal
         // for the same reason as the other fast paths.
         let block = rc_entry.block.clone();
-        let has_forbidden = block.instructions.iter().any(|i| {
-            matches!(
-                i,
-                Insn::EvalExprFallback(..)
-                    | Insn::StmtFallback(..)
-                    | Insn::StoreDynElem(..)
-                    | Insn::LoadProcessLocal(..)
-                    | Insn::Cast(..)
-            )
-        });
+        let has_forbidden = block.instructions.iter().any(needs_method_frame);
         if has_forbidden {
             never(self);
             return None;

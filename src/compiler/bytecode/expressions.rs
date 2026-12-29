@@ -3084,7 +3084,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // §21.3.3 `$sformatf` with a LITERAL template and specs the
                 // native filler covers exactly — parsed once here, filled
                 // from register Values at exec. Anything else (non-literal
-                // fmt, %t/%p/%m/…, arg-count mismatch) keeps the AST path.
+                // fmt, %t/%p/…, arg-count mismatch) keeps the AST path.
                 "$urandom" if self.method_mode && args.is_empty() => {
                     let dest = self.alloc_reg();
                     self.emit(Insn::Urandom(dest));
@@ -3093,7 +3093,7 @@ impl<'a> BytecodeCompiler<'a> {
                 "$sformatf" | "$psprintf" => {
                     let mut native: Option<(Vec<FmtSeg>, Vec<RegId>)> = None;
                     if let Some(ExprKind::StringLiteral(fmt)) = args.first().map(|a| &a.kind) {
-                        if let Some((segs, nargs)) = Self::parse_format_template(fmt) {
+                        if let Some((segs, nargs)) = self.parse_format_template(fmt) {
                             if nargs == args.len() - 1 {
                                 let start = self.insns.len();
                                 let start_reg = self.next_reg;
@@ -5523,16 +5523,32 @@ impl BytecodeCompiler<'_> {
         if !self.method_mode || !self.inlining_stack.is_empty() {
             return None;
         }
-        let (class, method) = match &func.kind {
+        use crate::ast::types::DataType;
+        let (class, receiver, method) = match &func.kind {
             ExprKind::MemberAccess(m) if m.scoped => {
-                let ExprKind::Ident(h) = &m.expr.kind else {
+                let (base, receiver) = match &m.expr.kind {
+                    ExprKind::MemberAccess(a) if a.scoped => (
+                        &a.expr.kind,
+                        StaticReceiver::MemberTypedef(a.member.name.as_str().into()),
+                    ),
+                    ExprKind::Specialization(spec)
+                        if args.is_empty() && !spec.type_args_text.is_empty() =>
+                    {
+                        (
+                            &spec.base.kind,
+                            StaticReceiver::Specialized(spec.type_args_text.as_str().into()),
+                        )
+                    }
+                    other => (other, StaticReceiver::Plain),
+                };
+                let ExprKind::Ident(h) = base else {
                     return None;
                 };
                 let [c] = h.path.as_slice() else { return None };
                 if h.root.is_some() || !c.selects.is_empty() {
                     return None;
                 }
-                (&c.name.name, &m.member.name)
+                (&c.name.name, receiver, &m.member.name)
             }
             ExprKind::Ident(h) if h.root.is_none() => {
                 let [c, m] = h.path.as_slice() else {
@@ -5541,7 +5557,7 @@ impl BytecodeCompiler<'_> {
                 if !m.scoped || !c.selects.is_empty() || !m.selects.is_empty() {
                     return None;
                 }
-                (&c.name.name, &m.name.name)
+                (&c.name.name, StaticReceiver::Plain, &m.name.name)
             }
             _ => return None,
         };
@@ -5562,28 +5578,57 @@ impl BytecodeCompiler<'_> {
             // A type parameter is resolved at execution in the active
             // specialization. No class of the same spelling may take the
             // direct call path, and no argument can need a live alias.
-            if !args.is_empty() || classes.contains_key(class) {
+            if !matches!(receiver, StaticReceiver::Plain)
+                || !args.is_empty()
+                || classes.contains_key(class)
+            {
                 return None;
             }
             &[][..]
         } else {
-            let cd = classes.get(class)?;
-            if !cd.static_methods.contains(method)
-                || !cd.type_param_names.is_empty()
-                || !cd.param_order.is_empty()
+            let owner = classes.get(class)?;
+            if !matches!(receiver, StaticReceiver::Specialized(_))
+                && (!owner.param_order.is_empty() || !owner.type_param_names.is_empty())
             {
+                return None;
+            }
+            // §6.18: validate the target's declaration, but leave the
+            // specialization and its static storage to the runtime.
+            let cd = if let StaticReceiver::MemberTypedef(alias) = &receiver {
+                let alias = alias.as_ref();
+                let DataType::TypeReference {
+                    name,
+                    dimensions,
+                    type_args,
+                    ..
+                } = owner.typedef_targets.get(alias)?
+                else {
+                    return None;
+                };
+                if classes.contains_key(alias)
+                    || !dimensions.is_empty()
+                    || !name.scopes.is_empty()
+                    || type_args.is_empty()
+                {
+                    return None;
+                }
+                classes.get(&name.name.name)?
+            } else {
+                owner
+            };
+            if !cd.static_methods.contains(method) {
                 return None;
             }
             let crate::ast::decl::ClassMethodKind::Function(f) = &cd.methods.get(method)?.kind
             else {
                 return None;
             };
-            if f.ports.len() != args.len()
+            if args.len() > f.ports.len()
                 || f.ports.iter().any(|p| {
                     p.direction != crate::ast::types::PortDirection::Input
                         || !p.dimensions.is_empty()
-                        || !crate::compiler::simulator::Simulator::actual_ctx_fixed(p)
                 })
+                || f.ports[args.len()..].iter().any(|p| p.default.is_none())
                 || self.call_has_coll_formal_actual(func, args)
             {
                 return None;
@@ -5599,25 +5644,30 @@ impl BytecodeCompiler<'_> {
         }
         for (i, arg) in args.iter().enumerate() {
             // §13.5.1: size arithmetic and unbased literals at the formal width.
-            let width = self.port_effective_width(ports, i, Some(class));
+            let width = if Self::dt_is_string(&ports[i].data_type) {
+                0
+            } else if crate::compiler::simulator::Simulator::actual_ctx_fixed(&ports[i]) {
+                self.port_effective_width(ports, i, Some(class))
+            } else {
+                return None;
+            };
             let r = self.compile_expr(arg, width)?;
             let slot = (start as usize + i) as RegId;
             self.emit(Insn::Move(slot, r));
             // Materialize a one-bit fill before the dispatcher converts
             // the slot to a sized literal (§5.7.1).
-            if Self::case_fill(arg).is_some() {
+            if width != 0 && Self::case_fill(arg).is_some() {
                 self.emit(Insn::Resize(slot, width));
             }
         }
-        self.emit(Insn::CallStaticScoped(CallStaticScopedData::boxed(
+        let mut data = CallStaticScopedData::boxed(
             dest,
-            Box::new(NamePair(
-                class.clone().into_boxed_str(),
-                method.clone().into_boxed_str(),
-            )),
+            Box::new(NamePair(class.as_str().into(), method.as_str().into())),
             start,
             args.len() as u32,
-        )));
+        );
+        data.receiver = receiver;
+        self.emit(Insn::CallStaticScoped(data));
         Some(dest)
     }
 
