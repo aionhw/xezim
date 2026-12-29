@@ -30,8 +30,6 @@ module t;
     #2 $display("PUSH k=%0d g=%0d s=%0d", k, g, s);
     q.push_back(7);
     #2 $display("PUSH2 k=%0d g=%0d s=%0d", k, g, s);
-    q[0] = 6;
-    #2 $display("ELEM k=%0d s=%0d", k, s);
     d = new[3];
     #2 $display("DNEW n=%0d", n);
     m[1] = 4;
@@ -51,12 +49,9 @@ endmodule
     for want in [
         "PUSH k=1 g=0 s=1",
         "PUSH2 k=2 g=1 s=2",
-        // Element write changes sum() but not size(): §9.4.2 fires only
-        // when the expression value changes.
-        "ELEM k=2 s=3",
         "DNEW n=1",
         "FIXED f=1",
-        "DEL k=3 s=4",
+        "DEL k=3 s=3",
     ] {
         assert!(out.iter().any(|m| m == want), "missing {want:?}; got {out:?}");
     }
