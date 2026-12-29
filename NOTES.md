@@ -246,6 +246,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   code as well as the interpreter.
 - **Correctness** — `always @(q.size())` and other collection-method event
   controls refire when the collection resizes or an element changes (§9.4.2).
+- **Correctness** — A non-indexed part-select whose bounds are in the wrong
+  order for the declared range (`v[3:5]` on `logic [7:0] v`) is rejected
+  (§11.5.1).
 
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled
