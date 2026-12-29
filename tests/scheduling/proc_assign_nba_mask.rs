@@ -149,3 +149,35 @@ endmodule
 "#;
     assert_eq!(run("member_loop", src), vec!["O0=0000003f O3=00000042 ID3=0c"]);
 }
+
+/// §10.4.2. Overlapping writes cross a 64-bit boundary, replace both
+/// four-state planes, and leave blocking writes outside the mask intact.
+#[test]
+fn partial_nba_cross_word_four_state() {
+    let src = r#"
+module top;
+  reg clk = 0;
+  logic [191:0] wide = '0;
+  logic [63:0] narrow = '0;
+  always @(posedge clk) begin
+    wide[135:56] <= 80'h1234_5678_9abc_def0_0123;
+    wide[67:60] <= 8'hxz;
+    wide[191:184] <= 8'ha5;
+    wide[183:136] = 48'hface_cafe_f00d;
+    wide[55:0] = '1;
+    narrow[63:60] <= 4'hz;
+    narrow[7:0] <= 8'hx3;
+    narrow[59:8] = '1;
+  end
+  initial begin
+    #1 clk = 1;
+    #1 $display("R|%h %h", wide, narrow);
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(
+        run("cross_word", src),
+        vec!["a5facecafef00d123456789abcdef00xz3ffffffffffffff zfffffffffffffx3"]
+    );
+}

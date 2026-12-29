@@ -8372,3 +8372,40 @@ mod wide_snapshot_tests {
         assert!(!sim.prev_wide.contains_key(&(id + 1)));
     }
 }
+
+#[cfg(test)]
+mod nba_mask_tests {
+    use super::*;
+
+    /// §10.4.2 and §11.5.1. Compare against individual bit writes across
+    /// storage boundaries and with short masks and unknown enable bits.
+    #[test]
+    fn partial_nba_matches_per_bit_merge() {
+        for width in [1, 7, 63, 64, 65, 127, 128, 129, 257] {
+            for (lo, hi) in [(-8, -1), (-2, 2), (0, 63), (17, 153), (63, 64), (127, 300)] {
+                let mask = bytecode_runtime::nba_range_mask(width, lo, hi);
+                for bit in 0..width as usize {
+                    assert_eq!(mask.get_bit_code(bit), u8::from((lo..=hi).contains(&(bit as i64))));
+                }
+            }
+            for mask_width in [width, width / 2 + 1, width + 3] {
+                let mut live = Value::zero(width);
+                let mut val = Value::zero(width);
+                let mut mask = Value::zero(mask_width);
+                for bit in 0..width as usize {
+                    live.set_bit_code(bit, (bit % 4) as u8);
+                    val.set_bit_code(bit, 3 - (bit % 4) as u8);
+                    mask.set_bit_code(bit, ((bit / 5) % 4) as u8);
+                }
+                let mut expected = live.clone();
+                for bit in 0..mask_width.min(width) as usize {
+                    if mask.get_bit_code(bit) == 1 {
+                        expected.set_bit_code(bit, val.get_bit_code(bit));
+                    }
+                }
+                Simulator::merge_nba_mask(&mut live, &val, &mask);
+                assert_eq!(live, expected, "width={width} mask={mask_width}");
+            }
+        }
+    }
+}
