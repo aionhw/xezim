@@ -200,6 +200,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A struct argument of a class method, and an object's struct passed to any
   subroutine, carries its queue, dynamic and associative array members in and
   out. They arrived empty and were not copied back (§7.2.1, §13.5).
+- An array, queue or associative array of structs that is a member of a
+  class object's struct keeps the dynamic members of its elements
+  (`c.s.arr[1].d.push_back(1)`, `c.s.q.push_back(v)`), also when the whole
+  struct is copied. `c.s.q[0].k = 1` is stored, and `v = c.q.pop_front()`
+  brings the popped element's dynamic members (§7.2.1, §7.6, §7.10.2).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

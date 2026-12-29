@@ -2185,8 +2185,20 @@ impl Simulator {
             self.queue_frame_saves.len(),
             port_name
         );
+        self.reset_staged_struct(&tmp, su);
+        self.assign_pattern_into_struct(&tmp, su, items);
+        Some(tmp)
+    }
+
+    /// Give the staging struct `tmp` of type `su` its declared defaults and
+    /// empty dynamic members.
+    pub(super) fn reset_staged_struct(
+        &mut self,
+        tmp: &str,
+        su: &crate::ast::types::StructUnionType,
+    ) {
         let mut leaves = Vec::new();
-        self.unpacked_struct_leaf_defaults(&tmp, su, 0, &mut leaves);
+        self.unpacked_struct_leaf_defaults(tmp, su, 0, &mut leaves);
         for (k, dv, _) in leaves {
             if dv.is_signed {
                 self.signed_signals.insert(k.clone());
@@ -2200,8 +2212,6 @@ impl Simulator {
             self.register_struct_member_coll_as(&d, kind, &dt, sk);
             self.clear_coll(&d, kind);
         }
-        self.assign_pattern_into_struct(&tmp, su, items);
-        Some(tmp)
     }
 
     /// §13.5: install the dynamic members of the struct formals bound since

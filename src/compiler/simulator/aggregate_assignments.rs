@@ -20,6 +20,9 @@ pub(super) enum PushedRow {
     Elements(Vec<Value>),
 }
 
+/// Holds the dynamic members of a struct value on its way to an assignment.
+const RET_STRUCT: &str = "__xz_ret_struct__";
+
 impl Simulator {
     /// Spread a whole-value pattern over a fixed unpacked array property.
     /// Per-instance array elements live under an instance-scoped storage name,
@@ -2349,8 +2352,40 @@ impl Simulator {
                 class_metadata!(self.module.arrays, insert(dk, v));
             }
         }
+        if table_any && (src.contains('#') || dst.contains('#')) {
+            self.copy_assoc_elem_colls(dst, src);
+        }
         if sig_any || table_any {
             self.mark_struct_coll_owner_present(dst);
+        }
+    }
+
+    /// §7.2.1, §7.9.9: copy the dynamic members of the unpacked-struct elements
+    /// of associative array `src`. An object keeps them apart from the cells
+    /// `copy_assoc_entries` copies by name.
+    fn copy_assoc_elem_colls(&mut self, dst: &str, src: &str) {
+        if !self.struct_colls_possible() {
+            return;
+        }
+        let Some(su) = self.queue_elem_struct(src).or_else(|| self.queue_elem_struct(dst)) else {
+            return;
+        };
+        let colls = self.struct_coll_members(&su);
+        if colls.is_empty() {
+            return;
+        }
+        for key in self.assoc_top_level_keys_shared(src).iter() {
+            for (sfx, kind, dt, sk) in &colls {
+                let (d, s) = (format!("{dst}[{key}].{sfx}"), format!("{src}[{key}].{sfx}"));
+                if !self.ensure_struct_member_coll(&s) {
+                    continue;
+                }
+                if !self.ensure_struct_member_coll(&d) {
+                    self.register_struct_member_coll_as(&d, *kind, dt, *sk);
+                }
+                self.clear_coll(&d, *kind);
+                self.copy_coll_typed(&d, &s, *kind, dt);
+            }
         }
     }
 
@@ -4610,7 +4645,7 @@ impl Simulator {
                     }
                     // §7.5: elements that are unpacked structs copy member by
                     // member, their own dynamic members included.
-                    if xezim_core::vhdl::enabled() && let Some(esu) = self.unpacked_struct_of(&m.data_type) {
+                    if let Some(esu) = self.unpacked_struct_of(&m.data_type) {
                         self.ensure_struct_member_coll(&sname);
                         self.copy_struct_elems(&d, &sname, &esu);
                         continue;
@@ -4758,7 +4793,7 @@ impl Simulator {
         if let Some(pos) = obj_name.find('#') {
             if let Ok(handle) = obj_name[..pos].parse::<usize>() {
                 let member = &obj_name[pos + 1..];
-                if !member.contains('[') {
+                if !member.contains(['[', '.']) {
                     let mut cur = self
                         .heap
                         .get(handle)
@@ -4786,10 +4821,25 @@ impl Simulator {
                         }
                         cur = cd.extends.clone();
                     }
+                } else if member.contains('.') {
+                    return self.member_coll_elem_struct(obj_name).map(Cow::Owned);
                 }
             }
         }
         None
+    }
+
+    /// §7.2.1: the unpacked struct held by the collection `name` that is itself
+    /// a member of an object's struct (`<handle>#s.q`, `<handle>#s.arr[1].q`).
+    fn member_coll_elem_struct(
+        &self,
+        name: &str,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        let (dt, dims, used) = self.struct_member_path_decl(name)?;
+        if used + 1 != dims.len() {
+            return None;
+        }
+        self.unpacked_struct_of(&dt)
     }
 
     /// Copy element `si` of queue `src_obj` onto element `di` of `dst_obj`,
@@ -6304,7 +6354,7 @@ impl Simulator {
         kind: StructCollKind,
         elem_dt: &DataType,
     ) {
-        if xezim_core::vhdl::enabled() && dst != src
+        if dst != src
             && kind != StructCollKind::Assoc
             && let Some(esu) = self.unpacked_struct_of(elem_dt)
         {
@@ -6380,8 +6430,10 @@ impl Simulator {
             let root = coll.strip_suffix(&first)?.strip_suffix('.')?;
             return Some((root.to_string(), su));
         }
-        let su = self.struct_elem_type(e)?;
-        Some((self.class_struct_element_path(e)?, su))
+        if let Some(su) = self.struct_elem_type(e) {
+            return Some((self.class_struct_element_path(e)?, su));
+        }
+        self.class_member_struct_elem(e)
     }
 
     /// §13.4.1: `return s;` of a struct with dynamic members — the packed
@@ -6392,7 +6444,6 @@ impl Simulator {
     #[inline(never)]
     pub(super) fn stage_ret_struct_colls(&mut self, e: &Expression) {
         self.pending_ret_struct = None;
-        const RET_STRUCT: &str = "__xz_ret_struct__";
         // §7.2.1: a struct property keeps its members in the object.
         if !self.no_class_objects()
             && Self::receiver_prop_name(e).is_some_and(|p| self.struct_prop_name_possible(p))
@@ -6414,7 +6465,13 @@ impl Simulator {
         else {
             return;
         };
-        let colls = self.struct_coll_members(&su);
+        self.stage_struct_colls(&name, &su);
+    }
+
+    /// Stage the dynamic members of the struct `name` of type `su` for the
+    /// assignment that takes the value being returned.
+    fn stage_struct_colls(&mut self, name: &str, su: &crate::ast::types::StructUnionType) {
+        let colls = self.struct_coll_members(su);
         if colls.is_empty() {
             return;
         }
@@ -6782,6 +6839,20 @@ impl Simulator {
         }
         self.get_signal_value_by_name(&elem)
             .unwrap_or_else(|| Value::zero(32))
+    }
+
+    /// `queue_elem_value` of an element about to be popped, whose dynamic
+    /// members travel to the assignment as those of a returned struct do
+    /// (§7.2.1, §7.10.2).
+    pub(super) fn popped_elem_value(&mut self, obj: &str, idx: i64) -> Value {
+        let val = self.queue_elem_value(obj, idx);
+        if self.struct_colls_possible()
+            && let Some(su) = self.queue_elem_struct(obj)
+        {
+            self.pending_ret_struct = None;
+            self.stage_struct_colls(&Self::name_with_index(obj, idx), &su);
+        }
+        val
     }
 
     /// §7.10.2.4, §7.10.2.5: `q.pop_front()` / `q.pop_back()` on a queue whose
@@ -7443,10 +7514,10 @@ impl Simulator {
                 // leaf-based consumer reading "".
                 // The result's dynamic members travel through the return
                 // staging, as for `r = make(...)`.
-                if xezim_core::vhdl::enabled() { self.pending_ret_struct = None; }
+                self.pending_ret_struct = None;
                 let v = self.queue_eval_arg(obj_name, arg);
                 self.spread_into_unpacked_struct(elem, &su, &v);
-                if xezim_core::vhdl::enabled() && self.pending_ret_struct.is_some() {
+                if self.pending_ret_struct.is_some() {
                     self.copy_ret_struct_colls(elem, &su);
                 }
                 // Keep the packed view even when no leaves can be laid out.
@@ -10411,6 +10482,16 @@ impl Simulator {
         (depth < dims.len() && Self::nested_seq_kind(&dims).is_some()).then_some(dt)
     }
 
+    /// The declared element type of the collection `name` that is a member of
+    /// an object's struct (`<handle>#s.q`).
+    fn object_member_elem_type(&self, name: &str) -> Option<DataType> {
+        if !name.contains('#') || !name.contains('.') {
+            return None;
+        }
+        let (dt, dims, used) = self.struct_member_path_decl(name)?;
+        (used + 1 == dims.len()).then_some(dt)
+    }
+
     pub(super) fn render_p_var(&mut self, name: &str) -> Option<String> {
         if let Some(s) = self.render_p_shaped(name) {
             return Some(s);
@@ -10451,7 +10532,8 @@ impl Simulator {
                 None => self
                     .p_elem_type(name)
                     .or_else(|| self.bare_static_coll_elem_type(name))
-                    .or_else(|| self.struct_member_row_type(name)),
+                    .or_else(|| self.struct_member_row_type(name))
+                    .or_else(|| self.object_member_elem_type(name)),
             };
             let parts: Vec<String> = match elem_dt {
                 Some(dt) => (0..sz)
@@ -10533,7 +10615,8 @@ impl Simulator {
                             !matches!(self.resolve_dt_ref(d), DataType::TypeReference { .. })
                         })
                         .cloned()
-                });
+                })
+                .or_else(|| self.object_member_elem_type(name));
             let keys = self.assoc_top_level_keys_shared(name);
             let string_keyed = self.is_string_keyed_array(name);
             let val_is_str = self.string_signals.contains(name);

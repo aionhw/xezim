@@ -1940,6 +1940,47 @@ impl Simulator {
         None
     }
 
+    /// §7.2.1, §13.4.1: `o.s.arr[1] = f()`, an element of an array that is a
+    /// member of an object's struct, takes the members of the call's result.
+    /// So does `o.arr[1]` of a struct with dynamic members.
+    fn try_assign_call_to_member_elem(&mut self, lhs: &Expression, call: &Expression) -> bool {
+        const BUILT: &str = "__xz_elem_call__";
+        if !self.chain_may_name_struct_prop(lhs) {
+            return false;
+        }
+        let target = |sim: &mut Self| {
+            sim.class_member_struct_elem(lhs).or_else(|| {
+                sim.class_struct_part_storage(lhs)
+                    .filter(|(_, su)| sim.struct_has_collection_member(su))
+            })
+        };
+        let Some((_, su)) = target(self) else {
+            return false;
+        };
+        self.pending_ret_struct = None;
+        let value = self.eval_expr(call);
+        self.reset_staged_struct(BUILT, &su);
+        self.spread_into_unpacked_struct(BUILT, &su, &value);
+        if self.pending_ret_struct.is_some() {
+            self.copy_ret_struct_colls(BUILT, &su);
+        }
+        // The call may have changed the array or an index.
+        let Some((path, _)) = target(self) else {
+            return true;
+        };
+        if let Some(open) = path.rfind('[')
+            && self.is_queue_store(&path[..open])
+        {
+            let index = path[open + 1..path.len() - 1].parse::<i64>().unwrap_or(-1);
+            let index = Value::from_val_xz_words(&[index as u64], &[0], 64, true);
+            if self.prepare_sequence_write(&path[..open], &index).is_none() {
+                return true;
+            }
+        }
+        self.copy_unpacked_struct(&path, BUILT, &su);
+        true
+    }
+
     /// §7.2.2, §7.8.6, §7.10.1, §10.9.2: a collection element
     /// takes its declared unpacked struct type and is stored member by member.
     fn try_assign_collection_struct_value(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
@@ -1949,6 +1990,9 @@ impl Simulator {
             return false;
         }
         let rhs = self.unpacked_pattern(Self::unparen(rhs));
+        if matches!(rhs.kind, ExprKind::Call(_)) {
+            return self.try_assign_call_to_member_elem(lhs, rhs);
+        }
         // A pattern is read once, when its members are stored.
         if !matches!(rhs.kind, ExprKind::AssignmentPattern(_))
             && !Self::cond_expr_is_effect_free(rhs, false)
@@ -1961,6 +2005,17 @@ impl Simulator {
                 | ExprKind::Index { .. }
         ) {
             return false;
+        }
+        // §10.9.2: an element of a fixed array inside an object's struct
+        // (`o.s.arr[0] = '{...}`), built apart since the pattern may read it.
+        if matches!(rhs.kind, ExprKind::AssignmentPattern(_))
+            && self.chain_may_name_struct_prop(lhs)
+            && let Some((path, su)) = self.class_member_struct_elem(lhs)
+            && self.elem_kept_in_object(&path)
+            && let Some(built) = self.stage_struct_pattern_arg("__xz_elem_pattern__", &su, rhs)
+        {
+            self.copy_unpacked_struct(&path, &built, &su);
+            return true;
         }
         // §7.10.1: prepare the queue element once, before spreading
         // the struct into field stores. This also covers local and ref queues.
@@ -3730,6 +3785,12 @@ impl Simulator {
                     && self.chain_may_name_struct_prop(e))
                 .then(|| self.struct_elem_type(e))
                 .flatten()
+                .or_else(|| {
+                    (self.chain_may_name_struct_prop(e) && Self::is_struct_elem_ref(e))
+                        .then(|| self.class_member_struct_elem(e))
+                        .flatten()
+                        .map(|(_, su)| su)
+                })
             })
         {
             self.assign_struct_memberwise(lvalue, rvalue, &su, 0);
@@ -3809,10 +3870,10 @@ impl Simulator {
                             }
                             // §13.4.1: a call's result carries its dynamic
                             // members through the return staging.
-                            if xezim_core::vhdl::enabled() { self.pending_ret_struct = None; }
+                            self.pending_ret_struct = None;
                             let v = self.eval_expr(rvalue);
                             if self.spread_into_unpacked_struct(&dst_s, &su, &v) {
-                                if xezim_core::vhdl::enabled() && self.pending_ret_struct.is_some() {
+                                if self.pending_ret_struct.is_some() {
                                     self.copy_ret_struct_colls(&dst_s, &su);
                                 }
                                 self.settle_after_proc_write();

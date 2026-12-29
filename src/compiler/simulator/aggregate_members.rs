@@ -5335,6 +5335,74 @@ impl Simulator {
         }
     }
 
+    /// §7.2.1, §7.4: the storage `<handle>#s.arr` of the fixed array of unpacked
+    /// structs `e` names inside an object's struct (`o.s.arr`, `s.in.arr` in a
+    /// method).
+    fn class_member_struct_array(&mut self, e: &Expression) -> Option<String> {
+        if self.no_class_objects()
+            || !self.chain_may_name_struct_prop(e)
+            || !Self::cond_expr_is_effect_free(e, false)
+        {
+            return None;
+        }
+        let chain = Self::split_member_steps(e);
+        let mut tail = String::new();
+        let mut cur = &chain;
+        while let ExprKind::MemberAccess(m) = &cur.kind {
+            tail.insert_str(0, &m.member.name);
+            tail.insert(0, '.');
+            cur = &m.expr;
+            if !Self::receiver_prop_name(cur).is_some_and(|p| self.struct_prop_name_possible(p)) {
+                continue;
+            }
+            let Some((h, prop)) = self.class_prop_receiver(cur) else {
+                continue;
+            };
+            let Some(su) = self.class_prop_struct(h, &prop) else {
+                continue;
+            };
+            if !Self::spreads_member_wise(&su) || self.whole_class_array_prop(cur, h, &prop) {
+                continue;
+            }
+            let name = format!("{h}#{prop}{tail}");
+            let (dt, dims, used) = self.struct_member_path_decl(&name)?;
+            return (used == 0
+                && self.member_elem_indices(&dims).is_some()
+                && self.unpacked_struct_of(&dt).is_some())
+            .then_some(name);
+        }
+        None
+    }
+
+    /// Whether the scalar members of the struct element `path` are cells of the
+    /// object, as in a fixed array. The elements of a queue, dynamic or
+    /// associative array are kept by name.
+    pub(super) fn elem_kept_in_object(&self, path: &str) -> bool {
+        !path.match_indices('[').any(|(i, _)| {
+            self.has_dynamic_array(&path[..i]) || self.has_assoc_entry(&path[..i])
+        })
+    }
+
+    /// The storage and type of the unpacked struct `e` selects in an array
+    /// that is a member of an object's struct (`o.s.arr[1]`, `o.s.q[0].in`).
+    pub(super) fn class_member_struct_elem(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(String, crate::ast::types::StructUnionType)> {
+        if self.no_class_objects()
+            || !self.chain_may_name_struct_prop(e)
+            || !Self::is_struct_elem_ref(e)
+        {
+            return None;
+        }
+        let path = self.class_struct_element_path(e)?;
+        let (dt, dims, used) = self.struct_member_path_decl(&path)?;
+        if used != dims.len() {
+            return None;
+        }
+        Some((path, self.unpacked_struct_of(&dt)?))
+    }
+
     /// Resolve the storage of a selected class struct and any nested
     /// members below that element (§7.2.1).
     pub(super) fn class_struct_element_path(&mut self, e: &Expression) -> Option<String> {
@@ -5370,7 +5438,8 @@ impl Simulator {
                             })
                         }
                         _ => None,
-                    })?;
+                    })
+                    .or_else(|| self.class_member_struct_array(&base))?;
                 for index in &indices {
                     let index = if self.is_associative_array(&key)
                         || self.assoc_struct_key_type(&key).is_some()
@@ -5392,7 +5461,7 @@ impl Simulator {
                             self.eval_expr(index)
                         };
                         let label = value.to_index()?;
-                        if key.contains("].")
+                        if key.contains('.')
                             && let Some((_, dims, used)) = self.struct_member_path_decl(&key)
                             && let Some((l, r)) =
                                 dims.get(used).and_then(|d| self.fixed_dim_bounds(d))

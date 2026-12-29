@@ -6208,7 +6208,7 @@ impl Simulator {
             (BuiltinM::PopFront, 0) => {
                 let cur_size = self.get_queue_size(obj_name);
                 if cur_size > 0 {
-                    let val = self.queue_elem_value(obj_name, 0);
+                    let val = self.popped_elem_value(obj_name, 0);
                     if self.queue_elem_ids.contains_key(obj_name) {
                         self.qref_track_remove(obj_name, 0, val.clone());
                     }
@@ -6232,7 +6232,7 @@ impl Simulator {
             (BuiltinM::PopBack, 0) => {
                 let cur_size = self.get_queue_size(obj_name);
                 if cur_size > 0 {
-                    let val = self.queue_elem_value(obj_name, cur_size as i64 - 1);
+                    let val = self.popped_elem_value(obj_name, cur_size as i64 - 1);
                     if self.queue_elem_ids.contains_key(obj_name) {
                         self.qref_track_remove(obj_name, (cur_size - 1) as usize, val.clone());
                     }
@@ -6878,7 +6878,7 @@ impl Simulator {
         if bm == BuiltinM::PopFront {
             let cur_size = self.get_queue_size(obj_name);
             if cur_size > 0 {
-                let val = self.queue_elem_value(obj_name, 0);
+                let val = self.popped_elem_value(obj_name, 0);
                 if self.queue_elem_ids.contains_key(obj_name) {
                     self.qref_track_remove(obj_name, 0, val.clone());
                 }
@@ -6902,7 +6902,7 @@ impl Simulator {
         if bm == BuiltinM::PopBack {
             let cur_size = self.get_queue_size(obj_name);
             if cur_size > 0 {
-                let val = self.queue_elem_value(obj_name, cur_size as i64 - 1);
+                let val = self.popped_elem_value(obj_name, cur_size as i64 - 1);
                 if self.queue_elem_ids.contains_key(obj_name) {
                     self.qref_track_remove(obj_name, (cur_size - 1) as usize, val.clone());
                 }
