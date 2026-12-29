@@ -83,7 +83,7 @@ impl Simulator {
                         && csp.nd_dims.contains_key(&bn)
                     {
                         let consts: Option<Vec<i64>> =
-                            sels.iter().map(|s| Self::nd_const_index(s, env)).collect();
+                            sels.iter().map(|s| self.nd_const_index(csp, s, env)).collect();
                         match consts {
                             Some(cs) if !cs.is_empty() => {
                                 let mut row = bn.clone();
@@ -310,7 +310,7 @@ impl Simulator {
                 // left to the evaluator (`(a[i] - a[i-1]) % 16 == 0` on signed
                 // elements) is judged once its own elements are fixed, not
                 // once every element of `a` is.
-                if let Some(i) = Self::nd_const_index(index, env)
+                if let Some(i) = self.nd_const_index(csp, index, env)
                     && let Some(a) = self.csp_member(csp, expr).and_then(|n| csp.arrays.get(&n))
                     && let Some(x) = a.elems.iter().find(|x| x.0 == i)
                 {
