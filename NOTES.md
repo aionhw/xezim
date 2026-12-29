@@ -28,6 +28,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   can stay in bytecode. Out-of-range writes leave adjacent fields unchanged
   (§7.4.6). The constraint solver uses each object's class parameters to
   resolve multidimensional array indices such as `a[0][N-1]` (§8.25, §18.4).
+- **Performance** — A class method that compares a class-handle member of an
+  unpacked-struct input formal with `==`, `!=`, `===` or `!==` compiles
+  (§8.4, §11.4.5, §13.5.2). The factory's type-pair match, called for each
+  registered override on every create once a type override exists, now runs
+  compiled: a testbench creating objects under three type overrides runs
+  18% fewer instructions. A member access through the handle, a write to it
+  or passing it to a call still runs on the interpreter.
 
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled

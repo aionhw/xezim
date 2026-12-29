@@ -381,6 +381,11 @@ impl<'a> BytecodeCompiler<'a> {
                     self.local_var_is_string.insert(name.clone());
                     self.string_formal_names.insert(name);
                 }
+                // §8.4: a class handle, typed like a class formal. The leaf
+                // rewrite spells it only as an equality operand.
+                LocalKind::Handle => {
+                    self.method_handle_names.insert(name);
+                }
                 _ => {}
             }
             self.method_frame_leaves.push((key, kind));
