@@ -1727,6 +1727,19 @@ pub struct Simulator {
     pub stuck_clock_aborted: bool,
     compiled: bool,
     pub monitor: Option<(String, Vec<Expression>)>,
+    /// Active `$fmonitor*` tasks (§21.3.2: any number can be active at
+    /// once, unlike the single `$monitor`): task name, arguments (the
+    /// descriptor first), arming instance scope, arming `%m` suffix,
+    /// previously printed argument values, and the descriptor value as
+    /// armed, which `$fclose` cancels by.
+    pub fmonitors: Vec<(
+        String,
+        Vec<Expression>,
+        String,
+        String,
+        Option<Vec<Value>>,
+        i32,
+    )>,
     /// `$monitoroff` pauses (not destroys) the monitor; `$monitoron` resumes.
     pub monitor_paused: bool,
     /// System-task names already warned about this run — both the generic

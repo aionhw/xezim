@@ -207,8 +207,10 @@ impl Simulator {
 
     #[inline]
     pub(super) fn check_monitor(&mut self) {
-        // Idle: the body below would return at once.
-        if self.monitor_paused || self.monitor.is_none() {
+        // Idle: the body below would return at once. `$monitoroff` pauses
+        // only the `$monitor` (§21.2.3); `$fmonitor` tasks have no
+        // on/off counterpart (§21.3.2) and keep printing until `$fclose`.
+        if (self.monitor_paused || self.monitor.is_none()) && self.fmonitors.is_empty() {
             return;
         }
         self.check_monitor_slow()
@@ -216,26 +218,54 @@ impl Simulator {
 
     #[inline(never)]
     fn check_monitor_slow(&mut self) {
-        if self.monitor_paused {
-            return;
+        // No `sync_table_to_hashmap()` here: this runs at the end of
+        // EVERY time slot, and the sync mirrors the whole design
+        // (every signal and array element) into the name-keyed copy
+        // whenever anything was written — O(design) per slot, so a
+        // $monitor beside a 64K-entry memory made simulation ~1000x
+        // slower than the same design without one. Argument reads
+        // consult `signal_table` first (see `lookup_signal_value` /
+        // `get_signal_value_by_name`), exactly as the $strobe drain
+        // already relies on; the mirror is only for dump/inspection
+        // paths, which sync on demand.
+        // LRM §21.2.3: a monitor prints once when armed, then again only
+        // when one of its monitored arguments changes — EXCLUDING the time
+        // functions (otherwise it would print every time step). Snapshot
+        // the non-time argument values and compare against the last print.
+        // The $fmonitor* variants watch args[1..] (args[0] is the file
+        // descriptor) and write to that descriptor instead of stdout;
+        // §21.3.2 allows any number of them beside the one $monitor.
+        let mut jobs: Vec<(
+            String,
+            Vec<Expression>,
+            String,
+            String,
+            Option<Vec<Value>>,
+            Option<usize>,
+        )> = Vec::new();
+        if !self.monitor_paused
+            && let Some((tn, args)) = self.monitor.clone()
+        {
+            jobs.push((
+                tn,
+                args,
+                self.monitor_scope.clone(),
+                self.monitor_m_suffix.clone(),
+                self.monitor_arg_prev.clone(),
+                None,
+            ));
         }
-        if let Some((tn, args)) = self.monitor.clone() {
-            // No `sync_table_to_hashmap()` here: this runs at the end of
-            // EVERY time slot, and the sync mirrors the whole design
-            // (every signal and array element) into the name-keyed copy
-            // whenever anything was written — O(design) per slot, so a
-            // $monitor beside a 64K-entry memory made simulation ~1000x
-            // slower than the same design without one. Argument reads
-            // consult `signal_table` first (see `lookup_signal_value` /
-            // `get_signal_value_by_name`), exactly as the $strobe drain
-            // already relies on; the mirror is only for dump/inspection
-            // paths, which sync on demand.
-            // LRM §21.2.3: $monitor prints once when armed, then again only
-            // when one of its monitored arguments changes — EXCLUDING the time
-            // functions (otherwise it would print every time step). Snapshot
-            // the non-time argument values and compare against the last print.
-            // The $fmonitor* variants watch args[1..] (args[0] is the file
-            // descriptor) and write to that descriptor instead of stdout.
+        for (i, (tn, args, scope, suffix, prev, _raw)) in self.fmonitors.iter().enumerate() {
+            jobs.push((
+                tn.clone(),
+                args.clone(),
+                scope.clone(),
+                suffix.clone(),
+                prev.clone(),
+                Some(i),
+            ));
+        }
+        for (tn, args, scope, suffix, prev, fidx) in jobs {
             let is_file = tn.starts_with("$fmonitor");
             let watch: &[Expression] = if is_file {
                 args.get(1..).unwrap_or(&[])
@@ -247,25 +277,34 @@ impl Simulator {
                 .filter(|a| !Self::is_monitor_time_arg(a))
                 .map(|a| self.eval_expr(a))
                 .collect();
-            let changed = self.monitor_arg_prev.as_deref() != Some(cur.as_slice());
-            if changed {
-                // Reinstall the ARMING scope so a `%m` in the format string
-                // names the instance that armed the monitor, not whatever the
-                // slot-end check happens to run under.
-                let saved_block = std::mem::take(&mut self.m_block_scope);
-                self.m_block_scope = self.monitor_scope.clone();
-                self.monitor_m_active = true;
-                if is_file {
-                    let tn2 = format!("$monitor{}", &tn["$fmonitor".len()..]);
-                    let _ = self.write_file_handle_named(&args, true, &tn2);
-                } else {
-                    let m = self.format_args(&args, &tn);
-                    self.record_output(m.clone());
-                    self.stdout_writeln(&m);
+            if prev.as_deref() == Some(cur.as_slice()) {
+                continue;
+            }
+            // Reinstall the ARMING scope so a `%m` in the format string
+            // names the instance that armed the monitor, not whatever the
+            // slot-end check happens to run under.
+            let saved_block = std::mem::take(&mut self.m_block_scope);
+            let saved_suffix = std::mem::replace(&mut self.monitor_m_suffix, suffix);
+            self.m_block_scope = scope;
+            self.monitor_m_active = true;
+            if is_file {
+                let tn2 = format!("$monitor{}", &tn["$fmonitor".len()..]);
+                let _ = self.write_file_handle_named(&args, true, &tn2);
+            } else {
+                let m = self.format_args(&args, &tn);
+                self.record_output(m.clone());
+                self.stdout_writeln(&m);
+            }
+            self.monitor_m_active = false;
+            self.m_block_scope = saved_block;
+            self.monitor_m_suffix = saved_suffix;
+            match fidx {
+                Some(i) => {
+                    if let Some(m) = self.fmonitors.get_mut(i) {
+                        m.4 = Some(cur);
+                    }
                 }
-                self.monitor_m_active = false;
-                self.m_block_scope = saved_block;
-                self.monitor_arg_prev = Some(cur);
+                None => self.monitor_arg_prev = Some(cur),
             }
         }
     }

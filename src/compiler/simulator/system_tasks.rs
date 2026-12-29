@@ -708,16 +708,24 @@ impl Simulator {
                 self.monitor_m_suffix = self.m_path();
                 self.monitor_arg_prev = None; // fresh arm ⇒ slot-end print
             }
-            // §21.2.3 file variant: SHARES the single $monitor slot (xezim
-            // models one active monitor; the LRM allows any number of
-            // $fmonitor tasks — approximation: the last armed $monitor or
-            // $fmonitor wins). check_monitor routes "$fmonitor*" output to
-            // the file descriptor in args[0] and watches args[1..].
+            // §21.3.2: any number of $fmonitor tasks can be simultaneously
+            // active, beside the single $monitor; $fclose cancels the ones
+            // on its descriptor. Re-arming the same descriptor replaces
+            // its monitor rather than printing twice per change.
             "$fmonitor" | "$fmonitorb" | "$fmonitorh" | "$fmonitoro" => {
-                self.monitor = Some((name.to_string(), args.to_vec()));
-                self.monitor_scope = self.active_instance_scope();
-                self.monitor_m_suffix = self.m_path();
-                self.monitor_arg_prev = None; // fresh arm ⇒ slot-end print
+                let raw = args
+                    .first()
+                    .map(|a| self.eval_expr(a).to_i64().unwrap_or(0) as i32)
+                    .unwrap_or(0);
+                self.fmonitors.retain(|m| m.5 != raw);
+                self.fmonitors.push((
+                    name.to_string(),
+                    args.to_vec(),
+                    self.active_instance_scope(),
+                    self.m_path(),
+                    None, // fresh arm ⇒ slot-end print
+                    raw,
+                ));
             }
             "$monitoroff" => {
                 self.monitor_paused = true;

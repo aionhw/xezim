@@ -125,7 +125,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.4, §13.5.2: PreboundCompiledMethod::frame_leaves may hold class-handle leaves.
 // §10.4.2: NbaSlow::struct_pattern.
 // §14.3, §4.4.2: clocking blocks tick again in the late passes of a slot.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb7";
+// 0xb8 adds fmonitors (the active $fmonitor tasks, §21.3.2).
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb8";
 
 #[derive(Default)]
 struct Session {
@@ -1848,6 +1849,7 @@ checkpoint_state!(
     neg_timing,
     pla_calls,
     monitor,
+    fmonitors,
     monitor_arg_prev,
     monitor_m_suffix,
     monitor_paused,

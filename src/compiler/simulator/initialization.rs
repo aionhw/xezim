@@ -5855,6 +5855,7 @@ impl Simulator {
             stuck_clock_aborted: false,
             compiled: false,
             monitor: None,
+            fmonitors: Vec::new(),
             monitor_paused: false,
             warned_system_tasks: HashSet::default(),
             monitor_prev: HashMap::default(),

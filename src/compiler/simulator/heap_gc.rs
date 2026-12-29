@@ -513,6 +513,7 @@ impl Simulator {
             reactive_conts,
             static_struct_holders,
             monitor,
+            fmonitors,
             monitor_prev,
             monitor_arg_prev,
             delayed_updates,
