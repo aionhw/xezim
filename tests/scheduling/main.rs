@@ -267,6 +267,7 @@ mod sampled_action_468;
 mod sampled_action_array_509;
 
 mod sva_abort_properties;
+mod sva_local_output_increment;
 mod sva_until_properties;
 
 mod or_vacuity_508;
