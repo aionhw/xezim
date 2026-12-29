@@ -12,12 +12,12 @@ fn unpacked_concat_typed_pattern_bounds() {
 module top;
   typedef int AI3[1:3];
   typedef int AI0[0:2];
-  typedef int AI2[2][2];
+  typedef int AID[3:1];
   AI3 A3;
   int A9[1:9];
   int b[6];
   int q[$];
-  int c[4];
+  int c[3];
   initial begin
     A3 = '{1, 2, 3};
     A9 = {A3, 4, AI3'{5, 6, 7}, 8, 9};
@@ -26,7 +26,7 @@ module top;
     $display("B=%p", b);
     q = {AI3'{7, 8, 9}, 10};
     $display("Q=%p", q);
-    c = {AI2'{'{1, 2}, '{3, 4}}};
+    c = {AID'{30, 20, 10}};
     $display("C=%p", c);
     $finish;
   end
@@ -42,7 +42,7 @@ endmodule
         "A9='{1, 2, 3, 4, 5, 6, 7, 8, 9}",
         "B='{10, 11, 12, 20, 21, 22}",
         "Q='{7, 8, 9, 10}",
-        "C='{1, 2, 3, 4}",
+        "C='{30, 20, 10}",
     ] {
         assert!(out.iter().any(|m| m == want), "missing {want:?}; got {out:?}");
     }
