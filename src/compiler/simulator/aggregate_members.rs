@@ -7506,16 +7506,14 @@ impl Simulator {
         out
     }
 
-    /// §13.4.1: the value of `return d[i];` (or `return d[i].inner;`) in a
-    /// function whose return type is an unpacked struct. The element of an
-    /// array formal, a local array or a module array has no container value:
-    /// its members are separate leaves, read here one by one. `None` when the
-    /// return type is not an unpacked struct or `e` is not such a reference.
+    /// §13.4.1: assemble the value of an unpacked struct returned from
+    /// a class property or array element. Its members live in separate
+    /// cells, so reading the container alone loses the scalar fields.
     pub(super) fn ret_struct_elem_value(&mut self, e: &Expression) -> Option<Value> {
         let e = Self::peel_parens(e);
         if !matches!(
             e.kind,
-            ExprKind::Index { .. } | ExprKind::MemberAccess(_)
+            ExprKind::Index { .. } | ExprKind::MemberAccess(_) | ExprKind::Ident(_)
         ) {
             return None;
         }
@@ -7530,6 +7528,22 @@ impl Simulator {
             },
         };
         if !may {
+            return None;
+        }
+        // §7.2, §13.4.1: an object property has per-instance leaves,
+        // not a scalar container. Its collection members are staged separately.
+        if !self.no_class_objects()
+            && Self::receiver_prop_name(e).is_some_and(|p| self.struct_prop_name_possible(p))
+            && Self::cond_expr_is_effect_free(e, false)
+            && let Some((handle, prop)) = self.class_prop_receiver(e)
+            && let Some(su) = self.class_prop_struct(handle, &prop)
+            && Self::spreads_member_wise(&su)
+            && !self.whole_class_array_prop(e, handle, &prop)
+            && self.unpacked_struct_of(&self.return_frame_type()?).is_some()
+        {
+            return self.pack_class_unpacked(handle, &prop, &su);
+        }
+        if matches!(e.kind, ExprKind::Ident(_)) {
             return None;
         }
         if Self::is_struct_elem_ref(e) {

@@ -1637,10 +1637,12 @@ impl Simulator {
     ) -> Expression {
         Expression::new(
             ExprKind::Number(Box::new(NumberLiteral::Integer {
-                size: None,
+                size: Some(64),
                 signed: false,
                 base: NumberBase::Decimal,
-                value: String::new(),
+                // The literal cache is skipped by checkpoint serialization.
+                // Keep the slot in the literal itself for restore and release.
+                value: idx.to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(Some((idx, 0u64, 64u32))),
             })),
             span,
