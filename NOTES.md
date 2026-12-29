@@ -8,6 +8,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- Merged covergroup type coverage (`type_option.merge_instances`) unions
+  the instances' bins by bin name (§19.11.3), a merged bin needs the
+  maximum `at_least` of its instances (§19.11.1), a coverpoint's type
+  coverage without merging weights instances by the coverpoint's
+  `option.weight`, and `option.get_inst_coverage` enables per-instance
+  coverage under merging (§19.7).
 - **Performance** — Signal reads in RTL and memory models skip redundant
   function and class parameter lookups. Unqualified names still resolve
   in the active instance (§23.8).
