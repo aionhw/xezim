@@ -119,6 +119,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   assertion and a loop condition (§16.9.3). They gave 0 there.
 - `$global_clock` is the whole event of the global clocking, with its guard
   and every term (§14.14).
+- A port connected to a member of a packed structure or to an array element
+  (`.q(a.y)`, `.q(a[1])`) reads the parent's data when the child declares its
+  own `a` (§23.3.3, §7.2.1). A continuous assignment, a combinational block
+  or an event of the child read the child's `a` without a message.
 - Clocking blocks honor event lists and guards. Edge-skewed output drives
   follow the original clock. Concurrent assertions can use a block or its
   sampled inputs as clocks (§14.3, §14.4, §16.13).

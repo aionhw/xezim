@@ -3759,6 +3759,47 @@ impl Simulator {
         Some((id, off))
     }
 
+    /// The member `name` of the packed structure `base`, `w` bits from `off`
+    /// of its value `whole`, with the member's declared type.
+    fn packed_leaf_value(&self, name: &str, base: &str, whole: &Value, off: u32, w: u32) -> Value {
+        let mut v = whole.range_select((off + w - 1) as usize, off as usize);
+        // §7.2.1: the slice is a raw bit pattern — re-stamp the
+        // member's DECLARED signedness (`int s` in a packed struct
+        // printed as unsigned without this).
+        if let Some(field) = name.strip_prefix(&format!("{}.", base)) {
+            if w == 64 && self.union_real_member(base, field) {
+                return Self::union_real_read(v);
+            }
+            if self.struct_member_signed(base, field) {
+                v.is_signed = true;
+            }
+            // §7.2.1: a 2-state member of a 4-state struct reads
+            // its x/z bits as 0.
+            if v.has_xz()
+                && !self.mixed_packed_vars.is_empty()
+                && self.packed_member_two_state(base, field)
+            {
+                let signed = v.is_signed;
+                v = v.to_two_state();
+                v.is_signed = signed;
+            }
+        }
+        v
+    }
+
+    /// §23.3.3, §7.2.1: the value of a port actual of the parent that is a
+    /// member of a packed structure (`mark_actual_rooted` in core). The
+    /// structure is the parent's, whatever the child declares.
+    pub(super) fn parent_packed_member(&self, hier: &HierarchicalIdentifier) -> Option<Value> {
+        if hier.path.iter().any(|s| !s.selects.is_empty()) {
+            return None;
+        }
+        let name = self.resolve_hier_name(hier);
+        let (base, off, w) = self.packed_leaf_of_hier(&name)?;
+        let id = *self.signal_name_to_id.get(base.as_str())?;
+        Some(self.packed_leaf_value(&name, &base, &self.signal_table[id], off, w))
+    }
+
     pub(super) fn packed_leaf_of_hier(&self, full: &str) -> Option<(String, u32, u32)> {
         // §7.2.1: try EVERY split point, longest base first. `a.b.c.d` may be
         // the signal `a.b` with the field path `c.d` — the layout records a
@@ -3898,29 +3939,7 @@ impl Simulator {
             // §13.5.2: an aliased `ref` formal's member is the actual's.
             let aliased = self.ref_alias_base_value(&base);
             if let Some(cur) = aliased.or_else(|| self.get_local_or_signal(&base)) {
-                let mut v = cur.range_select((off + w - 1) as usize, off as usize);
-                // §7.2.1: the slice is a raw bit pattern — re-stamp the
-                // member's DECLARED signedness (`int s` in a packed struct
-                // printed as unsigned without this).
-                if let Some(field) = name.strip_prefix(&format!("{}.", base)) {
-                    if w == 64 && self.union_real_member(&base, field) {
-                        return Some(Self::union_real_read(v));
-                    }
-                    if self.struct_member_signed(&base, field) {
-                        v.is_signed = true;
-                    }
-                    // §7.2.1: a 2-state member of a 4-state struct reads
-                    // its x/z bits as 0.
-                    if v.has_xz()
-                        && !self.mixed_packed_vars.is_empty()
-                        && self.packed_member_two_state(&base, field)
-                    {
-                        let signed = v.is_signed;
-                        v = v.to_two_state();
-                        v.is_signed = signed;
-                    }
-                }
-                return Some(v);
+                return Some(self.packed_leaf_value(name, &base, &cur, off, w));
             }
         }
         if self.has_any_assoc_tables()

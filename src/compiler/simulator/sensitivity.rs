@@ -3356,6 +3356,9 @@ impl Simulator {
         {
             return Some(id);
         }
+        // A rooted actual is a name of the parent (§23.3.3), never one of the
+        // instance's own.
+        let scope_hint = scope_hint.filter(|_| hier.root != Some(crate::ast::expr::HierRoot::Root));
         if let Some(scope) = scope_hint {
             let qualified = format!("{}.{}", scope, name);
             if let Some(&id) = self.signal_name_to_id.get(qualified.as_str()) {
@@ -3529,6 +3532,8 @@ impl Simulator {
                 // such would read bit 0 of the whole-array signal storage
                 // instead of element 0.
                 let name = Self::resolve_hier_name_static(hier, &self.module);
+                let scope_hint =
+                    scope_hint.filter(|_| hier.root != Some(crate::ast::expr::HierRoot::Root));
                 let scoped = scope_hint.map(|sc| format!("{sc}.{name}"));
                 let unpacked = |name: &str| {
                     self.has_array_entry(name)

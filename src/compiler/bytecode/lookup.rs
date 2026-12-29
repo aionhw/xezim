@@ -49,6 +49,15 @@ impl<'a> BytecodeCompiler<'a> {
             .cloned()
     }
 
+    /// The scope that a name of this body is looked up in before the flat
+    /// tables. §23.3.3: a rooted name (`mark_actual_rooted` in core) is a port
+    /// actual of the parent, so a declaration of the child must not catch it.
+    pub(super) fn scope_of(&self, hier: &HierarchicalIdentifier) -> Option<&String> {
+        self.scope_hint
+            .as_ref()
+            .filter(|_| hier.root != Some(crate::ast::expr::HierRoot::Root))
+    }
+
     pub(super) fn lookup_signal_id(&self, hier: &HierarchicalIdentifier) -> Option<usize> {
         // §26.3: package code's own parameter is a constant; its own (or
         // imported) variable is that package's signal.
