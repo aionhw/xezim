@@ -336,3 +336,202 @@ endmodule
         }
     }
 }
+
+fn check_method_paths(name: &str, src: &str, expected: &[&str], scopes: &[&str]) {
+    for compiled in [false, true] {
+        let text = run(name, src, compiled);
+        let lines: Vec<_> = text.lines().filter_map(|l| l.strip_prefix("T|")).collect();
+        assert_eq!(lines, expected, "{text}");
+        if compiled {
+            for scope in scopes {
+                let key = format!("scope={scope}");
+                let mut ran = false;
+                for line in text
+                    .lines()
+                    .filter(|l| l.split_whitespace().any(|w| w == key))
+                {
+                    assert!(!line.contains("reason="), "{text}");
+                    ran |= line.contains("runs-compiled");
+                }
+                assert!(ran, "missing compiled {scope}: {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lexical_clock_and_instance_events() {
+    let src = r#"
+`timescale 1ns/1ps
+package p;
+ class source;
+   event e;
+   time seen;
+   function void pulse(); ->e; seen=$realtime; endfunction
+   function void post(); ->>e; endfunction
+   function realtime now(); return $realtime; endfunction
+   function time stamp(); return $time; endfunction
+   function int low(); return $stime; endfunction
+ endclass
+endpackage
+`timescale 1ps/1ps
+module top;
+ import p::*;
+ source a=new;
+ source b=new;
+ int hits=0;
+ initial forever begin @(a.e); hits++; end
+ initial begin
+   #1600;
+   b.pulse();
+   #1;
+   $display("T|%0.3f %0d %0d %0d %0d",a.now(),a.stamp(),a.low(),b.seen,hits);
+   a.pulse();
+   #1;
+   $display("T|active %0d",hits);
+   a.post();
+   $display("T|before %0d",hits);
+   #1;
+   $display("T|after %0d",hits);
+   $finish;
+ end
+endmodule
+"#;
+    check_method_paths(
+        "clock",
+        src,
+        &["1.601 2 2 2 0", "active 1", "before 1", "after 2"],
+        &[
+            "source.pulse",
+            "source.post",
+            "source.low",
+            "source.stamp",
+            "source.now",
+        ],
+    );
+}
+
+#[test]
+fn typedef_calls_evaluate_once_per_specialization() {
+    let src = r#"
+class packet;
+ int id;
+ function new(int i); id=i; endfunction
+endclass
+class service #(int K=17);
+ static int hits;
+ static function int count();return K+(++hits);endfunction
+ static function int read(packet p);return p.id+K;endfunction
+endclass
+class basic;
+ static function int value();return 9;endfunction
+endclass
+class user #(int N=2);
+ typedef service#(N) api;
+ typedef basic plain;
+ function int run(packet p);return api::count()+api::read(p)+plain::value();endfunction
+ function int direct(packet p);
+   return service#(N)::count()+service#(N)::read(p)+plain::value();
+ endfunction
+endclass
+module top;
+ user#(2) a=new;
+ user#(8) b=new;
+ packet p=new(4);
+ initial begin
+   repeat(3) $display("T|%0d %0d",a.run(p),b.run(p));
+   $display("T|%0d %0d",a.direct(p),b.direct(p));
+ end
+endmodule
+"#;
+    check_method_paths(
+        "calls",
+        src,
+        &["18 30", "19 31", "20 32", "21 33"],
+        &["user.run", "user.direct"],
+    );
+}
+
+#[test]
+fn concatenated_handle_queues_keep_order_and_identity() {
+    let src = r#"
+class item;
+ int id;
+ function new(int i); id=i;endfunction
+endclass
+class walker;
+ item left[$],right[$];
+ function int sum();
+   item both[$];
+   int total=0;
+   both={left,right};
+   foreach(both[i]) total=total*10+both[i].id;
+   return total;
+ endfunction
+endclass
+module top;
+ walker w=new;
+ item a=new(3),b=new(5);
+ initial begin
+  $display("T|%0d",w.sum());
+  w.left.push_back(a); w.right.push_back(b);
+  $display("T|%0d",w.sum());
+  w.left.push_back(b); b.id=6;
+  $display("T|%0d",w.sum());
+ end
+endmodule
+"#;
+    check_method_paths("concat", src, &["0", "35", "366"], &["walker.sum"]);
+}
+
+#[test]
+fn specialized_static_ref_updates_the_callers_property() {
+    let src = r#"
+class packet;
+ int val=4;
+endclass
+class access #(type T=packet,int STEP=3);
+ static function int bump(ref int i,input T obj);
+   i+=STEP;
+   return obj.val+i;
+ endfunction
+endclass
+class cursor #(type T=packet,int N=2);
+ int pos;
+ T data;
+ function int next();
+   return access#(T,N)::bump(pos,data);
+ endfunction
+ function int local_next();
+   int pos=40;
+   return access#(T,N)::bump(pos,data);
+ endfunction
+endclass
+module top;
+ cursor#(packet,7) a=new;
+ cursor#(packet,5) b=new;
+ packet p=new;
+ initial begin
+   a.data=p; b.data=p;
+   repeat(2) begin
+     $display("T|%0d %0d",a.next(),b.next());
+     $display("T|local %0d %0d",a.local_next(),b.local_next());
+     $display("T|pos %0d %0d",a.pos,b.pos);
+   end
+ end
+endmodule
+"#;
+    check_method_paths(
+        "ref",
+        src,
+        &[
+            "11 9",
+            "local 51 49",
+            "pos 7 5",
+            "18 14",
+            "local 51 49",
+            "pos 14 10",
+        ],
+        &["cursor.next"],
+    );
+}
