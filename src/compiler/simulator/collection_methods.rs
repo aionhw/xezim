@@ -5333,12 +5333,16 @@ impl Simulator {
                 return Some((key, String::new()));
             }
             // An element that is itself a `'{..}` pattern (a dynamic array of
-            // UNPACKED structs) is scattered member-wise, not evaluated.
+            // UNPACKED structs) is scattered member-wise, not evaluated. So is
+            // one that names or computes such a struct (§7.2, §10.9.2).
+            let struct_elem = dims.len() == 1 && self.unpacked_struct_of(queue_data_type).is_some();
             for (j, part) in parts.iter().enumerate() {
-                if matches!(
-                    self.unpacked_pattern(part).kind,
-                    ExprKind::AssignmentPattern(_)
-                ) {
+                if struct_elem
+                    || matches!(
+                        self.unpacked_pattern(part).kind,
+                        ExprKind::AssignmentPattern(_)
+                    )
+                {
                     self.assign_pattern_or_leaf(&format!("{}[{}]", key, j), queue_data_type, part);
                     continue;
                 }

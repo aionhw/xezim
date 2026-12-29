@@ -384,7 +384,8 @@ thread_local! {}
 // 5f83: sequence event/triggered resolution for instances and arguments.
 // 5f83: a rooted port actual connected to a packed member or an element reads the parent's data
 // (§23.3.3, §7.2.1), not a same-named declaration of the child.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f83;
+// 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f84;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

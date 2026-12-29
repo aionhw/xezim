@@ -5910,7 +5910,9 @@ impl Simulator {
         let name = name.to_string();
         let known = match kind {
             StructCollKind::Dynamic => self.has_dynamic_array(&name),
-            StructCollKind::Queue => self.has_queue_var(&name),
+            // The return of a call takes its formals' members off
+            // `dynamic_arrays` only (`pop_and_restore_queue_frame`).
+            StructCollKind::Queue => self.has_queue_var(&name) && self.has_dynamic_array(&name),
             StructCollKind::Assoc => self.has_assoc_entry(&name),
             StructCollKind::Fixed | StructCollKind::FixedScalar => return,
         };
