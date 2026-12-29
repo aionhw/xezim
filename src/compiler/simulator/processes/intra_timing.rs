@@ -889,6 +889,9 @@ impl Simulator {
         }
         let mut rhs = Self::unparen(rvalue);
         let Some(su) = target else {
+            if let ExprKind::AssignmentPattern(items) = &rhs.kind {
+                return self.capture_nba_struct_items(lvalue, items, rhs.span);
+            }
             // A whole array of such structs is captured from a plain name.
             return self.delayed_struct_collections_snapshot(rhs, rhs.span);
         };
@@ -908,6 +911,61 @@ impl Simulator {
         let mut slots = Vec::new();
         let captured = self.snapshot_struct_value(rhs, &su, &mut slots);
         Some((captured, Some(Self::intra_release_stmt(&slots, rhs.span))))
+    }
+
+    /// §10.4.2, §10.9.1: the pattern `items` for the one-dimensional array of
+    /// structs `lvalue`, each item read now with its collection members.
+    /// `None`, with nothing read, for any other target or item.
+    fn capture_nba_struct_items(
+        &mut self,
+        lvalue: &Expression,
+        items: &[AssignmentPatternItem],
+        span: crate::ast::Span,
+    ) -> Option<(Expression, Option<Statement>)> {
+        let name = self
+            .expr_assoc_name(lvalue)
+            .or_else(|| self.flat_member_name(lvalue))?;
+        if self.has_array_2d_or_nd(&name) {
+            return None;
+        }
+        let su = self.queue_elem_struct(&name)?;
+        if !self.struct_has_collection_member(&su)
+            || !items.iter().all(|item| {
+                matches!(
+                    item,
+                    AssignmentPatternItem::Ordered(e)
+                        | AssignmentPatternItem::Keyed(_, e)
+                        | AssignmentPatternItem::Default(e)
+                    if !matches!(
+                        e.kind,
+                        ExprKind::Replication(_) | ExprKind::Concatenation(_)
+                    )
+                )
+            })
+        {
+            return None;
+        }
+        let mut slots = Vec::new();
+        let mut captured = Vec::with_capacity(items.len());
+        for item in items {
+            captured.push(match item {
+                AssignmentPatternItem::Ordered(e) => {
+                    AssignmentPatternItem::Ordered(self.snapshot_struct_value(e, &su, &mut slots))
+                }
+                AssignmentPatternItem::Keyed(key, e) => AssignmentPatternItem::Keyed(
+                    key.clone(),
+                    self.snapshot_struct_value(e, &su, &mut slots),
+                ),
+                AssignmentPatternItem::Default(e) => {
+                    AssignmentPatternItem::Default(self.snapshot_struct_value(e, &su, &mut slots))
+                }
+                other => other.clone(),
+            });
+        }
+        Some((
+            Expression::new(ExprKind::AssignmentPattern(captured), span),
+            Some(Self::intra_release_stmt(&slots, span)),
+        ))
     }
 
     /// §7.2.1 and §9.4.5: a struct is sampled with its collection

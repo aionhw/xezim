@@ -209,6 +209,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`c.s == v`, `c.q[0] == v`, `v == f()`), with their queues, dynamic,
   associative and fixed arrays and nested structs; so do whole arrays of
   structs. Such a comparison gave x or 0, or ignored the queues (§7.2, §11.4.5).
+- A struct used as an item of an assignment pattern (`q = '{v, w}`,
+  `f = '{default: v}`, `n = '{i: v, z: 1}`, `q <= '{v}`) keeps its queue,
+  dynamic and associative array members. They arrived empty (§7.2.1, §10.9).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
