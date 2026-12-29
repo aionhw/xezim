@@ -131,9 +131,8 @@ impl<'a> BytecodeCompiler<'a> {
         new_type_map: &HashMap<String, String>,
         scope_static_receivers: &HashSet<String>,
         handle_local_types: &HashMap<String, String>,
-        string_method_names: &HashSet<String>,
         functions: &'a HashMap<String, FunctionDeclaration>,
-        pkg_enum_consts: &HashMap<String, Value>,
+        pkg_enum_consts: &'a HashMap<String, Value>,
         method_class: &str,
         handle_member_types: &'a HashMap<String, HashMap<String, String>>,
         class_shadow_names: &HashSet<String>,
@@ -429,11 +428,10 @@ impl<'a> BytecodeCompiler<'a> {
         // formal / class-typed local, consulted by
         // `method_handle_chain_class` so `sched.m_parent.get_pt()` admits.
         self.method_handle_local_types = handle_local_types.clone();
-        self.method_string_ret_names = string_method_names.clone();
         // class-perf P2: the free-function table, for CallFreeFunction
         // lowering and string-return typing of free callees.
         self.set_functions(functions);
-        self.pkg_enum_consts = pkg_enum_consts.clone();
+        self.pkg_enum_consts = Some(pkg_enum_consts);
         self.static_member_names = static_member_names.clone();
         self.class_const_names = class_const_names.clone();
         self.new_type_map = new_type_map.clone();
@@ -592,8 +590,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.method_this_reg = None;
             self.method_handle_names.clear();
             self.method_handle_local_types.clear();
-            self.method_string_ret_names.clear();
-            self.pkg_enum_consts.clear();
+            self.pkg_enum_consts = None;
             self.functions = None;
             self.function_scope_index = None;
             self.deferred_functions = None;

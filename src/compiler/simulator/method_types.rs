@@ -499,6 +499,46 @@ impl Simulator {
         // every arithmetic/bitwise operand each evaluation, so keep this free
         // of allocations.
         let (recv_expr, mname): (&Expression, &str) = match &func.kind {
+            // A width probe must not run a static function for its side
+            // effects. Only use widths independent of specialization.
+            ExprKind::MemberAccess(m) if m.scoped => {
+                let base = match &m.expr.kind {
+                    ExprKind::Specialization(spec) => &spec.base.kind,
+                    other => other,
+                };
+                let ExprKind::Ident(h) = base else { return None };
+                if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+                    return None;
+                }
+                let name = &h.path[0].name.name;
+                let classes = &self.module.classes;
+                let context = self.class_context_stack.last().and_then(Option::as_ref)
+                    .and_then(|c| classes.get(c));
+                if context.is_some_and(|cd| cd.type_param_names.contains(name)) {
+                    return None;
+                }
+                let target = match context.and_then(|cd| cd.typedef_targets.get(name)) {
+                    Some(DataType::TypeReference { name, dimensions, .. })
+                        if dimensions.is_empty() && name.scopes.is_empty() => &name.name.name,
+                    None => name,
+                    _ => return None,
+                };
+                let cd = classes.get(target)?;
+                let method = &m.member.name;
+                if !cd.static_methods.contains(method) {
+                    return None;
+                }
+                let crate::ast::decl::ClassMethodKind::Function(f) = &cd.methods.get(method)?.kind
+                else {
+                    return None;
+                };
+                if matches!(f.return_type, DataType::IntegerAtom { .. })
+                    || Self::packed_dims_are_constant(&f.return_type)
+                {
+                    return self.method_ret_width(target, method);
+                }
+                return None;
+            }
             ExprKind::MemberAccess(bx_member_access1) => { let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); (expr, member.name.as_str()) },
             // A BARE `f(...)` call inside a class-method frame is
             // this-bounded: its width is the return type of the method

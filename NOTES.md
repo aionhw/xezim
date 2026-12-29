@@ -12,6 +12,22 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   collection of its class with the same name (§23.9). In a parameterized
   class, and when another class or the module had a collection of that name
   too, writes to its members were lost and they read 0.
+- **Performance** — Method compilation shares class hierarchy and string return
+  information, borrows package enum constants and resolves static receivers on
+  demand. Names that cannot match an interface alias bypass its lookup cache.
+
+- **Class methods** — Bytecode now handles lexical time units, instance
+  event triggers and concatenation of instance handle queues into local
+  queues. Static calls through class typedefs and explicit specializations
+  support more argument types, including instance fields passed by reference
+  to explicit specializations. Width inference avoids running static
+  functions twice in nested arithmetic for fixed-width integral returns.
+
+- **Performance** — The bytecode compiler now handles static calls through
+  class typedefs, zero-argument calls on explicit specializations, scope
+  formatting with `%m`, local sequence copies into instance queues and
+  iteration over static string queues.
+
 - **Correctness** — Returning an unpacked struct directly from a class
   property preserves its scalar fields alongside collection members, including
   X and Z bits. Restoring a checkpoint keeps distinct captured values in

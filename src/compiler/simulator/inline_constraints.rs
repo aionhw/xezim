@@ -4842,6 +4842,10 @@ impl Simulator {
         // 1.6, so testbench `$realtime != 1.6` compares hold. Multiplying by
         // tick seconds first (1e-12 is inexact) drifted by an ulp.
         let (unit_exp, _) = self.current_timescale_exp();
+        self.real_time_in_unit(unit_exp)
+    }
+
+    pub(super) fn real_time_in_unit(&self, unit_exp: i32) -> f64 {
         let diff = unit_exp - self.tick_exp();
         if diff >= 0 {
             self.time as f64 / 10f64.powi(diff)

@@ -4,6 +4,26 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// Direct calls omit the method frame. In particular, %m must see
+/// the callee's own lexical scope, even after the direct-call cache warms.
+fn needs_method_frame(insn: &super::bytecode::Insn) -> bool {
+    use super::bytecode::{FmtSeg, Insn};
+    match insn {
+        Insn::CallStaticScoped(call) => matches!(
+            call.receiver, super::bytecode::StaticReceiver::SpecializedMembers(..)
+        ),
+        Insn::EvalExprFallback(..)
+        | Insn::StmtFallback(..)
+        | Insn::TriggerMember(..)
+        | Insn::ConcatMemberQueues(..)
+        | Insn::StoreDynElem(..)
+        | Insn::LoadProcessLocal(..)
+        | Insn::Cast(..) => true,
+        Insn::Format(_, fmt) => fmt.segs.iter().any(|seg| matches!(seg, FmtSeg::Scope)),
+        _ => false,
+    }
+}
+
 /// Name prefix of a compiled caller's frame temp bound to a non-input
 /// `string` formal (`vm_args_with_writeback`); other temps are `\0vmarg<i>`.
 pub(super) const VM_STRING_TEMP: &str = "\u{0}vmstr";
@@ -80,126 +100,54 @@ impl Simulator {
         names
     }
 
-    /// class-perf: the set of BARE idents (single segment, no selects) that
-    /// resolve to `this.<member>` in a method body — a directly-declared or
-    /// extends-inherited INSTANCE property of the method's class that is
-    /// bare-key STABLE for every possible instance. A bare ident naming one
-    /// of these compiles to `LoadClassMember(this_reg, name)` (matching the
-    /// interpreter's method-member resolution). Everything else in
-    /// `class_shadow_names` (shadowed members, enclosing-class members,
-    /// statics) still BAILS: the compiled path cannot model shadowed storage
-    /// keys nor class-static cells, so those must fall to the AST
-    /// interpreter.
-    pub(super) fn bare_class_member_names_for(
+    /// §8.14: a bare property must have one instance declaration on
+    /// the chain and no redeclaration in any possible derived receiver.
+    /// Unrelated classes with the same spelling do not affect its slot.
+    fn bare_class_member_names(
         &self,
-        handle: usize,
         cname: &str,
+        loadable: &HashSet<String>,
+        subclasses: &HashMap<String, Vec<String>>,
     ) -> HashSet<String> {
-        use std::collections::HashMap as StdMap;
-        // Collect the method-class + its full extends chain (the classes whose
-        // instance properties are visible on `this`). Enclosing-class members
-        // are deliberately EXCLUDED: a bare name in a nested class does NOT
-        // resolve to an enclosing class's member without `Outer::x`.
-        let mut chain: Vec<String> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::default();
-        let mut cur = cname.to_string();
-        while let Some(cd) = self.module.classes.get(&cur) {
-            chain.push(cur.clone());
-            seen.insert(cur.clone());
-            if let Some(b) = &cd.extends {
-                if seen.contains(b) {
-                    break;
-                }
-                cur = b.clone();
-            } else {
+        let mut seen = HashSet::default();
+        let mut names = HashSet::default();
+        let mut declared = HashSet::default();
+        let mut cur = Some(cname);
+        while let Some(name) = cur {
+            let Some(cd) = self.module.classes.get(name) else { break };
+            if !seen.insert(name) {
                 break;
             }
+            for p in cd.properties.keys() {
+                if !loadable.contains(p) {
+                    continue;
+                }
+                if !declared.insert(p.as_str()) {
+                    names.remove(p);
+                } else if !cd.static_properties.contains(p) {
+                    names.insert(p.clone());
+                }
+            }
+            cur = cd.extends.as_deref();
         }
-        // Storage keys are laid out per instance: the LEAF-MOST declarer of a
-        // name on the instance's chain keeps the bare key; every other
-        // declarer stores under "<Class>::<name>". A bare-key read is
-        // therefore only correct for ALL instances if NO class that can be
-        // the leaf — i.e. cname itself or any TRANSITIVE DESCENDANT — other
-        // than the chain declarer redeclares the name. Declarations on
-        // UNRELATED chains are irrelevant (an instance is on one chain only):
-        // UVM declares `m_parent` in uvm_component, uvm_phase, uvm_reg, ...
-        // but that never collides, so a module-wide count is far too
-        // conservative (it made every such getter bail).
-        let mut descendant_decls: StdMap<&str, usize> = StdMap::new();
-        for (dn, _) in self.module.classes.iter() {
-            if seen.contains(dn) {
-                continue; // chain classes were counted below
-            }
-            // Is `cname` on dn's ancestor chain?
-            let mut a = dn.clone();
-            let mut seen_a: HashSet<String> = HashSet::default();
-            let mut is_desc = false;
-            while let Some(ad) = self.module.classes.get(&a) {
-                if !seen_a.insert(a.clone()) {
-                    break;
-                }
-                if a == cname {
-                    is_desc = true;
-                    break;
-                }
-                match &ad.extends {
-                    Some(b) => a = b.clone(),
-                    None => break,
-                }
-            }
-            if !is_desc {
-                continue;
-            }
-            if let Some(dd) = self.module.classes.get(dn) {
-                for p in dd.properties.keys() {
-                    *descendant_decls.entry(p.as_str()).or_insert(0) += 1;
-                }
-            }
+        if names.is_empty() || !subclasses.contains_key(cname) {
+            return names;
         }
-        let mut names = HashSet::default();
-        for cn in &chain {
-            if let Some(cd) = self.module.classes.get(cn) {
-                for p in cd.properties.keys() {
-                    // STATIC members (and class-body localparams, which the
-                    // elaborator also registers in `static_properties`) are
-                    // NOT instance storage: their cell is per-class (and per
-                    // SPECIALIZATION for parameterized classes), so a heap
-                    // read is wrong (0 / generic value). They must stay on
-                    // the interpreter path.
-                    if cd.static_properties.contains(p) {
-                        continue;
-                    }
-                    // The name must be declared EXACTLY ONCE on the instance
-                    // chain rooted at this class — chain redeclarations below
-                    // cname are descendant_decls, chain redeclarations above
-                    // are impossible (chain classes each contribute their own
-                    // names; a name appearing twice on the chain means two
-                    // entries in `p`'s counting below — approximate that by
-                    // tracking chain counts too).
-                    let mut chain_count = 0usize;
-                    for c2 in &chain {
-                        if let Some(cd2) = self.module.classes.get(c2) {
-                            if cd2.properties.contains_key(p.as_str()) {
-                                chain_count += 1;
-                            }
-                        }
-                    }
-                    if chain_count == 1
-                        && descendant_decls.get(p.as_str()).copied().unwrap_or(0) == 0
-                    {
-                        names.insert(p.clone());
-                    }
+        let mut stack = vec![cname];
+        while let Some(parent) = stack.pop() {
+            let Some(children) = subclasses.get(parent) else { continue };
+            for child in children {
+                if !seen.insert(child.as_str()) {
+                    continue;
                 }
+                for p in self.module.classes[child].properties.keys() {
+                    names.remove(p);
+                }
+                if names.is_empty() {
+                    return names;
+                }
+                stack.push(child);
             }
-        }
-        // Unpacked arrays/queues/assoc members (and any other non-loadable
-        // type) must NEVER be bare-resolved: the heap slot does not hold
-        // their storage, and a member-access base like `queue.size()` would
-        // silently become `this.size()` (infinite dispatch recursion —
-        // uvm_queue::size regressed exactly this way). The nonloadable set
-        // covers the whole extends chain, same as the walk above.
-        for bad in self.class_nonloadable_member_names_for(handle, cname) {
-            names.remove(&bad);
         }
         names
     }
@@ -1036,13 +984,13 @@ impl Simulator {
     pub(super) fn class_unanimous_string_methods(&self) -> HashSet<String> {
         use crate::ast::types::DataType as DT;
         use crate::ast::types::SimpleType;
-        let mut rets: HashMap<String, bool> = HashMap::default();
+        let mut rets: HashMap<&str, bool> = HashMap::default();
         for (_, cd) in self.module.classes.iter() {
             for (_, m) in cd.methods.iter() {
                 let (name, is_str) = match &m.kind {
                     crate::ast::decl::ClassMethodKind::Function(f)
                     | crate::ast::decl::ClassMethodKind::Extern(f) => (
-                        f.name.name.name.clone(),
+                        f.name.name.name.as_str(),
                         matches!(
                             &f.return_type,
                             DT::Simple {
@@ -1053,9 +1001,9 @@ impl Simulator {
                     ),
                     // Task or pure-virtual prototype: a task has no return
                     // value, disqualify the name outright.
-                    crate::ast::decl::ClassMethodKind::Task(t) => (t.name.name.name.clone(), false),
+                    crate::ast::decl::ClassMethodKind::Task(t) => (t.name.name.name.as_str(), false),
                     crate::ast::decl::ClassMethodKind::PureVirtual(f) => {
-                        (f.name.name.name.clone(), false)
+                        (f.name.name.name.as_str(), false)
                     }
                 };
                 rets.entry(name)
@@ -1065,7 +1013,7 @@ impl Simulator {
         }
         rets.into_iter()
             .filter(|(_, v)| *v)
-            .map(|(k, _)| k)
+            .map(|(k, _)| k.to_owned())
             .collect()
     }
 
@@ -1516,6 +1464,10 @@ impl Simulator {
         cname: &str,
     ) -> HashSet<String> {
         let nonloadable = self.class_nonloadable_member_names_for(handle, cname);
+        self.loadable_class_members(cname, &nonloadable)
+    }
+
+    fn loadable_class_members(&self, cname: &str, nonloadable: &HashSet<String>) -> HashSet<String> {
         let mut safe = HashSet::default();
         let mut seen = HashSet::default();
         let mut cur = cname.to_string();
@@ -3259,16 +3211,15 @@ impl Simulator {
                 // Members the heap cannot faithfully round-trip (arrays,
                 // queues, assoc, structs, strings, reals) join the shadow-bail
                 // set: any reference bails to AST instead of reading garbage.
-                shadow_names.extend(self.class_nonloadable_member_names_for(handle, cname));
-                let bare_members = self.bare_class_member_names_for(handle, cname);
+                let nonloadable = self.class_nonloadable_member_names_for(handle, cname);
+                // Dotted accesses share the same storage exclusions.
+                let member_safe = self.loadable_class_members(cname, &nonloadable);
+                shadow_names.extend(nonloadable);
                 // Dispatch-handle members: the class-typed subset of the
                 // bare set (the CallMethod gate requires BOTH — an integral
                 // member like uvm_reg_field's `value` must not become a
                 // dispatch base).
                 let member_classes = self.class_typed_member_names_for(handle, cname);
-                // Dotted member accesses faithful by runtime bare key (see
-                // the fn doc): statics/nonloadable/enclosing excluded.
-                let member_safe = self.class_member_access_safe_names_for(handle, cname);
                 // Step 9a: string members — bare/dotted reads lower to
                 // LoadClassMember (byte-vector Value round-trips verbatim).
                 let string_members = self.class_string_member_names_for(handle, cname);
@@ -3751,9 +3702,6 @@ impl Simulator {
                         );
                     }
                 }
-                // class-perf P2: unanimous string-returning method names
-                // (string concat operand typing).
-                let string_method_names = self.class_unanimous_string_methods();
                 // Step 9g: DECLARED class types of bare lvalues — locals
                 // (from the method body's own VarDecls), static members,
                 // and instance members of the enclosing chain — filtered
@@ -3888,16 +3836,9 @@ impl Simulator {
                         cur = cd.extends.clone();
                     }
                 }
-                // Step 9h: receiver names admitted for CLASS-SCOPE static
-                // calls `X.m(args)` — every elaborated class name, the
-                // declaring chain's typedef aliases and type parameters, and
-                // module typedef aliases whose target is a TypeReference
-                // (class-ish). Anything that could be a VARIABLE of the
-                // frame is excluded (chain members/shadows, signals); the
-                // compiler arm additionally excludes locals. Resolution
-                // itself stays runtime-owned.
-                let mut scope_static_receivers: HashSet<String> =
-                    self.module.classes.keys().cloned().collect();
+                // Collect only the lexical aliases. Probe global class and
+                // typedef tables by reference when a scoped call occurs.
+                let mut scope_static_receivers = HashSet::default();
                 {
                     let mut cur = Some(cname.to_string());
                     let mut guard = 0;
@@ -3915,24 +3856,16 @@ impl Simulator {
                         }
                     }
                 }
-                // A free function's body (`__free_fn__<pkg>`, no class chain
-                // above) admits only the elaborated class names: an alias
-                // resolves against the caller's stale spec there (see the
-                // compiler's Step 9h arm).
-                if !cname.starts_with("__free_fn__") {
-                    for (tn, dt) in self.module.typedef_types.iter() {
-                        if matches!(dt, crate::ast::types::DataType::TypeReference { .. }) {
-                            scope_static_receivers.insert(tn.clone());
-                        }
-                    }
-                }
-                for nm in shadow_names.iter().chain(bare_members.iter()) {
-                    scope_static_receivers.remove(nm);
-                }
-                scope_static_receivers.retain(|n| !self.signal_name_to_id.contains_key(n.as_str()));
                 let admission = self.compiled_method_admission.clone().unwrap_or_else(|| {
-                    let mut facts = super::bytecode::MethodAdmission::default();
+                    let mut facts = super::bytecode::MethodAdmission {
+                        string_returns: self.class_unanimous_string_methods(),
+                        ..Default::default()
+                    };
                     for (class, declaration) in &self.module.classes {
+                        if let Some(parent) = &declaration.extends {
+                            facts.subclasses.entry(parent.clone())
+                                .or_default().push(class.clone());
+                        }
                         let mut fields = self.class_member_access_safe_names(class);
                         let string_fields = self.class_string_member_names(class);
                         fields.extend(string_fields.iter().cloned());
@@ -4377,6 +4310,8 @@ impl Simulator {
                     self.compiled_method_admission = Some(facts.clone());
                     facts
                 });
+                let bare_members =
+                    self.bare_class_member_names(cname, &member_safe, &admission.subclasses);
                 let dpi_fds = self.dpi_import_fd_table();
                 let compiled = {
                     // §6.18 / §8.25: retain lexical aliases and resolve type
@@ -4801,7 +4736,6 @@ impl Simulator {
                         &new_type_map,
                         &scope_static_receivers,
                         &handle_local_types,
-                        &string_method_names,
                         &free_fn_table,
                         &self.pkg_enum_consts,
                         cname,
@@ -5433,16 +5367,7 @@ impl Simulator {
         // (via `push_queue_frame`) so the per-call `@key` registration is
         // correct and cleaned up on exit.
         let block = rc_entry.block.clone();
-        let has_forbidden = block.instructions.iter().any(|i| {
-            matches!(
-                i,
-                Insn::EvalExprFallback(..)
-                    | Insn::StmtFallback(..)
-                    | Insn::StoreDynElem(..)
-                    | Insn::LoadProcessLocal(..)
-                    | Insn::Cast(..)
-            )
-        });
+        let has_forbidden = block.instructions.iter().any(needs_method_frame);
         if has_forbidden {
             never(self);
             return None;
@@ -5700,7 +5625,6 @@ impl Simulator {
         fname: &str,
         fd: &FunctionDeclaration,
     ) -> Option<std::rc::Rc<FastCallEntry>> {
-        use super::bytecode::Insn;
         let ids = &self.compiled_class_method_ids;
         let (cid, mid) = match (ids.get(cname), ids.get(fname)) {
             (Some(&c), Some(&m)) => (c, m),
@@ -5776,16 +5700,7 @@ impl Simulator {
             return None;
         }
         let block = rc_entry.block.clone();
-        let has_forbidden = block.instructions.iter().any(|i| {
-            matches!(
-                i,
-                Insn::EvalExprFallback(..)
-                    | Insn::StmtFallback(..)
-                    | Insn::StoreDynElem(..)
-                    | Insn::LoadProcessLocal(..)
-                    | Insn::Cast(..)
-            )
-        });
+        let has_forbidden = block.instructions.iter().any(needs_method_frame);
         if has_forbidden {
             never(self);
             return None;
@@ -5987,7 +5902,6 @@ impl Simulator {
         method: &str,
         mdef: &std::sync::Arc<crate::ast::decl::ClassMethod>,
     ) -> Option<std::rc::Rc<FastCallEntry>> {
-        use super::bytecode::Insn;
         let crate::ast::decl::ClassMethodKind::Function(f) = &mdef.kind else {
             return None;
         };
@@ -6057,16 +5971,7 @@ impl Simulator {
         // per-formal class/enum recordings). `InitLocalColl` stays legal
         // for the same reason as the other fast paths.
         let block = rc_entry.block.clone();
-        let has_forbidden = block.instructions.iter().any(|i| {
-            matches!(
-                i,
-                Insn::EvalExprFallback(..)
-                    | Insn::StmtFallback(..)
-                    | Insn::StoreDynElem(..)
-                    | Insn::LoadProcessLocal(..)
-                    | Insn::Cast(..)
-            )
-        });
+        let has_forbidden = block.instructions.iter().any(needs_method_frame);
         if has_forbidden {
             never(self);
             return None;
@@ -7187,7 +7092,7 @@ impl Simulator {
 
     /// An actual naming the variable `name` of the caller's frame, which the
     /// callee's binder resolves by name like any interpreted actual.
-    fn frame_name_expr(name: &str) -> Expression {
+    pub(super) fn frame_name_expr(name: &str) -> Expression {
         let span = crate::ast::Span::dummy();
         Expression::new(
             ExprKind::Ident(Box::new(HierarchicalIdentifier {
