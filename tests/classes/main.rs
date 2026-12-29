@@ -223,6 +223,7 @@ mod covergroup_options;
 mod covergroup_class_options;
 mod covergroup_placement;
 mod covergroup_queries;
+mod covergroup_merge_instances;
 mod covergroup_real_bin_intervals;
 mod covergroup_real_bins;
 mod covergroup_sample_args;
