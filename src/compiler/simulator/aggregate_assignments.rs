@@ -12,6 +12,9 @@ enum FlatPathDims<'a> {
     },
 }
 
+/// The scratch queues of `hold_struct_row`, numbered like a call's formals.
+const STRUCT_ROW: &str = "@push_row#";
+
 /// The contents a push or insert gives a new row (see `pushed_row_source`).
 pub(super) enum PushedRow {
     /// Every element of the collection stored under this name.
@@ -4806,13 +4809,23 @@ impl Simulator {
             format!("{}[{}]", src_obj, si),
             format!("{}[{}]", dst_obj, di),
         );
-        if let Some(su) = self.queue_elem_struct(src_obj) {
-            self.copy_unpacked_struct(&dst, &src, &su);
+        // The declared type of a queue of arrays of structs is the struct's
+        // too: its elements are rows, copied below (§7.4.5).
+        let elem_struct = self.queue_elem_struct(src_obj);
+        let is_row = elem_struct.is_some() && self.names_coll_row(&src);
+        if let Some(su) = &elem_struct
+            && !is_row
+        {
+            self.copy_unpacked_struct(&dst, &src, su);
             return;
         }
         // Queue of FIXED arrays: an element is a whole ROW of `[j]` slots.
         if let Some((_, (jlo, jhi), _)) = self.array_2d_opt(src_obj) {
             for j in jlo..=jhi {
+                if let Some(su) = &elem_struct {
+                    self.copy_unpacked_struct(&format!("{dst}[{j}]"), &format!("{src}[{j}]"), su);
+                    continue;
+                }
                 let v = self
                     .get_signal_value_by_name(&format!("{}[{}]", src, j))
                     .unwrap_or_else(|| Value::zero(32));
@@ -7051,6 +7064,11 @@ impl Simulator {
                 .has_dynamic_array(&src)
                 .then_some(PushedRow::Collection(src));
         }
+        if fixed_row
+            && let Some(row) = self.hold_fixed_struct_row(elem, arg)
+        {
+            return Some(PushedRow::Collection(row));
+        }
         if let ExprKind::Index { expr, index } = &arg.kind
             && let Some(coll) = self.array_operand_name(expr)
             && let Some((shape, depth)) = self.coll_shape_at(&coll)
@@ -7058,7 +7076,8 @@ impl Simulator {
             && let Dim::Fixed(Some(bounds)) = shape.dims[depth + 1]
         {
             let row = self.eval_expr(index).to_index()?;
-            let vals = Self::labels_in_order(bounds)
+            let vals = self
+                .fixed_row_labels(&format!("{coll}[{row}]"), bounds)
                 .into_iter()
                 .filter_map(|j| self.get_signal_value_by_name(&format!("{coll}[{row}][{j}]")))
                 .collect();
@@ -7095,6 +7114,146 @@ impl Simulator {
         Some(PushedRow::Elements(vals))
     }
 
+    /// Whether `elem`, an element of a collection of arrays, is an array
+    /// itself (§7.4.5).
+    fn names_coll_row(&self, elem: &str) -> bool {
+        self.coll_shape_at(elem)
+            .is_some_and(|(shape, depth)| depth > 0 && depth < shape.dims.len())
+    }
+
+    /// §7.10.2, §10.9.1, §10.10: build the array of unpacked structs that the
+    /// pattern or concatenation `arg` pushes as the row `elem` in a scratch
+    /// queue, and name it. `None` for any other argument or element. The
+    /// caller passes it to `store_pushed_row`, which gives it back.
+    pub(super) fn hold_struct_row(&mut self, elem: &str, arg: &Expression) -> Option<String> {
+        let arg = self.unpacked_pattern(arg);
+        if !self.has_coll_rows
+            || !matches!(
+                arg.kind,
+                ExprKind::AssignmentPattern(_) | ExprKind::Concatenation(_)
+            )
+        {
+            return None;
+        }
+        let (shape, depth) = self.coll_shape_at(elem)?;
+        let dims = shape.dims.get(depth..).filter(|d| depth > 0 && !d.is_empty())?;
+        let fixed = match dims {
+            [Dim::Queue | Dim::Dyn, ..] => None,
+            [Dim::Fixed(Some(bounds))] => Some(*bounds),
+            _ => return None,
+        };
+        let rows = (dims.len() > 1).then(|| CollShape {
+            dims: dims.to_vec(),
+            ..shape.clone()
+        });
+        let dt = DataType::Struct(self.queue_elem_struct(elem)?);
+        let row = self.new_struct_row(&dt, rows);
+        match (&arg.kind, fixed) {
+            // Keys and `default:` name positions of the declared range.
+            (ExprKind::AssignmentPattern(items), Some(bounds)) => {
+                let labels = self.fixed_row_labels(elem, bounds);
+                let elems: Vec<Option<Expression>> = self
+                    .pattern_elems_for_type(items, &labels, &dt)
+                    .into_iter()
+                    .map(|e| e.cloned())
+                    .collect();
+                self.set_queue_size(&row, elems.len() as u64);
+                for (i, e) in elems.iter().enumerate() {
+                    if let Some(e) = e {
+                        self.assign_pattern_or_leaf(&format!("{row}[{i}]"), &dt, e);
+                    }
+                }
+            }
+            _ => {
+                self.assign_whole_coll(&row, Some(&dt), arg);
+            }
+        }
+        Some(row)
+    }
+
+    /// An empty scratch queue of the unpacked struct `dt`, or of the arrays
+    /// of it that `rows` describes.
+    fn new_struct_row(&mut self, dt: &DataType, rows: Option<CollShape>) -> String {
+        let id = self.next_dyn_id;
+        self.next_dyn_id += 1;
+        let row = format!("{STRUCT_ROW}{id}");
+        class_metadata!(self.module.arrays, insert(row.clone(), (0, -1, 32)));
+        class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
+        class_metadata!(self.module.queue_vars, insert(row.clone()));
+        class_metadata!(self.module.var_decl_types, insert(row.clone(), dt.clone()));
+        if let Some(rows) = rows {
+            self.register_local_shape(&row, rows);
+        }
+        self.set_queue_size(&row, 0);
+        row
+    }
+
+    /// The fixed array of unpacked structs `arg` names, copied to a scratch
+    /// queue in the order of its declared range (§7.6).
+    fn hold_fixed_struct_row(&mut self, elem: &str, arg: &Expression) -> Option<String> {
+        let su = self.queue_elem_struct(elem)?;
+        let selected = if let ExprKind::Index { expr, index } = &arg.kind
+            && let Some(coll) = self.array_operand_name(expr)
+            && let Some((shape, depth)) = self.coll_shape_at(&coll)
+            && depth + 2 == shape.dims.len()
+            && let Dim::Fixed(Some(bounds)) = shape.dims[depth + 1]
+        {
+            let i = self.eval_expr(index).to_index()?;
+            let src = format!("{coll}[{i}]");
+            let labels = self.fixed_row_labels(&src, bounds);
+            Some((src, labels))
+        } else {
+            None
+        };
+        let (src, labels) = match selected {
+            Some(s) => s,
+            None => {
+                let src = self.array_operand_name(arg)?;
+                if self.has_dynamic_array(&src) {
+                    return None;
+                }
+                let (lo, hi, _) = self.array_bounds_opt(&src)?;
+                let bounds = if self.is_descending_array(&src) { (hi, lo) } else { (lo, hi) };
+                (src, Self::labels_in_order(bounds))
+            }
+        };
+        let row = self.new_struct_row(&DataType::Struct(su.clone()), None);
+        self.set_queue_size(&row, labels.len() as u64);
+        for (i, j) in labels.into_iter().enumerate() {
+            self.copy_unpacked_struct(&format!("{row}[{i}]"), &format!("{src}[{j}]"), &su);
+        }
+        Some(row)
+    }
+
+    /// Give back the scratch queue of `hold_struct_row`.
+    fn release_struct_row(&mut self, row: &str) {
+        if row.starts_with(STRUCT_ROW) {
+            self.cleanup_dyn_storage(row);
+        }
+    }
+
+    /// The index labels of the fixed-size row `row` (`q[i]` of `T q[$][1:0]`)
+    /// of bounds `bounds`, in the order of its declared range (§7.4.6).
+    fn fixed_row_labels(&self, row: &str, bounds: (i64, i64)) -> Vec<i64> {
+        let (depth, from_end) = self
+            .coll_shape_at(row)
+            .map_or((1, 1), |(shape, depth)| (depth, shape.dims.len() - depth));
+        let mut root = Some(row);
+        for _ in 0..depth {
+            root = root.and_then(|r| Some(&r[..r.rfind('[')?]));
+        }
+        // The dimensions before the row's may be left out when dynamic.
+        let declared = root
+            .and_then(|r| self.unpacked_decl_dims_of(r))
+            .and_then(|dims| dims.get(dims.len().checked_sub(from_end)?).copied());
+        let (lo, hi) = (bounds.0.min(bounds.1), bounds.0.max(bounds.1));
+        Self::labels_in_order(
+            declared
+                .filter(|&(l, r)| (l.min(r), l.max(r)) == (lo, hi))
+                .unwrap_or(bounds),
+        )
+    }
+
     /// The index labels of a dimension declared `[left:right]`, left first.
     fn labels_in_order((left, right): (i64, i64)) -> Vec<i64> {
         if left > right {
@@ -7129,14 +7288,29 @@ impl Simulator {
             return;
         };
         match row {
+            PushedRow::Collection(src) if matches!(dim, Dim::Fixed(_)) => {
+                if let Dim::Fixed(Some(bounds)) = dim {
+                    for (i, j) in self.fixed_row_labels(elem, bounds).into_iter().enumerate() {
+                        if let Some(su) = self.queue_elem_struct(&src) {
+                            self.copy_unpacked_struct(
+                                &format!("{elem}[{j}]"),
+                                &format!("{src}[{i}]"),
+                                &su,
+                            );
+                        }
+                    }
+                }
+                self.release_struct_row(&src);
+            }
             PushedRow::Collection(src) => {
                 let n = self.get_queue_size(&src);
                 self.set_queue_size(elem, n);
                 self.copy_whole_queue(elem, &src);
+                self.release_struct_row(&src);
             }
             PushedRow::Elements(vals) => {
                 let labels = match dim {
-                    Dim::Fixed(Some(bounds)) => Self::labels_in_order(bounds),
+                    Dim::Fixed(Some(bounds)) => self.fixed_row_labels(elem, bounds),
                     _ => {
                         self.set_queue_size(elem, vals.len() as u64);
                         (0..vals.len() as i64).collect()
@@ -7171,6 +7345,10 @@ impl Simulator {
             self.store_pushed_row(elem, row);
             return;
         }
+        if let Some(row) = self.hold_struct_row(elem, arg) {
+            self.store_pushed_row(elem, PushedRow::Collection(row));
+            return;
+        }
         // §7.4.5: a queue of FIXED arrays (`int q[$][4]`) stores each row's
         // elements at `q[i][j]` — evaluating the row to one packed value
         // would land in a phantom scalar `q[i]` that no read ever visits.
@@ -7189,7 +7367,7 @@ impl Simulator {
                     _ => (lo..=hi).collect(),
                 }
             };
-            let dst = order(self, obj_name, jlo, jhi, 1);
+            let dst = self.fixed_row_labels(elem, (jlo, jhi));
             if let Some(src) = self.flat_member_name(arg) {
                 if let Some((slo, shi, _)) = self.array_bounds_opt(&src) {
                     let from = order(self, &src, slo, shi, 0);
@@ -7234,6 +7412,12 @@ impl Simulator {
             && let Some(ret) = self.ret_collection_operand(arg)
         {
             let n = ret.as_deref().map_or(0, |src| self.get_queue_size(src));
+            if let Some(src) = &ret
+                && self.queue_elem_struct(elem).is_some()
+            {
+                self.store_pushed_row(elem, PushedRow::Collection(src.clone()));
+                return;
+            }
             if let Some(src) = ret {
                 for j in 0..n {
                     let v = self
