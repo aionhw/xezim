@@ -2504,6 +2504,9 @@ pub struct Simulator {
     /// while an entry is live, the same node at the same depth returns the
     /// value instead of running the call again. See `recv_call_once_eval`.
     recv_call_memo: Vec<(usize, usize, Value)>,
+    /// Struct comparisons in progress that hold an operand in a scratch
+    /// struct (`hold_struct_operand`): each nesting level names its own.
+    struct_cmp_depth: u32,
     /// A virtual-interface handle token has been stored in a collection
     /// element (see `queue_eval_arg`): receivers may then resolve BY VALUE.
     vif_tokens_stored: bool,

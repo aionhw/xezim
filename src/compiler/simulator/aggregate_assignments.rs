@@ -6559,12 +6559,45 @@ impl Simulator {
         &mut self,
         a: &str,
         b: &str,
+        elem: Option<&crate::ast::types::StructUnionType>,
         mode: super::collection_methods::PatternCmpMode,
     ) -> PatCmp {
         let a_ok = self.ensure_struct_member_coll(a);
         let b_ok = self.ensure_struct_member_coll(b);
         if !(a_ok && b_ok) {
             return PatCmp::Equal;
+        }
+        // §7.2: an unpacked struct element has no value of its own.
+        if let Some(su) = elem {
+            let keys: Vec<String> = if self.is_associative_array(a) {
+                let mut ka = self.assoc_key_strs(a);
+                let mut kb = self.assoc_key_strs(b);
+                ka.sort();
+                kb.sort();
+                if ka != kb {
+                    return PatCmp::Unequal;
+                }
+                ka
+            } else {
+                let n = self.get_queue_size(a);
+                if n != self.get_queue_size(b) {
+                    return PatCmp::Unequal;
+                }
+                (0..n).map(|i| i.to_string()).collect()
+            };
+            let mut acc = PatCmp::Equal;
+            for k in keys {
+                acc = acc.and(self.stored_struct_cmp(
+                    &format!("{a}[{k}]"),
+                    &format!("{b}[{k}]"),
+                    su,
+                    mode,
+                ));
+                if acc == PatCmp::Unequal {
+                    break;
+                }
+            }
+            return acc;
         }
         let pairs: Vec<(Option<Value>, Option<Value>)> = if self.is_associative_array(a) {
             let mut ka = self.assoc_key_strs(a);
@@ -6596,6 +6629,7 @@ impl Simulator {
                     acc = acc.and(self.coll_contents_cmp(
                         &format!("{a}[{i}]"),
                         &format!("{b}[{i}]"),
+                        None,
                         mode,
                     ));
                 }
