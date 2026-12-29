@@ -717,6 +717,38 @@ impl<'a> BytecodeCompiler<'a> {
             })
     }
 
+    /// §6.16, §7.4.2: whether the elements of the 2-D unpacked array `hier`
+    /// are strings. A string element holds a value of its own length, which
+    /// a store at the element width would pad to the 1,024 bits the array
+    /// gives it. An array the string registry names has them; so has one
+    /// with 1,024-bit elements, unless its declared type, with typedefs
+    /// resolved, is packed.
+    pub(super) fn array_2d_elem_is_string(
+        &self,
+        hier: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> bool {
+        use crate::ast::types::DataType;
+        let Some((key, (_, _, elem_w))) = self.arrays_2d_entry(hier) else {
+            return false;
+        };
+        if self
+            .string_signals
+            .is_some_and(|s| s.contains(key.as_str()))
+        {
+            return true;
+        }
+        elem_w == 1024
+            && !self
+                .var_decl_types
+                .and_then(|t| t.get(key.as_str()))
+                .is_some_and(|dt| {
+                    matches!(
+                        self.resolved_decl_type(dt, None),
+                        DataType::IntegerVector { .. } | DataType::Enum(_) | DataType::Struct(_)
+                    )
+                })
+    }
+
     /// Declared width of a fully indexed element of a multidimensional
     /// unpacked array (§7.4.5): the materialized cell's width when the indices
     /// are constant, the `arrays_2d` element width when they are not. Anything

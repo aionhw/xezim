@@ -889,6 +889,7 @@ impl Simulator {
                     continue;
                 }
                 names.push(d.name.name.clone());
+                self.static_block_decl_names.insert(d.name.name.clone());
             }
             // Every metadata key this declaration writes is its name or
             // `name.member` (or a `@` per-call key, never a formal's name).

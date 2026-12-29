@@ -8,6 +8,19 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — A process loop that uses static integral variables of its
+  process's blocks runs compiled wherever it stands (§6.21, §9.3.4): after a
+  delay or an event control, in a nested block, and where the module has a
+  variable of that name. Each variable is held in a register and written back
+  where the loop ends. Only a loop in the declaring block, with no wait
+  before it, ran compiled.
+- **Performance** — A process loop whose assignment takes a whole `$urandom` or
+  `$urandom_range` call as its right side runs compiled (§18.13.1, §18.13.2).
+  The call runs in the interpreter and draws the same numbers from the same
+  process's generator (§18.14.1).
+- **Correctness** — A blocking store to an element of a two-dimensional array
+  of strings keeps the string's own length (§6.16, §7.4.2). Through an index
+  that isn't constant, a compiled one padded it to 1,024 bits.
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The

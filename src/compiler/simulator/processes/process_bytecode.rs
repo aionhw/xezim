@@ -276,6 +276,29 @@ impl Simulator {
         acc | 1
     }
 
+    /// §6.21: the declared type of the static variable of a process block
+    /// that the interpreter keeps in the cell `name` of `signals`, a name a
+    /// process loop may hold in a register (`load_static_cells`); None for
+    /// any other name, and for every name in a call frame or with an object,
+    /// where a frame local or a property of the same name would hide the
+    /// cell from the interpreter. Asked when a loop is compiled, for the
+    /// names it uses only, through the index of the declared names
+    /// (`static_block_decl_names`): a cell, once declared, stays. Each
+    /// question counts in `process_loop_cell_lookups`.
+    fn process_loop_static_cell_type(&self, name: &str) -> Option<crate::ast::types::DataType> {
+        self.process_loop_cell_lookups
+            .set(self.process_loop_cell_lookups.get().saturating_add(1));
+        if !self.local_stack.is_empty()
+            || self.this_stack.last().copied().flatten().is_some()
+            || !self.static_block_decl_names.contains(name)
+            || self.static_local_names.contains(name)
+            || self.sig_get(name).is_none()
+        {
+            return None;
+        }
+        self.module.var_decl_types.get(name).cloned()
+    }
+
     pub(in crate::compiler::simulator) fn try_exec_process_loop_bytecode(
         &mut self,
         pid: usize,
@@ -365,6 +388,7 @@ impl Simulator {
             );
             compiler.set_unpacked_structs(&self.unpacked_struct_leaves);
             compiler.set_ast_fallback(false);
+            compiler.set_process_loop(true);
             compiler.set_pkg_enum_consts(&self.pkg_enum_consts);
             compiler.set_scope_hint(scope_hint);
             compiler.set_tasks(&self.module.tasks);
@@ -398,6 +422,10 @@ impl Simulator {
             if let Some(frame) = self.local_stack.last() {
                 compiler.set_process_locals(frame);
             }
+            // §6.21: hold the static variables of the process's blocks in
+            // registers: here the integral ones of any enclosing block, and
+            // below what else the statements before the loop declare.
+            compiler.load_static_cells(stmt, &|name| self.process_loop_static_cell_type(name));
             // The feedback walk is per-SPAN (cached below), not per
             // activation — collect_stmt_reads is too heavy to re-run on a
             // 10k-cycle stimulus loop.
@@ -423,6 +451,7 @@ impl Simulator {
             };
             let ok = cells.is_some() && compiler.compile_stmt(stmt);
             if ok && let Some(cells) = &cells {
+                compiler.store_static_cells();
                 compiler.store_block_statics(cells);
             }
             if std::env::var_os("XEZIM_PROC_LOOP_STATS").is_some() {
