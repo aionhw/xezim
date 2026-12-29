@@ -53,6 +53,7 @@ mod clocking_member_chains;
 mod clockgen_x_clock_stays_x;
 mod clocking_event_cycle_delay;
 mod clocking_iff_samples_this_edge;
+mod clocking_port_member_assertions;
 mod clocking_task_context;
 mod comb_collection_element_sensitivity;
 mod sequences_of_instances;

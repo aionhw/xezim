@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — In a design with a clocking block, a concurrent assertion
+  reads a member of a packed structure that arrives through a port
+  (§23.3.3, §16.5.1). It read the whole structure.
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
