@@ -48,6 +48,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   compiled: a testbench creating objects under three type overrides runs
   18% fewer instructions. A member access through the handle, a write to it
   or passing it to a call still runs on the interpreter.
+- **Correctness** — A typed unpacked-array pattern item of an unpacked array
+  concatenation contributes every element, including when its declared bounds
+  do not start at zero (§10.10, §10.10.1).
 
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled
