@@ -5999,13 +5999,7 @@ impl Simulator {
                     "$__xz_stime_at" => return Value::from_u64(self.rounded_time_in_unit(ue), 32),
                     _ => {}
                 }
-                let diff = ue - self.tick_exp();
-                let t = if diff >= 0 {
-                    self.time as f64 / 10f64.powi(diff)
-                } else {
-                    self.time as f64 * 10f64.powi(-diff)
-                };
-                Value::from_f64(t)
+                Value::from_f64(self.real_time_in_unit(ue))
             }
             "$realtime" => Value::from_f64(self.time_in_current_unit()),
             "$stime" => Value::from_u64(self.rounded_time_in_current_unit(), 32),

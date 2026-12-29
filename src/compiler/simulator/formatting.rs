@@ -86,6 +86,7 @@ impl Simulator {
         for seg in &f.segs {
             match seg {
                 FmtSeg::Lit(t) => out.push_str(t),
+                FmtSeg::Scope => out.push_str(&sim.expect("method format requires a scope").m_path()),
                 // §21.2.1.2: the AST formatter's real arm — the same cores
                 // and the same field rule (zeros after the sign; spaces
                 // only for infinity and NaN, as C does).

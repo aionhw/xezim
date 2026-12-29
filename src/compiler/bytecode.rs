@@ -103,6 +103,9 @@ const UNTYPED: &str = "\u{0}";
 /// Immutable admission facts shared by all method compiles in one design.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MethodAdmission {
+    /// Facts shared by all methods until the class declarations change.
+    pub string_returns: HashSet<String>,
+    pub subclasses: HashMap<String, Vec<String>>,
     /// Non-static virtual interface properties and concrete interface paths.
     pub vif_types: HashMap<String, HashMap<String, String>>,
     pub vif_instances: HashMap<String, Vec<String>>,
@@ -863,7 +866,7 @@ pub struct BytecodeCompiler<'a> {
     pub scope_hint: Option<String>,
     /// §26.3: `pkg::member` -> value of every package enum member,
     /// shared by the module-code compilers (`pkg_enum_consts` is the
-    /// method-mode snapshot). A member two packages both declare reaches
+    /// borrowed method-mode table). A member two packages both declare reaches
     /// the compiler as the two-segment `pkg.member` the inliner spells it
     /// with; resolving that by name landed on the bare signal twin.
     pkg_enum_consts_ref: Option<&'a HashMap<String, Value>>,
@@ -942,14 +945,11 @@ pub struct BytecodeCompiler<'a> {
     /// §6.21: the method body's static locals declared with an
     /// initializer, by declarator name offset (see `StaticInitPlan`).
     method_static_inits: HashMap<usize, StaticInitPlan>,
-    /// class-perf P2: method names returning `string` in every declaring
-    /// class — string-concat operand typing for method-call operands.
-    method_string_ret_names: HashSet<String>,
     /// class-perf P2: package-scope enum constants `pkg::NAME` -> value,
     /// for `uvm_pkg::UVM_NONE`-style report-macro arguments. Width>64
     /// entries are omitted (those decline to the AST, which reads the
     /// full Value from the parameter table).
-    pkg_enum_consts: HashMap<String, Value>,
+    pkg_enum_consts: Option<&'a HashMap<String, Value>>,
     /// Names declared as members/statics by the method's class OR any
     /// ENCLOSING class (so a nested method can lexically reach an outer
     /// static). In method mode a BARE Ident matching one of these names must
@@ -1603,8 +1603,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_handle_local_types: HashMap::default(),
             method_static_locals: Vec::new(),
             method_static_inits: HashMap::default(),
-            method_string_ret_names: HashSet::default(),
-            pkg_enum_consts: HashMap::default(),
+            pkg_enum_consts: None,
             class_shadow_names: HashSet::default(),
             bare_member_names: HashSet::default(),
             member_class_names: HashSet::default(),

@@ -385,8 +385,9 @@ thread_local! {}
 // 5f83: a rooted port actual connected to a packed member or an element reads the parent's data
 // (§23.3.3, §7.2.1), not a same-named declaration of the child.
 // 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
-// 5f89: a method with a formal of a typedef'd unpacked array type is not compiled (§6.18, §13.5).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f89;
+// 5f8a: lexical clocks, member events, queue concatenation and scoped ref calls.
+// 5f8b: a method with a formal of a typedef'd unpacked array type is not compiled (§6.18, §13.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8b;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -964,7 +965,9 @@ macro_rules! write_sig {
 // §14.13, §7.4: a block that reads an element of an array clocking input depends on its sample.
 // RangeSelect carries the declared element width (§11.5.1).
 // §7.4.6: keep indexed packed stores within the selected field.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TC";
+// Scoped call receivers, scope formatting and local queue copies.
+// Class events, lexical clock reads and member queue concatenation.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TE";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

@@ -44,7 +44,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let key = format!("{}::{}", hier.path[0].name.name, hier.path[1].name.name);
         self.pkg_enum_consts
-            .get(&key)
+            .and_then(|m| m.get(&key))
             .or_else(|| self.pkg_enum_consts_ref.and_then(|m| m.get(&key)))
             .cloned()
     }
