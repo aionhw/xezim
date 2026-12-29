@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Compiled package functions can load parameters from
+  their declaring package. Compiled methods can call static functions with
+  fixed-width input arguments and resolve zero-argument calls through type
+  parameters. Calls that need reference writeback retain interpreter binding.
+
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
