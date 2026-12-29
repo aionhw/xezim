@@ -335,6 +335,31 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   when an operand/arm is shortreal and no real operand is present; a real
   operand keeps the result real (§11.3.1, §11.4.11): big + one = 16777216.0
   but big + r1 = 16777217.0, f ? s : 16777217 = 16777216.0.
+- Streaming resize into an unpacked target LEFT-justifies a partial last
+  byte ({>>{12'habc}} into byte d[] gives ab c0, not ab 0c) and the FIRST
+  dynamic array of an unpack absorbs the spare bits, later flexible rows
+  staying empty (§11.4.14.2/.3). A with-range unpack that reaches past a
+  fixed array's declared start CONSUMES the out-of-range byte, reports a
+  bounds error, and leaves the highest entries untouched (§11.4.14.4).
+  A non-blocking assignment whose LHS is a streaming concatenation
+  ({>>{a,b,c}} <= v, {<<byte{result}} <= value) now distributes the streamed
+  bits into per-target deferred updates instead of being dropped (§11.4.14).
+- `$timeunit` and `$timeprecision` fold in constant expressions, and enum
+  built-in methods of a VARIABLE identifier are constant.
+- `--relax-tagged-member` (or `XEZIM_RELAX_TAGGED_MEMBER=1`) downgrades the
+  run-time tag-mismatch error when a tagged-union member is read or
+  dot-written out of tag to a warning, so the write takes effect (switching
+  the active member) and the run continues (§7.3.2, §11.9) — reference
+  tools report the same error as suppressible rather than aborting.
+- A whole associative-array variable used in a conditional snapshots as a
+  real Assoc aggregate and an ambiguous result clears a pre-populated
+  target's stale entries; an ambiguous conditional on a whole unpacked
+  struct honors a member's declared in-place initializer (rec_t { int a = 9;
+  ... } gives a=9) instead of a flat per-member bit merge (§11.4.11).
+- A runtime indexed part-select store (a[base +: w] / a[base -: w]) on a
+  packed vector with a negative low bound rebases the base sign-extended
+  to 32 bits, so a negative index no longer clobbers bits far out of the
+  vector or the written signal (§11.5.1).
 
 - Queue element assignments append unpacked structs at the current size.
   Copied queue arguments retain their bounds and interface queues passed by
