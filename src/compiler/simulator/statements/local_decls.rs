@@ -373,7 +373,7 @@ impl Simulator {
         // §8.8: `B h = C::new(...)` builds a `C`, not the
         // declared class (the `new` forms below).
         let mut produced: Option<Value> = Self::typed_ctor_call(init_expr)
-            .and_then(|(prefix, args)| self.construct_typed_ctor(prefix, args));
+            .and_then(|(prefix, args)| self.construct_typed_ctor(&prefix, args));
         if let Some(cn) = class_name.filter(|_| produced.is_none()) {
             // `T x = new(...);` / `T x = new;` — detect the
             // constructor form once; consumed by both the
