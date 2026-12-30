@@ -3936,6 +3936,74 @@ impl Simulator {
         }
     }
 
+    /// §14.3, §16.5.1: on the same clock a #1step input and its net
+    /// share a Preponed sample. Reading the clockvar mirror in Preponed
+    /// would instead return the previous edge. Other clocks keep the
+    /// block's own sample, even when their edges happen to coincide.
+    fn sva_same_clock_inputs(&self, e: &mut Expression, event: &EventExpr) {
+        match &mut e.kind {
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) => {
+                let Some(path) =
+                    Self::flatten_member_path(e).or_else(|| Self::clocking_term_segs(e))
+                else {
+                    return;
+                };
+                let segs: Vec<_> = path.iter().map(String::as_str).collect();
+                let Some((leaf, owner)) = segs.split_last() else {
+                    return;
+                };
+                if owner.is_empty() {
+                    return;
+                }
+                let Some(cb) = self.resolve_clocking_key(owner) else {
+                    return;
+                };
+                let Some((clk, signals)) = self.clocking_meta.get(&cb) else {
+                    return;
+                };
+                let edge = match self.clocking_edge.get(&cb) {
+                    Some(EdgeKind::Negedge) => Some(Edge::Negedge),
+                    Some(EdgeKind::LsbEdge) => Some(Edge::Edge),
+                    Some(EdgeKind::AnyEdge) => None,
+                    _ => Some(Edge::Posedge),
+                };
+                if event.edge != edge
+                    || Self::flatten_member_path(&event.expr)
+                        .is_none_or(|parts| parts.join(".") != *clk)
+                {
+                    return;
+                }
+                let Some((_, net)) = self.try_clocking_signal_read_with_net(&segs) else {
+                    return;
+                };
+                let Some(index) = signals.iter().position(|(n, input)| *input && n == &net) else {
+                    return;
+                };
+                let vis = self
+                    .clocking_vis
+                    .get(&cb)
+                    .and_then(|v| v.get(index))
+                    .map_or(*leaf, String::as_str);
+                let skew = self
+                    .clocking_sig_in_skew
+                    .get(&cb)
+                    .and_then(|m| m.get(vis))
+                    .or_else(|| self.clocking_in_skew.get(&cb));
+                if skew.is_none_or(|s| *s == CB_SKEW_1STEP) {
+                    *e = Self::flat_name_ident(net, e.span);
+                }
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                self.sva_same_clock_inputs(x, event)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.sva_same_clock_inputs(left, event);
+                self.sva_same_clock_inputs(right, event);
+            }
+            _ => {}
+        }
+    }
+
     /// Replace each clocking input `e` reads whole by its hidden sample. A
     /// select or a member of one stays as written: it is read from the
     /// block's last samples.
@@ -4041,7 +4109,9 @@ impl Simulator {
         // expand here, once.
         let mut body_expanded = self.sva_expand_named(&body, 0);
         self.sva_sample_virtual_members(&mut body_expanded);
-        self.sva_sample_clockvars(&mut body_expanded);
+        if !self.clocking_meta.is_empty() && let [event] = events.as_slice() {
+            self.sva_same_clock_inputs(&mut body_expanded, event);
+        }
         self.sva_fold_scopes(&mut body_expanded);
         // §16.9.11 / §16.13.5: the end-point sites of the sequence
         // instances whose `triggered` or `matched` the body reads are
