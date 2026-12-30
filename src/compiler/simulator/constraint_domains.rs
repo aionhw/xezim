@@ -6475,6 +6475,26 @@ impl Simulator {
 
     pub(super) fn check_constraint_item_impl(&mut self, item: &ConstraintItem) -> bool {
         match item {
+            // `cond -> consequent` inside a constraint block is one
+            // LogImplies expression; its guard follows §18.5.13 too.
+            ConstraintItem::Expr(expr)
+                if matches!(
+                    &Self::unparen(expr).kind,
+                    ExprKind::Binary {
+                        op: BinaryOp::LogImplies,
+                        ..
+                    }
+                ) =>
+            {
+                let ExprKind::Binary { left, .. } = &Self::unparen(expr).kind else {
+                    unreachable!()
+                };
+                match self.eval_constraint_guard(left) {
+                    Some(true) => self.cons_expr_true(expr),
+                    Some(false) => true,
+                    None => false,
+                }
+            }
             ConstraintItem::Expr(expr) => self.cons_expr_true(expr),
             ConstraintItem::Inside {
                 expr,
@@ -6531,18 +6551,27 @@ impl Simulator {
                 }
                 false
             }
+            // §18.5.13: an ERROR guard fails the constraint; it does not
+            // make an implication vacuously true or select the else arm.
             ConstraintItem::Implication {
                 condition,
                 constraint,
                 ..
-            } if self.eval_expr(condition).is_true() => self.check_constraint_item_impl(constraint),
+            } => match self.eval_constraint_guard(condition) {
+                Some(true) => self.check_constraint_item_impl(constraint),
+                Some(false) => true,
+                None => false,
+            },
             ConstraintItem::IfElse {
                 condition,
                 then_item,
                 else_item,
                 ..
             } => {
-                if self.eval_expr(condition).is_true() {
+                let Some(guard) = self.eval_constraint_guard(condition) else {
+                    return false;
+                };
+                if guard {
                     self.check_constraint_item_impl(then_item)
                 } else if let Some(ei) = else_item {
                     self.check_constraint_item_impl(ei)
