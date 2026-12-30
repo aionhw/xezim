@@ -3942,6 +3942,10 @@ impl Simulator {
             self.timescale_scope_walks.get()
         );
         chatter!(
+            "[PROF] spec_width_param_copies={}",
+            self.spec_width_param_copies.get()
+        );
+        chatter!(
             "[PROF] sva_site_visits={} sva_event_evals={} sva_guard_evals={}",
             self.sva_edge_counts[0],
             self.sva_edge_counts[1],
@@ -3965,6 +3969,9 @@ impl Simulator {
             self.timing_cond_evals[0],
             self.timing_cond_evals[1]
         );
+        for line in self.pure_stats_lines() {
+            chatter!("{line}");
+        }
         chatter!("[PROF] select_store_copies={}", self.select_store_copies);
         chatter!("[PROF] local_meta_reapplies={}", self.local_meta_reapplies);
         chatter!(

@@ -131,8 +131,11 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21: the names of the static block variables.
 // §21.3.2: fmonitors (the active $fmonitor tasks, §21.3.2).
 // §19.9: saved coverage rows pending instance construction.
+// §9.7: SuspendedProc carries the event waiter it re-arms on resume.
+// §8.25: the widths of properties per specialization are no longer saved.
+// §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
 // P1: ClassLayout::handle_slots and ::type_param_slots.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbe";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc0";
 
 #[derive(Default)]
 struct Session {
@@ -1365,6 +1368,7 @@ impl Simulator {
         *self.elem_struct_memo.borrow_mut() = (self.type_tables_gen, HashMap::default());
         self.type_clone_rows_count.set(0);
         self.param_table_rows_copied.set(0);
+        self.class_table_scan_count.set(0);
         self.aggregate_type_generation.set(self.type_tables_gen);
         for count in &self.aggregate_type_work {
             count.set(0);
@@ -2044,7 +2048,6 @@ checkpoint_state!(
     spec_entry_cache,
     spec_frag_fold_cache,
     spec_prop_is_dyn,
-    spec_prop_width_cache,
     stall_edge_block_hits,
     stall_state0,
     stall_iters,
@@ -2070,6 +2073,8 @@ checkpoint_state!(
     struct_root_names,
     struct_root_names_built,
     stuck_clock_aborted,
+    suspended_pids,
+    suspended_proc_info,
     sva_preponed,
     sva_preponed_names,
     sva_preponed_slot,

@@ -3956,18 +3956,17 @@ fn check_new_array_target(dt: &DataType, decl: &VarDeclarator, errs: &mut Vec<St
 use std::collections::{HashMap, HashSet};
 use xezim_core::ast::module::PortList;
 
-/// Set of declared port names for a module/interface/program, or None when the
-/// port list is empty/unknown (so no connection is ever flagged against it).
-fn port_names(pl: &PortList) -> Option<HashSet<String>> {
-    match pl {
-        PortList::Ansi(ports) => Some(ports.iter().map(|p| p.name.name.clone()).collect()),
-        PortList::NonAnsi(names) => Some(names.iter().map(|n| n.name.clone()).collect()),
-        PortList::Empty => None,
-    }
+/// Keep every declared port for named connection checks. Only an input
+/// default can supply a missing wildcard match (§23.2.2.4, §23.3.2.4).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WildcardBinding {
+    Required,
+    InputDefault,
 }
 
-/// Build name -> declared-port-name-set for every module/interface/program.
-fn build_port_map(defs: &[&SourceDefinition]) -> HashMap<String, HashSet<String>> {
+type PortMap<'a> = HashMap<&'a str, HashMap<&'a str, WildcardBinding>>;
+
+fn build_port_map<'a>(defs: &[&'a SourceDefinition]) -> PortMap<'a> {
     let mut m = HashMap::new();
     for def in defs {
         let (name, pl) = match def {
@@ -3976,9 +3975,28 @@ fn build_port_map(defs: &[&SourceDefinition]) -> HashMap<String, HashSet<String>
             SourceDefinition::Program(pd) => (&pd.name.name, &pd.ports),
             _ => continue,
         };
-        if let Some(set) = port_names(pl) {
-            m.insert(name.clone(), set);
-        }
+        let bindings = match pl {
+            PortList::Ansi(ports) => ports
+                .iter()
+                .map(|p| {
+                    // An output variable initializer never supplies a connection.
+                    let binding = if matches!(p.direction, Some(PortDirection::Input) | None)
+                        && p.default.is_some()
+                    {
+                        WildcardBinding::InputDefault
+                    } else {
+                        WildcardBinding::Required
+                    };
+                    (p.name.name.as_str(), binding)
+                })
+                .collect(),
+            PortList::NonAnsi(names) => names
+                .iter()
+                .map(|n| (n.name.as_str(), WildcardBinding::Required))
+                .collect(),
+            PortList::Empty => continue,
+        };
+        m.insert(name.as_str(), bindings);
     }
     m
 }
@@ -4057,7 +4075,7 @@ fn elaborated_definitions(
 /// Core checks connections on selected generate instances during elaboration.
 fn check_instantiations(
     items: &[ModuleItem],
-    port_map: &HashMap<String, HashSet<String>>,
+    port_map: &PortMap<'_>,
     errs: &mut Vec<String>,
 ) {
     for it in items {
@@ -4069,13 +4087,13 @@ fn check_instantiations(
             }
             _ => continue,
         };
-        let Some(ports) = port_map.get(&inst.module_name.name) else {
+        let Some(ports) = port_map.get(inst.module_name.name.as_str()) else {
             continue; // unknown target (primitive, library cell, ...) — skip
         };
         for instance in &inst.instances {
             for conn in &instance.connections {
                 if let Some(name) = conn.named_port() {
-                    if !ports.contains(&name.name) {
+                    if !ports.contains_key(name.name.as_str()) {
                         errs.push(format!(
                             "port '{}' is not a port of module '{}' (LRM 1800-2017 §23.3.2)",
                             name.name, inst.module_name.name
@@ -4211,14 +4229,13 @@ fn collect_implicit_net_names(e: &Expression, out: &mut HashSet<String>) {
     }
 }
 
-/// §23.3.2.2/§23.3.2.4: an implicit `.name` connection and a `.*` wildcard
-/// connection each require a same-named signal to exist in the instantiating
-/// scope. Flags a `.name` / `.*` port with no matching signal.
+/// §23.3.2.3 requires a matching signal for `.name` even with an input
+/// default. §23.3.2.4 allows `.*` to use the default when no signal matches.
 fn check_implicit_ports(
     ports: &PortList,
     items: &[ModuleItem],
     allow_implicit_nets: bool,
-    port_map: &HashMap<String, HashSet<String>>,
+    port_map: &PortMap<'_>,
     errs: &mut Vec<String>,
 ) {
     let has_implicit_or_wildcard = items.iter().any(|it| {
@@ -4268,22 +4285,24 @@ fn check_implicit_ports(
                     } if !scope.contains(&name.name) => {
                         errs.push(format!(
                             "implicit port connection '.{}' has no matching signal in the \
-                             enclosing scope (LRM 1800-2017 §23.3.2.2)",
+                             enclosing scope (IEEE 1800-2023 §23.3.2.3)",
                             name.name
                         ));
                     }
                     xezim_core::ast::decl::PortConnection::Wildcard => {
-                        if let Some(tports) = port_map.get(&inst.module_name.name) {
+                        if let Some(tports) = port_map.get(inst.module_name.name.as_str()) {
                             // §23.3.2.4: `.*` connects only ports that have a
                             // name; a non-ANSI null port or unnamed port
                             // expression (the parser's placeholder) is not
                             // connected and so cannot be missing.
-                            let mut missing: Vec<&String> = tports
+                            let mut missing: Vec<&str> = tports
                                 .iter()
-                                .filter(|p| {
-                                    !scope.contains(*p)
-                                        && !explicit.contains(*p)
-                                        && !xezim_core::elaborate::is_unnamed_port_placeholder(p)
+                                .filter_map(|(&p, &binding)| {
+                                    (binding == WildcardBinding::Required
+                                        && !scope.contains(p)
+                                        && !explicit.contains(p)
+                                        && !xezim_core::elaborate::is_unnamed_port_placeholder(p))
+                                    .then_some(p)
                                 })
                                 .collect();
                             missing.sort();

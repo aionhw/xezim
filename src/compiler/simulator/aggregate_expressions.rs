@@ -6349,66 +6349,20 @@ impl Simulator {
             "$fdisplayh" | "$fdisplayx" => self.write_file_handle_named(args, true, "$displayh"),
             "$fdisplayo" => self.write_file_handle_named(args, true, "$displayo"),
             "$ftell" => {
-                use std::io::Seek;
                 let fd = args
                     .first()
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                // The LOGICAL position: bytes sitting in the pushback buffer
-                // (the unread tail of a partially matched `$fscanf` line, or
-                // `$ungetc`) are still unread, so they lie before the
-                // position. Reporting the raw OS position made a
-                // `$ftell`/`$fseek` round-trip land PAST them.
-                let pushback = self.ungetc_buf.get(&fd).map_or(0, Vec::len) as u64;
-                let result = self.file_handles.get_mut(&fd).map(|f| f.stream_position());
-                let pos = result.and_then(|r| self.file_io_result(fd, r)).unwrap_or(0);
-                Value::from_u64(pos.saturating_sub(pushback), 32)
+                let pos = self.ftell_impl(fd);
+                let mut v = Value::from_u64(pos as u32 as u64, 32);
+                v.is_signed = true;
+                v
             }
-            "$fseek" => {
-                use std::io::{Seek, SeekFrom};
-                let fd = args
-                    .first()
-                    .map(|a| self.eval_file_handle_arg(a))
-                    .unwrap_or(0);
-                let off = args
-                    .get(1)
-                    .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as i64)
-                    .unwrap_or(0);
-                let whence = args
-                    .get(2)
-                    .map(|a| self.eval_expr(a).to_u64().unwrap_or(0))
-                    .unwrap_or(0);
-                let from = match whence {
-                    1 => SeekFrom::Current(off),
-                    2 => SeekFrom::End(off),
-                    _ => SeekFrom::Start(off as u64),
-                };
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let result = f.seek(from);
-                    self.file_io_result(fd, result);
-                    self.file_eof.remove(&fd);
-                    // Seeking discards pushed-back characters (§21.3.4.1
-                    // NOTE: "Operations like $fseek might erase any pushed
-                    // back characters"). A stale pushback made a post-
-                    // `$fseek` read return the pre-seek tail instead of the
-                    // sought-to data.
-                    self.ungetc_buf.remove(&fd);
-                }
-                Value::zero(32)
-            }
-            "$rewind" => {
-                use std::io::{Seek, SeekFrom};
-                let fd = args
-                    .first()
-                    .map(|a| self.eval_file_handle_arg(a))
-                    .unwrap_or(0);
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let result = f.seek(SeekFrom::Start(0));
-                    self.file_io_result(fd, result);
-                    self.file_eof.remove(&fd);
-                    self.ungetc_buf.remove(&fd);
-                }
-                Value::zero(32)
+            "$fseek" | "$rewind" => {
+                let code = self.fseek_args_impl(args, name == "$rewind");
+                let mut v = Value::from_u64(code as u32 as u64, 32);
+                v.is_signed = true;
+                v
             }
             "$ungetc" => {
                 let ch = args
@@ -7516,22 +7470,10 @@ impl Simulator {
                 Value::from_u64(if count <= 1 { 1 } else { 0 }, 1)
             }
             "$sscanf" => {
-                // §21.3.4 — full conversion walk, not just a lone %d.
-                if args.len() >= 2 {
-                    let src_str = if let ExprKind::StringLiteral(t) = &args[0].kind {
-                        t.clone()
-                    } else {
-                        self.eval_expr(&args[0]).to_sv_string()
-                    };
-                    let fmt = if let ExprKind::StringLiteral(f) = &args[1].kind {
-                        f.clone()
-                    } else {
-                        self.eval_expr(&args[1]).to_sv_string()
-                    };
-                    let n = self.sv_sscanf(&src_str, &fmt, &args[2..]);
-                    return Value::from_u64(n as u64, 32);
-                }
-                Value::zero(32)
+                let n = self.sscanf_impl(args);
+                let mut v = Value::from_u64(n as u32 as u64, 32);
+                v.is_signed = true;
+                v
             }
             // §20.14 (#1839): `$countdrivers(net, …)` inspects the net's
             // resolved drivers (continuous assigns + `$__wres*` trees +

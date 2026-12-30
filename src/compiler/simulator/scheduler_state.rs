@@ -347,6 +347,11 @@ pub(super) struct SuspendedProc {
     /// original delay has transpired (original_time <= self.time), the process
     /// continues immediately (LRM §9.7).
     pub(super) original_delay_expiry: Option<u64>,
+    /// §9.7: the event control the process was waiting on when suspended.
+    /// `resume()` re-arms it (with baselines refreshed to the values at
+    /// resume, so a trigger during suspension is lost) instead of running
+    /// the continuation past the wait.
+    pub(super) event_waiter: Option<Box<EventWaiter>>,
 }
 
 /// §9.7 `process::await()`: a process blocked waiting for another's termination.

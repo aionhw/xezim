@@ -47,6 +47,9 @@ enum Kind {
 enum ReturnMode<'a> {
     Single(&'a str),
     Multi,
+    /// The function returns a scalar; only its struct formals and locals
+    /// are replaced by their members.
+    Scalar,
 }
 
 struct Ctx<'a> {
@@ -56,6 +59,8 @@ struct Ctx<'a> {
     ret: &'a Members,
     mode: ReturnMode<'a>,
     replication_allowed: &'a dyn Fn(&Members) -> bool,
+    /// A call to a pure function returning the struct (§13.4.2).
+    pure_call: &'a dyn Fn(&Expression) -> bool,
 }
 
 pub(crate) struct ScalarizedMultiCall {
@@ -411,6 +416,26 @@ impl Ctx<'_> {
         }
     }
 
+    /// Struct name `n` whole, as the ordered pattern (nested for a nested
+    /// struct) of the scalars that hold the members in `ms`, each a path
+    /// below `prefix`.
+    fn whole_struct_pattern(&self, n: &str, ms: &Members, prefix: &str, span: Span) -> Expression {
+        let items = group_members(ms)
+            .into_iter()
+            .map(|g| {
+                AssignmentPatternItem::Ordered(match g {
+                    MemberGroup::Leaf(m) => {
+                        ident(&self.scalar_of(n, &format!("{prefix}{m}")), span)
+                    }
+                    MemberGroup::Sub(h, sub) => {
+                        self.whole_struct_pattern(n, &sub, &format!("{prefix}{h}."), span)
+                    }
+                })
+            })
+            .collect();
+        Expression::new(ExprKind::AssignmentPattern(items), span)
+    }
+
     fn is_struct_name(&self, n: &str) -> bool {
         n == self.fname || self.names.contains_key(n)
     }
@@ -491,6 +516,16 @@ impl Ctx<'_> {
                 } else {
                     self.expr(func)?;
                     for a in args {
+                        // §7.2, §13.5: a struct formal or local passed whole
+                        // to an input formal is a copy of its value: the
+                        // ordered pattern of the scalars that hold its
+                        // members, which the callee splits again.
+                        if let Some(n) = bare_name(a).map(str::to_string)
+                            && let Some(ms) = self.members_of(&n)
+                        {
+                            *a = self.whole_struct_pattern(&n, ms, "", a.span);
+                            continue;
+                        }
                         self.expr(a)?;
                     }
                     None
@@ -590,6 +625,25 @@ impl Ctx<'_> {
         Some(())
     }
 
+    /// A struct value as one expression per member: a pattern or a struct
+    /// name split by `split_value`, or a call to a pure function returning
+    /// the struct as one member select per member. Evaluating a pure call
+    /// once per member gives the same values (§13.4.2), and each select
+    /// inlines.
+    fn split_struct_value(&self, e: &Expression, ms: &Members) -> Option<Vec<Expression>> {
+        split_value(e, ms, (self.replication_allowed)(ms)).or_else(|| {
+            let mut inner = e;
+            while let ExprKind::Paren(x) = &inner.kind {
+                inner = x;
+            }
+            (matches!(inner.kind, ExprKind::Call(_)) && (self.pure_call)(inner)).then(|| {
+                ms.iter()
+                    .map(|(m, _)| member_chain_expr(inner, m))
+                    .collect()
+            })
+        })
+    }
+
     /// Statements, possibly expanding one into several.
     fn stmts(&self, list: &[Statement]) -> Option<Vec<Statement>> {
         let mut out = Vec::with_capacity(list.len());
@@ -643,7 +697,7 @@ impl Ctx<'_> {
                     if let Some(ms) = self.members_of(&d.name.name) {
                         let ms = ms.clone();
                         let inits = match &d.init {
-                            Some(e) => Some(split_value(e, &ms, (self.replication_allowed)(&ms))?),
+                            Some(e) => Some(self.split_struct_value(e, &ms)?),
                             None => None,
                         };
                         for (i, (m, mdt)) in ms.iter().enumerate() {
@@ -751,7 +805,7 @@ impl Ctx<'_> {
                             })
                             .collect(),
                         None => {
-                            let mut v = split_value(rvalue, &ms, (self.replication_allowed)(&ms))?;
+                            let mut v = self.split_struct_value(rvalue, &ms)?;
                             for e in &mut v {
                                 self.expr(e)?;
                             }
@@ -774,13 +828,18 @@ impl Ctx<'_> {
             }
             StatementKind::Return(None) => vec![s.clone()],
             StatementKind::Return(Some(e)) => match self.mode {
+                ReturnMode::Scalar => {
+                    let mut v = e.clone();
+                    self.expr(&mut v)?;
+                    mk(StatementKind::Return(Some(v)))
+                }
                 ReturnMode::Single(sel) => {
                     let pick = if let Some(n) = bare_name(e)
                         && self.members_of(n).is_some()
                     {
                         ident(&self.scalar_of(n, sel), e.span)
                     } else {
-                        let parts = split_value(e, self.ret, (self.replication_allowed)(self.ret))?;
+                        let parts = self.split_struct_value(e, self.ret)?;
                         let i = self.ret.iter().position(|(m, _)| m == sel)?;
                         // §10.9.2: every item of the pattern is evaluated; only
                         // the selected one is kept here.
@@ -820,8 +879,7 @@ impl Ctx<'_> {
                         out.push(Statement::new(StatementKind::Return(None), span));
                         out
                     } else {
-                        let mut parts =
-                            split_value(e, self.ret, (self.replication_allowed)(self.ret))?;
+                        let mut parts = self.split_struct_value(e, self.ret)?;
                         let fname_pfx = format!("{}__", self.fname);
                         for v in &mut parts {
                             self.expr(v)?;
@@ -978,8 +1036,14 @@ fn scalarize_impl(
     mode: ReturnMode<'_>,
     struct_members: &dyn Fn(&DataType) -> Option<Members>,
     replication_allowed: &dyn Fn(&Members) -> bool,
+    pure_call: &dyn Fn(&Expression) -> bool,
 ) -> Option<(FunctionDeclaration, Vec<Expression>, Members)> {
-    let ret = struct_members(&fd.return_type)?;
+    let ret = match (struct_members(&fd.return_type), mode) {
+        (Some(_), ReturnMode::Scalar) => return None,
+        (Some(r), _) => r,
+        (None, ReturnMode::Scalar) => Vec::new(),
+        (None, _) => return None,
+    };
     if let ReturnMode::Single(sel) = mode
         && !ret.iter().any(|(m, _)| m == sel)
     {
@@ -1002,10 +1066,14 @@ fn scalarize_impl(
         }
         match p.dimensions.as_slice() {
             [] => {
-                for ((m, mdt), e) in ms
-                    .iter()
-                    .zip(split_value(a, &ms, replication_allowed(&ms))?)
-                {
+                // A call to a pure function returning the struct splits into
+                // one member select per member: evaluating it once per member
+                // gives the same values (§13.4.2), and each select inlines.
+                let parts = split_value(a, &ms, replication_allowed(&ms)).or_else(|| {
+                    (matches!(a.kind, ExprKind::Call(_)) && pure_call(a))
+                        .then(|| ms.iter().map(|(m, _)| member_chain_expr(a, m)).collect())
+                })?;
+                for ((m, mdt), e) in ms.iter().zip(parts) {
                     ports.push(FunctionPort {
                         data_type: mdt.clone(),
                         name: Identifier {
@@ -1173,6 +1241,7 @@ fn scalarize_impl(
         ret: &ret,
         mode,
         replication_allowed,
+        pure_call,
     };
     let mut items = Vec::new();
     // Declare `fname__m` result variables at the top of the body: in Single mode
@@ -1207,12 +1276,22 @@ fn scalarize_impl(
     let mut out = fd.clone();
     // Distinct spans keep purity-memo keys separate from the original body
     // (`start..end`) and between Single (`end..end`) and Multi (`start..start`).
-    if let ReturnMode::Single(sel) = mode {
-        out.span = Span::new(fd.span.end, fd.span.end);
-        out.return_type = ret.iter().find(|(m, _)| m == sel)?.1.clone();
-    } else {
-        out.span = Span::new(fd.span.start, fd.span.start);
-        out.return_type = DataType::Void(fd.span);
+    match mode {
+        ReturnMode::Single(sel) => {
+            out.span = Span::new(fd.span.end, fd.span.end);
+            out.return_type = ret.iter().find(|(m, _)| m == sel)?.1.clone();
+        }
+        ReturnMode::Multi => {
+            out.span = Span::new(fd.span.start, fd.span.start);
+            out.return_type = DataType::Void(fd.span);
+        }
+        // A third span for the purity memo; the return type is kept.
+        ReturnMode::Scalar => {
+            if fd.span.end <= fd.span.start {
+                return None;
+            }
+            out.span = Span::new(fd.span.start + 1, fd.span.start + 1);
+        }
     }
     out.ports = ports;
     out.items = items.into();
@@ -1228,8 +1307,14 @@ pub(crate) fn scalarize_member_call(
     struct_members: &dyn Fn(&DataType) -> Option<Members>,
     replication_allowed: &dyn Fn(&Members) -> bool,
 ) -> Option<(FunctionDeclaration, Vec<Expression>)> {
-    let (out, new_args, _) =
-        scalarize_impl(fd, args, ReturnMode::Single(sel), struct_members, replication_allowed)?;
+    let (out, new_args, _) = scalarize_impl(
+        fd,
+        args,
+        ReturnMode::Single(sel),
+        struct_members,
+        replication_allowed,
+        &|_| false,
+    )?;
     Some((out, new_args))
 }
 
@@ -1241,10 +1326,17 @@ pub(crate) fn scalarize_multi_call(
     args: &[Expression],
     struct_members: &dyn Fn(&DataType) -> Option<Members>,
     replication_allowed: &dyn Fn(&Members) -> bool,
+    pure_call: &dyn Fn(&Expression) -> bool,
 ) -> Option<ScalarizedMultiCall> {
     let fname = fd.name.name.name.as_str();
-    let (out, new_args, ret) =
-        scalarize_impl(fd, args, ReturnMode::Multi, struct_members, replication_allowed)?;
+    let (out, new_args, ret) = scalarize_impl(
+        fd,
+        args,
+        ReturnMode::Multi,
+        struct_members,
+        replication_allowed,
+        pure_call,
+    )?;
     let outputs = ret
         .into_iter()
         .map(|(m, dt)| {
@@ -1256,5 +1348,52 @@ pub(crate) fn scalarize_multi_call(
         fd: out,
         args: new_args,
         outputs,
+    })
+}
+
+/// Rewrite `fd`, a function returning a scalar, and its actuals `args` into an
+/// equivalent function over the members of its unpacked-struct formals and
+/// locals (§7.2, §13.5), so a body that reads `e.V` of a struct formal
+/// inlines. An actual that is a call to a pure function returning the struct
+/// (`pure_call`) is passed member by member. `None` when nothing in the
+/// function is a struct, or for any construct the rewrite does not know.
+pub(crate) fn scalarize_scalar_call(
+    fd: &FunctionDeclaration,
+    args: &[Expression],
+    struct_members: &dyn Fn(&DataType) -> Option<Members>,
+    replication_allowed: &dyn Fn(&Members) -> bool,
+    pure_call: &dyn Fn(&Expression) -> bool,
+) -> Option<(FunctionDeclaration, Vec<Expression>)> {
+    let (out, new_args, _) = scalarize_impl(
+        fd,
+        args,
+        ReturnMode::Scalar,
+        struct_members,
+        replication_allowed,
+        pure_call,
+    )?;
+    // Nothing was replaced: the ordinary inline path already had its turn.
+    if out.ports.len() == fd.ports.len()
+        && out.items.len() == fd.items.len()
+        && fd
+            .ports
+            .iter()
+            .all(|p| struct_members(&p.data_type).is_none())
+        && !body_declares_struct(&fd.items, struct_members)
+    {
+        return None;
+    }
+    Some((out, new_args))
+}
+
+/// True when `items` declare a local of an unpacked-struct type.
+fn body_declares_struct(
+    items: &[Statement],
+    struct_members: &dyn Fn(&DataType) -> Option<Members>,
+) -> bool {
+    items.iter().any(|s| match &s.kind {
+        StatementKind::VarDecl { data_type, .. } => struct_members(data_type).is_some(),
+        StatementKind::SeqBlock { stmts, .. } => body_declares_struct(stmts, struct_members),
+        _ => false,
     })
 }

@@ -1221,6 +1221,178 @@ impl<'a> BytecodeCompiler<'a> {
         r
     }
 
+    /// `e` is a call to a pure function returning an unpacked struct.
+    fn is_pure_struct_call(&self, e: &Expression) -> bool {
+        let ExprKind::Call(c) = &e.kind else {
+            return false;
+        };
+        let Some(cn) = self.resolve_sra_callee(&c.func) else {
+            return false;
+        };
+        let Some(cfd) = self.functions.and_then(|f| f.get(&cn)) else {
+            return false;
+        };
+        self.sra_struct_members_of(&cfd.return_type, Some(cn.as_str()))
+            .is_some()
+            && self.fn_is_pure_in(cfd, &cn)
+    }
+
+    /// Inline `f(args)` when `f` returns a scalar and takes or declares
+    /// unpacked structs of scalar members: the scalarized stand-in reads
+    /// `e__V` where the body read `e.V` (§7.2, §13.5). An actual that is a
+    /// call to a pure function returning the struct is passed as one member
+    /// select per member, each of which inlines through
+    /// `compile_struct_member_call`.
+    pub(super) fn compile_struct_scalar_call(
+        &mut self,
+        func: &Expression,
+        args: &[Expression],
+    ) -> Option<RegId> {
+        let name = self.resolve_sra_callee(func)?;
+        let fd_ref = self.functions?.get(&name)?;
+        let mut owned_fd;
+        let fd = if let Some(items) = self.materialize_deferred_fn(&name, fd_ref) {
+            owned_fd = fd_ref.clone();
+            owned_fd.items = items;
+            &owned_fd
+        } else {
+            fd_ref
+        };
+        let scope = Some(name.as_str());
+        let (sfd, sargs) = super::struct_sra::scalarize_scalar_call(
+            fd,
+            args,
+            &|dt| self.sra_struct_members_of(dt, scope),
+            &|ms| self.sra_replication_allowed(ms, scope),
+            &|e| self.is_pure_struct_call(e),
+        )?;
+        let start = self.insns.len();
+        let next = self.next_reg;
+        let saved_reason = self.bail_reason;
+        self.struct_call_fd = Some(sfd);
+        let r = self.compile_pure_call(func, &sargs);
+        self.struct_call_fd = None;
+        if r.is_none() {
+            self.truncate_insns(start);
+            self.next_reg = next;
+            self.bail_reason = saved_reason;
+        }
+        r
+    }
+
+    /// §7.6, §13.5: an input array formal receives a copy of its actual.
+    /// Where the actual of an unsized (`[]`) input formal names a whole
+    /// fixed-size unpacked array of at most 32 elements -- a module array, or
+    /// an array formal of an enclosing inlined call -- spell that copy as the
+    /// ordered pattern of its elements, left to right as declared (§7.6),
+    /// which is the actual the unsized-formal binding takes. The callee then
+    /// binds the elements as registers instead of the call leaving the
+    /// compiled path. None when no actual changes.
+    pub(super) fn expand_array_actuals(
+        &self,
+        ports: &[crate::ast::decl::FunctionPort],
+        args: &[Expression],
+    ) -> Option<Vec<Expression>> {
+        use crate::ast::expr::AssignmentPatternItem;
+        use crate::ast::types::UnpackedDimension;
+        if ports.len() != args.len() {
+            return None;
+        }
+        let mut out: Option<Vec<Expression>> = None;
+        for (i, (p, a)) in ports.iter().zip(args).enumerate() {
+            if !matches!(p.dimensions.as_slice(), [UnpackedDimension::Unsized(_)])
+                || !matches!(p.direction, PortDirection::Input)
+            {
+                continue;
+            }
+            let ExprKind::Ident(h) = &a.kind else {
+                continue;
+            };
+            if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+                continue;
+            }
+            let name = h.path[0].name.name.as_str();
+            let indices: Vec<i64> = if let Some(ab) = self.local_var_array.get(name) {
+                // A register-bound array (an inlined array formal or a fixed
+                // local): its registers hold elements lo, lo+1, ...
+                let ix = (0..ab.regs.len() as i64).map(|k| ab.lo + k);
+                if ab.descending {
+                    ix.rev().collect()
+                } else {
+                    ix.collect()
+                }
+            } else {
+                let scoped = self.scope_hint.as_deref().map(|sc| format!("{sc}.{name}"));
+                let key = if self.arrays.contains_key(name) {
+                    name.to_string()
+                } else if let Some(k) = scoped.filter(|k| self.arrays.contains_key(k.as_str())) {
+                    k
+                } else {
+                    continue;
+                };
+                if self.is_dynamic_collection(&key) {
+                    continue;
+                }
+                let &(lo, hi, _) = self.arrays.get(key.as_str())?;
+                if hi < lo {
+                    continue;
+                }
+                let descending = self
+                    .descending_arrays
+                    .is_some_and(|d| d.contains(key.as_str()));
+                if descending {
+                    (lo..=hi).rev().collect()
+                } else {
+                    (lo..=hi).collect()
+                }
+            };
+            if indices.is_empty() || indices.len() > 32 {
+                continue;
+            }
+            let items: Vec<AssignmentPatternItem> = indices
+                .into_iter()
+                .map(|ix| {
+                    AssignmentPatternItem::Ordered(Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(a.clone()),
+                            index: Box::new(Self::array_actual_index(ix, a.span)),
+                        },
+                        a.span,
+                    ))
+                })
+                .collect();
+            out.get_or_insert_with(|| args.to_vec())[i] =
+                Expression::new(ExprKind::AssignmentPattern(items), a.span);
+        }
+        out
+    }
+
+    /// An integer literal index for `expand_array_actuals`.
+    fn array_actual_index(v: i64, span: crate::ast::Span) -> Expression {
+        use crate::ast::expr::{NumberBase, NumberLiteral, UnaryOp};
+        let lit = Expression::new(
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
+                size: None,
+                signed: true,
+                base: NumberBase::Decimal,
+                value: v.unsigned_abs().to_string(),
+                cached_val: crate::ast::cache::LiteralCache::new(None),
+            })),
+            span,
+        );
+        if v < 0 {
+            Expression::new(
+                ExprKind::Unary {
+                    op: UnaryOp::Minus,
+                    operand: Box::new(lit),
+                },
+                span,
+            )
+        } else {
+            lit
+        }
+    }
+
     /// Inline `f(args)` ONCE when `f` returns an unpacked struct (possibly with
     /// nested unpacked structs, `if`/`case`/`while`/`repeat`/helper locals/
     /// `return '{...}`), returning `(dotted_member_path, reg_id, is_real, width)`
@@ -1267,12 +1439,25 @@ impl<'a> BytecodeCompiler<'a> {
         } else {
             args
         };
+        // §7.6, §13.5: a whole fixed-size array actual of an unsized input
+        // formal is copied element by element (`expand_array_actuals`).
+        let expanded_args;
+        let norm_args: &[Expression] = match self.expand_array_actuals(&fd.ports, norm_args) {
+            Some(v) => {
+                expanded_args = v;
+                &expanded_args
+            }
+            None => norm_args,
+        };
         let scope = Some(name.as_str());
+        // A pure struct-returning call inside the body (`return g(...)`,
+        // `d = g(...)`) splits into member selects (§13.4.2).
         let multi = super::struct_sra::scalarize_multi_call(
             &fd,
             norm_args,
             &|dt| self.sra_struct_members_of(dt, scope),
             &|ms| self.sra_replication_allowed(ms, scope),
+            &|e| self.is_pure_struct_call(e),
         )?;
         let sfd = multi.fd;
         let sargs = multi.args;
@@ -1410,6 +1595,7 @@ impl<'a> BytecodeCompiler<'a> {
                         elem_w,
                         is_real,
                         elem_signed: if is_real { None } else { elem_sign },
+                        descending: false,
                     },
                 ));
                 continue;
@@ -1824,6 +2010,16 @@ impl<'a> BytecodeCompiler<'a> {
             &owned_args
         } else {
             args
+        };
+        // §7.6, §13.5: a whole fixed-size array actual of an unsized input
+        // formal is copied element by element (`expand_array_actuals`).
+        let expanded_args;
+        let args: &[Expression] = match self.expand_array_actuals(&fd.ports, args) {
+            Some(v) => {
+                expanded_args = v;
+                &expanded_args
+            }
+            None => args,
         };
         // Whether the callee may be inlined: decided at most once, for the
         // delegation shape below or the inline path after it.
@@ -2273,6 +2469,7 @@ impl<'a> BytecodeCompiler<'a> {
                         elem_w: bank.width,
                         is_real: false,
                         elem_signed: Some(signed),
+                        descending,
                     },
                 ));
                 continue;
@@ -2343,6 +2540,7 @@ impl<'a> BytecodeCompiler<'a> {
                         elem_w,
                         is_real,
                         elem_signed: if is_real { None } else { elem_sign },
+                        descending: false,
                     },
                 ));
                 continue;

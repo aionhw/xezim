@@ -655,7 +655,9 @@ impl Simulator {
             "$swrite" | "$swriteb" | "$swriteh" | "$swriteo" | "$sformat" => {
                 if let Some(dest) = args.first() {
                     let s = self.format_args(&args[1..], name);
-                    self.assign_value(dest, &Value::from_string(&s));
+                    if !self.write_byte_array(dest, |_| s.as_bytes()) {
+                        self.assign_value(dest, &Value::from_string(&s));
+                    }
                 }
             }
             // $strobe queues for end-of-timestep playback (postponed
@@ -843,46 +845,8 @@ impl Simulator {
                     .unwrap_or(0);
                 self.flush_channels(raw);
             }
-            "$fseek" => {
-                use std::io::{Seek, SeekFrom};
-                let fd = args
-                    .first()
-                    .map(|a| self.eval_file_handle_arg(a))
-                    .unwrap_or(0);
-                let off = args
-                    .get(1)
-                    .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as i64)
-                    .unwrap_or(0);
-                let whence = args
-                    .get(2)
-                    .map(|a| self.eval_expr(a).to_u64().unwrap_or(0))
-                    .unwrap_or(0);
-                let from = match whence {
-                    1 => SeekFrom::Current(off),
-                    2 => SeekFrom::End(off),
-                    _ => SeekFrom::Start(off as u64),
-                };
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let result = f.seek(from);
-                    self.file_io_result(fd, result);
-                    self.file_eof.remove(&fd);
-                    // Seeking discards pushed-back characters (§21.3.4.1
-                    // NOTE: "$fseek might erase any pushed back characters").
-                    self.ungetc_buf.remove(&fd);
-                }
-            }
-            "$rewind" => {
-                use std::io::{Seek, SeekFrom};
-                let fd = args
-                    .first()
-                    .map(|a| self.eval_file_handle_arg(a))
-                    .unwrap_or(0);
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let result = f.seek(SeekFrom::Start(0));
-                    self.file_io_result(fd, result);
-                    self.file_eof.remove(&fd);
-                    self.ungetc_buf.remove(&fd);
-                }
+            "$fseek" | "$rewind" => {
+                let _ = self.fseek_args_impl(args, name == "$rewind");
             }
             "$ungetc" => {
                 let ch = args
@@ -1310,19 +1274,7 @@ impl Simulator {
                 self.vcd_limit = args.first().and_then(|a| self.eval_expr(a).to_u64());
             }
             "$sscanf" => {
-                if args.len() >= 2 {
-                    let src_str = if let ExprKind::StringLiteral(t) = &args[0].kind {
-                        t.clone()
-                    } else {
-                        self.eval_expr(&args[0]).to_sv_string()
-                    };
-                    let fmt = if let ExprKind::StringLiteral(f) = &args[1].kind {
-                        f.clone()
-                    } else {
-                        self.eval_expr(&args[1]).to_sv_string()
-                    };
-                    let _ = self.sv_sscanf(&src_str, &fmt, &args[2..]);
-                }
+                let _ = self.sscanf_impl(args);
             }
             // §20.15 stochastic-analysis tasks. All four write an output status
             // code (Table 20-11) to their last argument; `$q_remove`/
@@ -4724,9 +4676,9 @@ impl Simulator {
                                         ));
                                     }
                                     'z' | 'Z' => {
-                                        // §21.2.1.4: unformatted 4-state dump —
-                                        // per 32-bit word the bval (x/z mask)
-                                        // word then the aval word, little-endian.
+                                        // §21.2.1.2: unformatted 4-state dump —
+                                        // per 32-bit word the aval word then
+                                        // the bval (x/z mask) word, little-endian.
                                         result.push_str(&Self::unformatted_4state(
                                             &v.to_bin_string(),
                                         ));

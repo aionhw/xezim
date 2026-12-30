@@ -207,9 +207,7 @@ pub(super) enum TcCond {
     /// run the interpreter; a disagreement leaves the condition to the
     /// interpreter for good.
     Code {
-        insns: Box<[super::bytecode::Insn]>,
-        num_regs: u32,
-        reg: super::bytecode::RegId,
+        prog: super::pure_code::PureProg,
         levels: u8,
         audits: u8,
     },
@@ -1151,20 +1149,18 @@ impl Simulator {
         self.timing_cond_evals[0] += 1;
         // Moved out while it runs: the VM borrows the simulator mutably.
         let TcCond::Code {
-            insns,
-            num_regs,
-            reg,
+            prog,
             levels,
             audits,
         } = std::mem::take(&mut self.timing_conds[slot])
         else {
             unreachable!()
         };
-        if self.vm_regs.len() < num_regs as usize {
-            self.vm_regs.resize(num_regs as usize, Value::zero(1));
+        if self.vm_regs.len() < prog.num_regs as usize {
+            self.vm_regs.resize(prog.num_regs as usize, Value::zero(1));
         }
-        self.exec_insns(&insns);
-        let on = cond_on(&self.vm_regs[reg as usize], levels);
+        self.exec_insns(&prog.insns);
+        let on = cond_on(&self.vm_regs[prog.reg as usize], levels);
         if audits > 0
             && let Some(e) = self.timing_cond_expr(idx, bit).map(Arc::new)
             && self.timing_cond_interp(&e, bit) != on
@@ -1173,9 +1169,7 @@ impl Simulator {
             return !on;
         }
         self.timing_conds[slot] = TcCond::Code {
-            insns,
-            num_regs,
-            reg,
+            prog,
             levels,
             audits: audits.saturating_sub(1),
         };
@@ -1225,50 +1219,12 @@ impl Simulator {
         {
             return TcCond::Terms(terms);
         }
-        let mut compiler = super::bytecode::BytecodeCompiler::new(
-            &self.signal_name_to_id,
-            &self.signal_signed,
-            &self.signal_widths,
-            &self.module.arrays,
-            &self.widths,
-        );
-        compiler.set_unpacked_structs(&self.unpacked_struct_leaves);
-        compiler.set_ast_fallback(false);
-        compiler.set_pkg_enum_consts(&self.pkg_enum_consts);
-        compiler.set_functions(&self.module.functions);
-        compiler.set_deferred_callables(
-            &self.module.deferred_function_bodies,
-            &self.module.deferred_task_bodies,
-            &self.module.packages,
-        );
-        compiler.set_params(&self.module.parameters);
-        compiler.set_param_leaf_idx(self.param_leaf_index());
-        compiler.set_cast_widths(&self.cast_widths);
-        compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
-        compiler.set_packed_elem_widths(&self.module.packed_signal_elem_widths);
-        compiler.set_typedefs(&self.module.typedefs, &self.module.typedef_elem_widths);
-        compiler.set_typedef_types(&self.module.typedef_types);
-        compiler.set_assoc_elem_widths(&self.module.assoc_elem_widths);
-        compiler.set_assoc_arrays(&self.module.associative_arrays);
-        compiler.set_packed_full_dims(&self.module.packed_full_dims);
-        Self::set_pattern_type_tables(&self.module, &mut compiler);
-        compiler.set_multi_dim_arrays(&self.multi_dim_array_names);
-        compiler.set_arrays_2d(&self.module.arrays_2d);
-        compiler.set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
-        compiler.set_array_first_id(&self.array_first_id);
-        compiler.set_array_nd_first_id(&self.array_nd_first_id);
-        compiler.set_string_signals(&self.module.string_signals);
-        compiler.set_signal_real(&self.signal_real);
-        compiler.top_module_name = Some(self.module.name.clone());
-        compiler.require_read_only_calls();
+        let mut compiler = self.pure_compiler();
         let Some(reg) = compiler.compile_root_expr(e) else {
             return TcCond::Interp(Some(Arc::new(whole)));
         };
-        let block = compiler.finish();
         TcCond::Code {
-            insns: block.instructions.into_boxed_slice(),
-            num_regs: block.num_regs,
-            reg,
+            prog: super::pure_code::PureProg::new(compiler.finish(), reg),
             levels,
             audits: COND_AUDIT_EVALS,
         }

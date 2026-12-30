@@ -330,6 +330,80 @@ impl<'a> BytecodeCompiler<'a> {
         Some(out)
     }
 
+    /// §7.2, §13.5: a pure struct-returning call assigned whole to an
+    /// unpacked-struct variable of a module instance, which has member leaf
+    /// signals (`u0.s.a`) but no container signal. Each of the call's
+    /// outputs is written to the leaf of the same member, as
+    /// `compile_unpacked_struct_copy` does where the container exists. None
+    /// when `lvalue` names no such leaves, so the statement compiles as
+    /// before.
+    fn compile_containerless_struct_call_copy(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        nonblocking: bool,
+        simple_nba: bool,
+    ) -> Option<bool> {
+        if nonblocking && !simple_nba {
+            return None;
+        }
+        let ExprKind::Call(call) = &rvalue.kind else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &lvalue.kind else {
+            return None;
+        };
+        if h.root.is_some()
+            || h.path.iter().any(|s| !s.selects.is_empty())
+            || self.names_local(&h.path[0].name.name)
+        {
+            return None;
+        }
+        let raw = Self::hier_raw_name(h);
+        let mut bases = vec![raw.clone()];
+        if let Some(scope) = self.scope_hint.as_deref() {
+            bases.push(format!("{scope}.{raw}"));
+        }
+        // The variable is an unpacked struct when `<base>` is no signal and
+        // every member the call returns has its `<base>.<m>` leaf (below).
+        bases.retain(|b| self.signal_name_to_id.get(b).is_none());
+        if bases.is_empty() {
+            return None;
+        }
+        let start = self.insns.len();
+        let start_reg = self.next_reg;
+        let saved_reason = self.bail_reason;
+        let Some(outputs) = self.compile_struct_call_multi(&call.func, &call.args) else {
+            self.truncate_insns(start);
+            self.next_reg = start_reg;
+            self.bail_reason = saved_reason;
+            return None;
+        };
+        let leaves_of = |b: &str| -> Option<Vec<(usize, RegId, u32)>> {
+            outputs
+                .iter()
+                .map(|(m, reg, _, _)| {
+                    let id = *self.signal_name_to_id.get(format!("{b}.{m}").as_str())?;
+                    Some((id, *reg, *self.signal_widths.get(id)?))
+                })
+                .collect()
+        };
+        let Some(leaves) = bases.iter().find_map(|b| leaves_of(b)) else {
+            self.truncate_insns(start);
+            self.next_reg = start_reg;
+            self.bail_reason = saved_reason;
+            return None;
+        };
+        for (id, reg, width) in leaves {
+            self.emit(if nonblocking {
+                Insn::NbaAssign(as_sig_id(id), reg, width)
+            } else {
+                Insn::BlockingAssign(as_sig_id(id), reg, width)
+            });
+        }
+        Some(true)
+    }
+
     fn compile_unpacked_struct_copy(&mut self, stmt: &Statement) -> Option<bool> {
         let map = self.unpacked_structs?;
         let (lvalue, rvalue, nb_delay) = match &stmt.kind {
@@ -444,14 +518,22 @@ impl<'a> BytecodeCompiler<'a> {
             }
             _ => None,
         };
-        let Some(dst) = id_of(lvalue)? else {
+        let simple_nba = nb_delay.is_some_and(|d| d.is_none());
+        let Some(dst) = id_of(lvalue) else {
+            return self.compile_containerless_struct_call_copy(
+                lvalue,
+                rvalue,
+                nb_delay.is_some(),
+                simple_nba,
+            );
+        };
+        let Some(dst) = dst else {
             return Some(false);
         };
         let dst = map.get(&dst)?;
         if dst.is_empty() {
             return Some(false);
         }
-        let simple_nba = nb_delay.is_some_and(|d| d.is_none());
         // §7.2 / §13.5: compile a pure struct-returning call ONCE (via
         // multi-output `struct_sra`) and scatter its output registers across
         // the destination leaf signals.
@@ -641,6 +723,11 @@ impl<'a> BytecodeCompiler<'a> {
             _ => return false,
         };
         Simulator::select_mentions_dollar(target)
+    }
+
+    /// The operand of an increment names a local of the body being inlined.
+    fn operand_is_inlined_local(&self, operand: &Expression) -> bool {
+        matches!(&operand.kind, ExprKind::Ident(h) if self.names_inlined_local(h))
     }
 
     /// §11.4.2: an increment or decrement statement in a module process
@@ -2350,7 +2437,12 @@ impl<'a> BytecodeCompiler<'a> {
                         op: UnaryOp::PostIncr,
                         operand,
                     } => {
-                        if let Some(sig_id) = self.expr_to_signal_id(operand) {
+                        // §6.21, §13.4: inside an inlined body a local of the
+                        // callee shadows a module signal of the same name; it
+                        // compiles through the assignment lowering below.
+                        if !self.operand_is_inlined_local(operand)
+                            && let Some(sig_id) = self.expr_to_signal_id(operand)
+                        {
                             let r = self.alloc_reg();
                             self.emit(Insn::LoadSignal(r, as_sig_id(sig_id)));
                             let one = self.alloc_reg();
@@ -2415,7 +2507,12 @@ impl<'a> BytecodeCompiler<'a> {
                         op: UnaryOp::PostDecr,
                         operand,
                     } => {
-                        if let Some(sig_id) = self.expr_to_signal_id(operand) {
+                        // §6.21, §13.4: inside an inlined body a local of the
+                        // callee shadows a module signal of the same name; it
+                        // compiles through the assignment lowering below.
+                        if !self.operand_is_inlined_local(operand)
+                            && let Some(sig_id) = self.expr_to_signal_id(operand)
+                        {
                             let r = self.alloc_reg();
                             self.emit(Insn::LoadSignal(r, as_sig_id(sig_id)));
                             let one = self.alloc_reg();

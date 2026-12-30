@@ -124,7 +124,7 @@ impl<'a> BytecodeCompiler<'a> {
         if dims.len() != 1 {
             return false;
         }
-        let (lo, hi): (i64, i64) = match &dims[0] {
+        let (lo, hi, descending): (i64, i64, bool) = match &dims[0] {
             UD::Range { left, right, .. } => {
                 let (Some(l), Some(r)) = (
                     self.eval_const_self(left).map(i64::from),
@@ -132,7 +132,7 @@ impl<'a> BytecodeCompiler<'a> {
                 ) else {
                     return false;
                 };
-                (l.min(r), l.max(r))
+                (l.min(r), l.max(r), l > r)
             }
             UD::Expression { expr: e, .. } => {
                 let Some(n) = self.eval_const_self(e).map(i64::from) else {
@@ -141,7 +141,7 @@ impl<'a> BytecodeCompiler<'a> {
                 if n <= 0 {
                     return false;
                 }
-                (0, n - 1)
+                (0, n - 1, false)
             }
             _ => return false,
         };
@@ -211,6 +211,7 @@ impl<'a> BytecodeCompiler<'a> {
                     Some(LocalKind::Int { signed, .. }) => Some(signed),
                     _ => elem_sign,
                 },
+                descending,
             },
         );
         true

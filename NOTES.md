@@ -8,6 +8,61 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — A `typedef` in a method body that names the type it named
+  the last time leaves the design's type tables alone, and with them the plans
+  of method calls, structure layouts and names of collection members that are
+  kept from them (§6.18). Each run of the typedef dropped all of that, and
+  building it again takes time in proportion to the number of classes. An
+  enum, a structure, an array typedef and a type that names a type parameter,
+  a parameterized class or another typedef are still entered each time.
+- **Performance** — The receiver of a member access (`peer.v`) is looked for
+  among the typedefs of every class only when some class declares one of that
+  name (§8.23). Each class asked every other class once for each such name.
+- **Correctness** — A class property whose packed range reads a class parameter
+  (`logic [W-1:0] v`) has its own width in each specialization (§8.25). The
+  width was remembered under the text of the parameter values, so `3'd5` and
+  `8'd5`, or a signed and an unsigned value with the same digits, shared one
+  entry: with `$bits(P)` in the range, the specialization stored to first set
+  the width of the other, and stores to its objects were cut off or padded.
+  Regenerate checkpoints from older builds.
+- **Performance** — A store to such a property copies no parameter value once
+  the width of its specialization is known (§8.25). Each store wrote every
+  value parameter of the class out as decimal text to look the width up.
+- **Performance** — The booleans of a concurrent assertion's sequences are
+  compiled the first time they are evaluated, and later evaluations run the
+  program (§16.7). The interpreter looked up every name and worked out every
+  width again at each clock tick. A boolean stays with the interpreter when it
+  uses a sequence's local variable, a sampled-value function, a function that
+  isn't inlined, a name through `$root`, a clocking block, a class or a virtual
+  interface (`cb.d`, `S::d`, `vif.d`), an automatic variable, a string, a real,
+  or a dynamic, associative or queue array, and in some cases of `===`, fill
+  literals and selects. At a tick where the index of a select has x or z bits
+  or is out of the range (§11.5.1), the interpreter evaluates the boolean. The
+  first four runs of a program also run the interpreter; if they disagree, the
+  boolean stays with the interpreter and `[PURE-DIVERGE]` is printed.
+  `XEZIM_PURE_EXPRS=0` compiles none, `XEZIM_PURE_VERIFY=1` checks every
+  evaluation, `XEZIM_PURE_SITES=1` names each boolean that isn't compiled and
+  why, and `XEZIM_PROFILE_TIMING=1` prints the counts.
+- **Correctness** — A signed signal, local variable or `$past`/`$sampled` value
+  in an assertion's boolean is extended by its sign next to a wider operand, as
+  in `(-a) > u` (§11.8.1, §16.5.1). `$rose`, `$fell`, `$stable`, `$changed`,
+  `$onehot`, `$onehot0` and `$isunknown` make the expression around them
+  unsigned, and `$countones` is signed (§16.9.3, §20.9). A size cast has the
+  sign of its operand, and a cast to an integral type or a typedef that type's
+  sign, also in interpreted code (§6.24.1).
+- **Correctness** — A cast to an unsigned type (`time'(u)`, `bit'(u)`) makes the
+  compiled expression around it unsigned (§6.24.1, §11.8.1). In
+  `sb + time'(u)`, a signed `sb` was extended by its sign.
+- VHDL simulation skips idle groups of signals and pending array or record
+  updates during delta cycles. Processes watching slices of the same bus
+  share an event check. Independent zero-delay drivers of disjoint array elements
+  share pending storage. Static loop bounds also let the compiler remove
+  redundant checks in address decoding and readback loops (#1169).
+  Mixed-language simulations check input changes without copying every
+  port into a function call. Designs with no timed work also skip idle
+  calls across the language boundary. Recompile saved VHDL designs to
+  use these optimizations.
+
 - **Correctness** — Part-select writes to local arrays in automatic functions
   use the current array bounds, even when another function uses the same
   name for a smaller array (#3071). Regenerate checkpoints from older builds.
@@ -36,6 +91,26 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — In a design with a clocking block, a concurrent assertion
   reads a member of a packed structure that arrives through a port
   (§23.3.3, §16.5.1). It read the whole structure.
+- **Performance** — A function that counts with `n++` (or updates a local
+  with an assignment expression statement) inlines as `n = n + 1` does, so
+  a nettype resolution function written that way compiles (§6.6.7,
+  §11.4.2). A function returning a scalar from unpacked-struct formals or
+  locals inlines over their members, including when its actual is a call
+  to a pure function returning the struct (§7.2, §13.5).
+- **Performance** — A call that passes a whole fixed-size array of up to 32
+  elements to an open-array input formal (`input real tab[]`) inlines, and
+  so does a call inside that function passing the formal on (§7.6, §13.5).
+  The body reads `tab.size()` as the element count (§7.12). A
+  struct-returning function whose result is another struct-returning call
+  (`return g(...)`, `d = g(...)`), and a function passing its struct formal
+  whole to another, inline over the struct's members (§7.2, §13.5). Each of
+  these calls ran in the interpreter.
+- **Performance** — In a module instance, a struct-returning function's
+  result assigned whole to one of the instance's struct variables
+  (`d = f(...)`, `d <= f(...)`) compiles to a store of each member (§7.2,
+  §10.4). The struct's members are signals with no container signal, so the
+  statement ran in the interpreter, where it compiled at the top level.
+
 - **Performance** — Method compilation shares class hierarchy and string return
   information, borrows package enum constants and resolves static receivers on
   demand. Names that cannot match an interface alias bypass its lookup cache.
@@ -61,6 +136,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   their declaring package. Compiled methods can call static functions with
   fixed-width input arguments and resolve zero-argument calls through type
   parameters. Calls that need reference writeback retain interpreter binding.
+- **Correctness** — A virtual method called from a base constructor
+  dispatches to the derived override (§8.7, §8.20).
+
+- **Correctness** — A constraint guard whose evaluation errors (a read
+  through a null handle) now fails the constraint, so `randomize()`
+  returns 0, instead of making an implication vacuously true (§18.5.13).
+  A definite operand still overrides the error: FALSE && ERROR is FALSE
+  and TRUE || ERROR is TRUE.
+- **Correctness** — `$swrite`/`$sformat` into an unpacked `byte`
+  array writes the characters left-justified (§21.3.3).
 
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
@@ -91,6 +176,24 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A `default disable iff` extends to assertions in nested
   module declarations, with its signals resolving in the declaring scope
   (§16.15). Child instances keep their own defaults.
+- **Correctness** — A process suspended while waiting on an event
+  control is resensitized to that control by `resume()` (§9.7); a
+  trigger or edge during suspension no longer advances it past the wait.
+  Regenerate older checkpoints to use the new suspended-process state.
+- **Randomization** — `super.member` in a class or inline constraint now
+  names the inherited random variable, so `randomize() with {super.x < 5}`
+  solves like the plain and `this.` spellings (§8.15, §18.7).
+- **Correctness** — A string literal assigned to an unpacked array of
+  8-bit elements spreads one character per element (§5.9), zero-filling
+  the rest, instead of leaving every element zero.
+- **Correctness** — `$fseek` honors a signed offset from the current
+  position or EOF and returns -1 on error; `$ftell` on a closed or bad
+  descriptor returns -1 with `$ferror` reporting the cause (§21.3.5).
+- **Correctness** — `%u`/`%z` scan unformatted binary/vecval data in
+  `$fscanf`/`$sscanf`; `$sscanf` returns -1 on empty or x/z-bearing
+  input and accepts an unpacked byte-array source (§21.3.4.3). `%z`
+  writes each vecval word aval-first, as `s_vpi_vecval` lays it out
+  (§21.2.1.2, §38.15).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs

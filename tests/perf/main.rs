@@ -75,6 +75,8 @@ mod sva_idle_sites;
 mod sva_clock_cell_scan;
 mod sva_rooted_guards;
 mod sva_preponed_writes;
+mod sva_leaf_code;
+mod sva_leaf_names;
 mod class_spec_caching;
 mod struct_operand_type_probe;
 mod struct_member_read_copies;
@@ -140,3 +142,8 @@ mod compiled_aggregates;
 mod loop_block_variables;
 mod loop_two_d_element_stores;
 mod loop_urandom_calls;
+mod local_typedef_table_edits;
+mod class_table_scans;
+mod spec_width_param_copies;
+
+mod rnm_natural_forms;

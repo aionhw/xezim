@@ -557,6 +557,9 @@ struct LocalArrayBind {
     /// The elements' declared signedness when every element is stamped with
     /// it (an inlined array formal); None when unknown.
     elem_signed: Option<bool>,
+    /// The declared range runs from high to low (`[3:0]`), so the leftmost
+    /// element (§7.6) is the last register.
+    descending: bool,
 }
 
 /// §6.21: how a method body's static local with an initializer lowers

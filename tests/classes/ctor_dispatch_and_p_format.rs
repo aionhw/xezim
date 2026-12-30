@@ -1,5 +1,5 @@
 //! §8.7 constructor-time method binding and §21.2.1.7 %p of a class
-//! fixed-array property. Reference-validated (audit round I18/I19).
+//! fixed-array property. §8.17 Note 2 and §8.20 govern virtual dispatch.
 
 use xezim::simulate;
 
@@ -12,31 +12,33 @@ fn u(sim: &xezim::compiler::Simulator, n: &str) -> u64 {
 }
 
 #[test]
-fn base_ctor_binds_own_method() {
+fn base_ctor_dispatches_before_derived_initializers() {
     let src = r#"
 class B;
-  int r;
+  int r, base_result;
   virtual function int f(); return 1; endfunction
-  function new(); r = f(); endfunction
+  function int g(); return 1; endfunction
+  function new(); r = f(); base_result = g(); endfunction
 endclass
 class D extends B;
   int y = 5;
+  function int g(); return 2; endfunction
   virtual function int f(); return y + 100; endfunction
 endclass
 module tb;
-  int dr;
+  int dr, bound, after_init;
   initial begin
     D d = new;
     dr = d.r;
+    bound = d.base_result;
+    after_init = d.f();
   end
 endmodule
 "#;
     let sim = simulate(src, 20).expect("simulate failed");
-    assert_eq!(
-        u(&sim, "dr"),
-        1,
-        "B::new binds B::f, not the derived override"
-    );
+    assert_eq!(u(&sim, "dr"), 100, "D::f sees y before initialization");
+    assert_eq!(u(&sim, "bound"), 1, "nonvirtual call binds B::g");
+    assert_eq!(u(&sim, "after_init"), 105, "D::f sees initialized y");
 }
 
 #[test]
