@@ -350,6 +350,45 @@ impl Simulator {
         {
             spec = Some((declaring_class.to_string(), sig));
         }
+        // §8.25: TYPE parameters reach packed ranges through `$bits`
+        // (`logic [$bits(TD)-1:0] last;`): the const evaluator reads
+        // `$bits(<name>)` as the bound value's WIDTH, so bind each type
+        // parameter of the hierarchy to a value whose width is that of the
+        // concrete type this specialization selects.
+        let mut type_param_widths: HashMap<String, Value> = HashMap::default();
+        {
+            let mut chain = Some(declaring_class.to_string());
+            let mut chain_guard = 0;
+            while let Some(cn) = chain {
+                chain_guard += 1;
+                if chain_guard > 64 {
+                    break;
+                }
+                let Some(cd) = self.module.classes.get(&cn) else {
+                    break;
+                };
+                for tp in &cd.type_param_names {
+                    if type_param_widths.contains_key(tp) {
+                        continue;
+                    }
+                    let owned = if let Some((base, signature)) = &spec
+                        && base != cn.as_str()
+                        && let Some(sig) = self.ancestor_spec(base, signature, &cn)
+                    {
+                        Some((cn.clone(), sig))
+                    } else {
+                        spec.clone()
+                    };
+                    let bound = self
+                        .resolve_type_param_with(tp, &owned)
+                        .or_else(|| self.resolve_type_param_binding(tp));
+                    if let Some(w) = bound.as_deref().and_then(|b| self.concrete_type_width(b)) {
+                        type_param_widths.insert(tp.clone(), Value::from_u64(u64::from(w), w));
+                    }
+                }
+                chain = cd.extends.clone();
+            }
+        }
         let saved = std::mem::replace(&mut self.current_spec, spec);
         let from_spec = self.class_spec_value_params();
         self.current_spec = saved;
@@ -357,6 +396,9 @@ impl Simulator {
         // than copied over them: this runs on every call of a method with
         // such a formal.
         let mut top = from_spec.unwrap_or_default();
+        for (tp, v) in type_param_widths {
+            top.entry(tp).or_insert(v);
+        }
         let mut cur = Some(declaring_class.to_string());
         let mut guard = 0;
         while let Some(cn) = cur {
@@ -525,6 +567,11 @@ impl Simulator {
                 break;
             };
             names.extend(c.param_defaults.iter().map(|(n, _)| n.as_str()));
+            // §8.25: a range naming a TYPE parameter (`logic [$bits(TD)-1:0]`)
+            // is specialization-dependent exactly like one naming a value
+            // parameter: `$bits(TD)` folds to 0 without the binding, so such
+            // a range must take the parameterized resolution path.
+            names.extend(c.type_param_names.iter().map(String::as_str));
             cur = c.extends.as_deref();
         }
         if names.is_empty() {
