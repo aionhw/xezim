@@ -3,11 +3,19 @@
 #[test]
 fn pass_switch_array_slices() {
     let source = r#"
-module t825;
+module t;
 wire [3:0] a,b;
-tran g[1:0](a[1:0],b[1:0]);
-assign a = 4'h5;
-initial #1 $display("switch %b", b[1:0]);
+logic ena=1,enb=0;
+tran g[1:0](a[3:2],b[1:0]);
+assign a=ena?4'b1000:4'bzzzz;
+assign b=enb?4'b0001:4'bzzzz;
+initial begin
+#1 $display("%b %b",a,b);
+ena=0;enb=1;
+#1 $display("%b %b",a,b);
+enb=0;
+#1 $display("%b %b",a,b);
+end
 endmodule
 "#;
     let result = xezim::simulate(source, 200).expect("simulate");
@@ -16,7 +24,7 @@ endmodule
         .iter()
         .map(|line| line.message.as_str())
         .collect();
-    assert_eq!(lines, ["switch 01"]);
+    assert_eq!(lines, ["1000 zz10", "01zz 0001", "zzzz zzzz"]);
 }
 
 #[test]
