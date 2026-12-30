@@ -336,7 +336,8 @@ fn names_that_are_no_path_go_to_the_interpreter() {
     want.extend(rows((0..4).map(|k| format!("u{k}")), 395, 0));
     let left = [
         ("clocking_variable", 22),
-        ("other_name", 6),
+        ("not_a_variable", 4),
+        ("other_name", 2),
         ("rooted_name", 2),
         ("select_range", 2),
         ("shape", 2),

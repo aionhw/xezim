@@ -22,9 +22,10 @@
 //!
 //! Booleans that mix signed and unsigned operands of different widths
 //! (§11.8.1) are checked against the same expressions in an `always` block.
-//! A signed literal that `===` or `!==` compares with a wider operand not
-//! known to be signed, which the interpreter extends by its sign, stays with
-//! the interpreter; the forms both readings agree on compile. So do a fill
+//! A signed literal with a sign in front that `===` or `!==` compares with a
+//! wider operand not known to be signed, which the interpreter extends by its
+//! sign, stays with the interpreter; the forms both readings agree on
+//! compile. So do a fill
 //! literal that a cast, a sign conversion or a replication gives its own
 //! width (§5.7.1), a select with a constant index out of the range or one
 //! wider than 32 bits, one whose declared width or sign the compiler does
@@ -317,10 +318,10 @@ const MIXED_COMPILED: u64 = 20;
 
 const LITERALS: &str = r#"
 // Signed literals compared by `===`, `!==` and `==?`, each next to the same
-// comparison in an always block. The first four keep the interpreter's
-// reading, which extends the literal by its sign (2'sd3 is 3'b111 next to
-// u3), and an always block does not share it. The clock rises at 5, 15,
-// ..., 395.
+// comparison in an always block. `l3` keeps the interpreter's reading, which
+// extends the number under a sign by its own sign (-4'sd8 is 8'h08 next to
+// u8), and an always block does not share it. The clock rises at 5, 15, ...,
+// 395.
 `timescale 1ns/1ns
 module top;
   logic clk = 0;
@@ -382,9 +383,9 @@ endmodule
 
 /// The passes of `LITERALS`' assertions and of their `always` twins.
 const LITERALS_EXPECTED: [&str; 11] = [
-    "T 0 pass 36 always 35",
-    "T 1 pass 19 always 20",
-    "T 2 pass 30 always 20",
+    "T 0 pass 35 always 35",
+    "T 1 pass 20 always 20",
+    "T 2 pass 20 always 20",
     "T 3 pass 10 always 15",
     "T 4 pass 10 always 10",
     "T 5 pass 35 always 35",
@@ -392,14 +393,14 @@ const LITERALS_EXPECTED: [&str; 11] = [
     "T 7 pass 19 always 19",
     "T 8 pass 4 always 4",
     "T 9 pass 9 always 9",
-    "T 10 pass 9 always 9",
+    "T 10 pass 10 always 10",
 ];
 
-/// `LITERALS`' booleans compiled, and those left to the interpreter: the
-/// first four and the `==?`, at each of their 40 evaluations.
-const LITERALS_COMPILED: u64 = 6;
+/// `LITERALS`' booleans compiled, and those left to the interpreter: `l3`
+/// and the `==?`, at each of their 40 evaluations.
+const LITERALS_COMPILED: u64 = 9;
 const LITERALS_REFUSED: [(&str, u64, u64); 2] =
-    [("BinaryOp_other", 1, 40), ("signed_literal", 4, 160)];
+    [("BinaryOp_other", 1, 40), ("signed_literal", 1, 40)];
 
 const NEG_INDEX: &str = r#"
 // An element read through a narrow signed index (§7.4.6, §11.8.1): `3'(s)`
@@ -768,9 +769,10 @@ module top;
   b16: assert property (@(posedge clk) $isunknown(ar[wide])) p[16]++;
   b17: assert property (@(posedge clk) $isunknown(rw[wide])) p[17]++;
   b18: assert property (@(posedge clk) nb[ln]) p[18]++;
-  // Left to the interpreter: a select the compiler takes for one bit, and one
-  // whose sign, that of `nib_t` (§7.4.1), it does not know.
+  // A row selected by constants, 4 bits wide.
   b19: assert property (@(posedge clk) n < 8 ? 1'b1 : q3[1][2]) p[19]++;
+  // Left to the interpreter: a select whose sign, that of `nib_t` (§7.4.1),
+  // the compiler does not know.
   b20: assert property (@(posedge clk) sp[1][1] === 4'hf) p[20]++;
   initial #200 begin
     foreach (p[k]) $display("T %0d pass %0d", k, p[k]);
@@ -806,12 +808,11 @@ const INDEX_VALUES_EXPECTED: [&str; 21] = [
     "T 19 pass 20",
     "T 20 pass 20",
 ];
-const INDEX_VALUES_COMPILED: u64 = 16;
-const INDEX_VALUES_REFUSED: [(&str, u64, u64); 4] = [
+const INDEX_VALUES_COMPILED: u64 = 17;
+const INDEX_VALUES_REFUSED: [(&str, u64, u64); 3] = [
     ("index_value", 0, 138),
     ("index_width", 3, 60),
     ("select_sign", 1, 20),
-    ("select_width", 1, 20),
 ];
 
 /// A fresh directory holding `design.sv`.
@@ -1008,18 +1009,16 @@ fn mixed_signs_count_as_in_an_always_block() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A signed literal that `===` or `!==` compares with a wider operand not
-/// known to be signed stays with the interpreter, which extends it by its
-/// sign where a compiled boolean would extend it with zeros, and counts
-/// under `signed_literal`: a top bit of 1 or x, and a sign in front of a
-/// signed number. A literal with 0 on top, an unsigned number under a sign,
-/// a signed other operand and one as wide as the literal compile and count
-/// what their `always` twins count; so does `==?`, which stays with the
-/// interpreter because compiled code has no wildcard equality (it counts
-/// under `BinaryOp_other`). The counts are the same in every
-/// mode, with every evaluation checked and with nothing compiled. Before,
-/// the first four compiled, and their audit turned them off or they counted
-/// as the `always` block.
+/// A signed literal with a sign in front that `===` or `!==` compares with a
+/// wider operand not known to be signed stays with the interpreter, which
+/// extends the number by its sign where a compiled boolean would extend it
+/// with zeros, and counts under `signed_literal`. A literal without a sign in
+/// front, an unsigned number under a sign, a signed other operand and one as
+/// wide as the literal compile and count what their `always` twins count; so
+/// does `==?`, which stays with the interpreter because compiled code has no
+/// wildcard equality (it counts under `BinaryOp_other`). The counts are the
+/// same in every mode, with every evaluation checked and with nothing
+/// compiled.
 #[test]
 fn a_signed_literal_the_interpreter_extends_by_its_sign_stays_there() {
     let dir = design_dir("literals", LITERALS);
@@ -1045,9 +1044,9 @@ fn a_signed_literal_the_interpreter_extends_by_its_sign_stays_there() {
             assert_evals_add_up(&text, &format!("{env:?}"));
         }
     }
-    for l in &LITERALS_EXPECTED[4..] {
+    for (k, l) in LITERALS_EXPECTED.iter().enumerate() {
         let n: Vec<&str> = l.split_whitespace().collect();
-        assert_eq!(n[3], n[5], "{l}");
+        assert_eq!(n[3] == n[5], k != 3, "{l}");
     }
     let interpreted = run_in(&dir, &[("XEZIM_PURE_EXPRS", "0")], &[]);
     assert_eq!(t_lines(&interpreted), LITERALS_EXPECTED, "{interpreted}");
