@@ -20,6 +20,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   collection of its class with the same name (§23.9). In a parameterized
   class, and when another class or the module had a collection of that name
   too, writes to its members were lost and they read 0.
+- **Performance** — A function with effects inlines where its call is the
+  operand of a cast (`longint'(f(x))`, `$signed(f(x))`) that runs exactly once
+  (§6.24.1, §13.4). The whole expression ran on the interpreter. The checked
+  arithmetic of lowered VHDL has this shape.
 - **Performance** — A process loop that uses static integral variables of its
   process's blocks runs compiled wherever it stands (§6.21, §9.3.4): after a
   delay or an event control, in a nested block, and where the module has a
