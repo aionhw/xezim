@@ -8,6 +8,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A class property whose packed range reads a class parameter
+  (`logic [W-1:0] v`) has its own width in each specialization (§8.25). The
+  width was remembered under the text of the parameter values, so `3'd5` and
+  `8'd5`, or a signed and an unsigned value with the same digits, shared one
+  entry: with `$bits(P)` in the range, the specialization stored to first set
+  the width of the other, and stores to its objects were cut off or padded.
+  Regenerate checkpoints from older builds.
+- **Performance** — A store to such a property copies no parameter value once
+  the width of its specialization is known (§8.25). Each store wrote every
+  value parameter of the class out as decimal text to look the width up.
+
 - **Correctness** — Part-select writes to local arrays in automatic functions
   use the current array bounds, even when another function uses the same
   name for a smaller array (#3071). Regenerate checkpoints from older builds.
