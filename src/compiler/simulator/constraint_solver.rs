@@ -3707,18 +3707,51 @@ impl Simulator {
     /// `None` for ERROR. A subexpression that errors (a read through a
     /// null handle) makes the guard ERROR unless a definite operand
     /// overrides it — FALSE && ERROR is FALSE and TRUE || ERROR is TRUE,
-    /// while FALSE || ERROR, TRUE && ERROR and !ERROR are ERROR. The
-    /// errored subexpression evaluates to x, so the x-propagation of
-    /// `&&`/`||`/`!` already yields a definite value exactly in the
-    /// override cases; ERROR is an errored evaluation whose result is
-    /// still unknown.
+    /// while FALSE || ERROR, TRUE && ERROR and !ERROR are ERROR.
     pub(super) fn eval_constraint_guard(&mut self, condition: &Expression) -> Option<bool> {
-        let errors_before = self.null_deref_errors;
-        let value = self.eval_expr(condition);
-        if self.null_deref_errors != errors_before && value.has_xz() {
-            return None;
+        // Three-valued over the boolean structure: an errored leaf is
+        // ERROR whatever value the failed read produced (a null-handle
+        // read yields 0, so `FALSE || ERROR` would otherwise look like a
+        // definite FALSE), and `&&`/`||`/`!` combine per Fig. 18-3.
+        match &condition.kind {
+            ExprKind::Paren(inner) => self.eval_constraint_guard(inner),
+            ExprKind::Unary {
+                op: UnaryOp::LogNot,
+                operand,
+            } => self.eval_constraint_guard(operand).map(|v| !v),
+            ExprKind::Binary {
+                op: BinaryOp::LogAnd,
+                left,
+                right,
+            } => match (
+                self.eval_constraint_guard(left),
+                self.eval_constraint_guard(right),
+            ) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            ExprKind::Binary {
+                op: BinaryOp::LogOr,
+                left,
+                right,
+            } => match (
+                self.eval_constraint_guard(left),
+                self.eval_constraint_guard(right),
+            ) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
+            _ => {
+                let errors_before = self.null_deref_errors;
+                let value = self.eval_expr(condition);
+                if self.null_deref_errors != errors_before {
+                    return None;
+                }
+                Some(value.is_true())
+            }
         }
-        Some(value.is_true())
     }
 
     pub(super) fn rand_item_accept(
