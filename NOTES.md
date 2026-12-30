@@ -8,16 +8,75 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased — 0.12.0
 
-#### Mixed-language simulation and SystemVerilog execution
+#### Run VHDL and SystemVerilog together
 
-The standard build now supports VHDL-2008 and selected VHDL-2019 features
-behind `--ena-vhd`. Start with the [mixed-language examples](README.md#try-vhdl-and-mixed-language-simulation)
-or the [VHDL guide](docs/vhdl-guide.md). Verilog and SystemVerilog remain
-the default. The opt-in applies to both the simulator and the standalone parser.
+Xezim 0.12.0 brings VHDL simulation into the standard build. Existing
+Verilog and SystemVerilog commands work unchanged. Pass `--ena-vhd` to
+run a VHDL testbench or connect SystemVerilog and VHDL in one simulation.
+The standalone parser uses the same flag.
 
-**Upgrade.** Recompile saved designs and regenerate checkpoints from source.
-Use the same simulator build to save and restore a checkpoint.
-See [upgrading to 0.12.0](docs/user-guide.md#upgrading-to-0120).
+Try these examples from the repository root with `xezim` on your path.
+
+```bash
+xezim --ena-vhd tests/vhdl/designs/nested_record_drivers.vhd
+xezim --ena-vhd tests/vhdl/mixed/mixed_packed_record_array.sv \
+    tests/vhdl/mixed/mixed_packed_record_array.vhd
+```
+
+The first example reports `PASS` at 5 ns. In the second, SystemVerilog reads
+a VHDL record array by hierarchical name and prints its contents, including
+unknown and high-impedance values.
+
+VHDL-2008 is the default. Use `--std=19` for
+[selected VHDL-2019 features](docs/vhdl-guide.md#vhdl-2019).
+
+#### What changes for SystemVerilog users
+
+- **Ports.** An omitted input, a blank positional argument or an unmatched
+  `.*` connection uses the input's declared default. An explicit `.rst()`
+  leaves the input open even alongside `.*`. For example, an undriven
+  `input wire rst = 1'b1` reads as `1` when omitted and `z` with `.rst()`.
+  [See the connection examples](docs/user-guide.md#input-port-defaults).
+- **Classes and structs.** Parameterized classes keep the correct property
+  width when two parameter values have the same digits but different
+  widths or signedness. Struct copies and delayed nonblocking assignments
+  preserve collection members. Comparisons account for X and Z values.
+- **Assertions.** Eligible concurrent assertion expressions compile on
+  first use. Signed operands now extend correctly in wider expressions. A blocking
+  `expect` can retry across the clock cycles in its final delay range.
+- **Verification.** UPF isolation respects port-specific clamp values.
+  Coverage databases preserve counts for `$coverage_merge` and covergroup
+  samples for `$load_coverage_db`.
+
+#### Performance and debugging
+
+- VHDL simulations skip idle signal groups. Mixed designs avoid copying
+  unchanged inputs and skip unnecessary calls across the language boundary.
+- More loops, open-array arguments and nested struct returns run as
+  compiled code. RTL and memory models skip redundant parameter lookups.
+- VPI creates module path and timing check objects on demand. On a
+  5,000-cell test with 16 paths and checks per cell, memory for the VPI
+  model at first access fell from 237 MB to 26 MB.
+- Use [`--tee`](docs/user-guide.md#saving-a-transcript) to save a transcript
+  or [`XEZIM_OOM_TRACE`](docs/user-guide.md#diagnosing-memory-growth) to
+  track memory growth during elaboration.
+
+#### Upgrading from 0.11.x
+
+**Recompile saved designs and regenerate checkpoints from source.** Restore
+checkpoints with the same build that saved them. The new format preserves
+suspended event controls and distinct pending struct assignments. The
+automatic design cache rebuilds on first use.
+
+Pass `--ena-vhd` on every invocation involving VHDL, including when loading
+a compiled design. See the [upgrade guide](docs/user-guide.md#upgrading-to-0120)
+for details.
+
+Thank you to the [contributors](CONTRIBUTORS.md#highlights-for-0120) who
+implemented these changes, reduced failing designs to small examples,
+reviewed patches and added regression tests.
+
+#### Detailed changes
 
 - **Correctness** — An input without a matching `.*` connection takes its
   declared default, evaluated with the instance's parameters. A blank
