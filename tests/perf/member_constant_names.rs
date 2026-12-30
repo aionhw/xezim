@@ -2,7 +2,7 @@
 //! enum label, parameter or localparam has its name in another module or in a
 //! package. Compiled code took the constant for the member, so a write to one
 //! register of a register file also wrote those whose strobes were named like
-//! a label. The rows are Verilator 5.046's.
+//! a label.
 
 use super::hidden_parameter_names::rows;
 

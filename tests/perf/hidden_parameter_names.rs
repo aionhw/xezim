@@ -2,8 +2,7 @@
 //! farther out: in the top module, in a package that its module imports, or
 //! in another instance. Compiled code folded the name to the parameter's
 //! value where it looks for a constant: the left operand of `&&` and `||`, an
-//! index or a bound, a case label, the exponent of `**`. The rows are
-//! Verilator 5.046's.
+//! index or a bound, a case label, the exponent of `**`.
 
 use std::path::PathBuf;
 use std::process::Command;

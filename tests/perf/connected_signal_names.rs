@@ -1,8 +1,7 @@
 //! §23.3.3, §23.9: a child module that reads an input, in a design that has a
 //! constant named like the connected signal: a parameter of another module, an
 //! enum label of another module, a package or the compilation unit, or a
-//! package's constant. Compiled code took the constant for the signal. The
-//! rows are Verilator 5.046's; the row with x is Icarus Verilog 13.0's.
+//! package's constant. Compiled code took the constant for the signal.
 
 use super::hidden_parameter_names::rows;
 

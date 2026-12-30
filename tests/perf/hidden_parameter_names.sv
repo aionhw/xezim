@@ -29,7 +29,8 @@ module child import pk::*; (input logic clk, x, input logic [2:0] n, input logic
   assign c[0] = EN && x;
   assign c[1] = !EN || x;
   assign c[2] = FROM_PK && x;
-  assign c[3] = both(x);
+  // §9.2.2.2.1 includes the signals read inside both and in_range.
+  always_comb c[3] = both(x);
   always_comb if (EN && x) c[4] = 1; else c[4] = 0;
   always_ff @(posedge clk) c[5] <= EN && x;
   if (1) begin : gen
@@ -46,7 +47,7 @@ module child import pk::*; (input logic clk, x, input logic [2:0] n, input logic
   assign m[2] = v[IDX];
   assign m[3] = TBL[SEL[1:0]][0];
   assign m[4] = v[CFG.hi];
-  assign m[5] = in_range(3'd3);
+  always_comb m[5] = in_range(3'd3);
   assign m[6] = $clog2(SEL + 1) == 2;
   assign m[7] = SEL > 2;
   always_comb case (x ? n : 3'd2) SEL: m[8] = 1; default: m[8] = 0; endcase

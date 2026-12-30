@@ -149,3 +149,69 @@ fn cached_struct_formal_member_readers() {
     let _ = std::fs::remove_dir_all(&cache);
     assert!(entries > 0, "the cold run stored no compiled method");
 }
+
+#[test]
+fn nested_struct_calls_preserve_fields_after_warmup() {
+    let src = r#"
+// IEEE 1800-2023 §§7.2, 13.5.1. Crossing the compilation threshold
+// must not change how a struct is copied into the next activation.
+module top;
+  typedef struct { int a; int b; } pair_t;
+  function automatic pair_t make_pair(int n);
+    pair_t tmp;
+    tmp.a = n; tmp.b = n + 1;
+    return tmp;
+  endfunction
+  function automatic int read_pair(pair_t p);
+    return p.a * 100 + p.b;
+  endfunction
+  function automatic int nested(int n);
+    return read_pair(make_pair(n));
+  endfunction
+  class reader;
+    function pair_t build(int n);
+      pair_t tmp;
+      tmp.a = n; tmp.b = n + 1;
+      return tmp;
+    endfunction
+    function int get(pair_t p);
+      return p.a * 100 + p.b;
+    endfunction
+    function int consume(int n);
+      return get(build(n));
+    endfunction
+    static function int from_local(int n);
+      pair_t v;
+      v = make_pair(n);
+      return read_pair(.p(v));
+    endfunction
+  endclass
+  class generic_reader #(type T = pair_t);
+    function int get(T p); return p.a * 100 + p.b; endfunction
+    function int consume(int n); return get(make_pair(n)); endfunction
+  endclass
+  class caller;
+    generic_reader#(pair_t) target = new;
+    function int consume(int n); return target.get(make_pair(n)); endfunction
+  endclass
+  caller outer = new;
+  generic_reader#(pair_t) g = new;
+  reader r = new;
+  initial begin
+    int a, b, c, d, e;
+    for (int i = 1; i <= 48; i++) begin
+      a = nested(i);
+      b = r.consume(i);
+      c = reader::from_local(i);
+      d = g.consume(i);
+      e = outer.consume(i);
+      if (a !== 101*i+1 || b !== a || c !== a || d !== a || e !== a)
+        $display("FAIL %0d %0d %0d %0d %0d %0d", i, a, b, c, d, e);
+    end
+    $display("last %0d %0d %0d", a,b,c);
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(super::sim_output::run_messages(src), ["last 4849 4849 4849"]);
+}

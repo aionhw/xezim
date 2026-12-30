@@ -1,8 +1,7 @@
 //! §23.9, §9.2.2.2.1: an array element whose index is a member of a variable
 //! (`un[pm.LO]`), in a design whose top module has a parameter named like the
 //! member. The index was taken for the parameter: the block that reads the
-//! element did not run when the member changed. The rows are Verilator
-//! 5.046's, and the number of runs for the constant index is §11.5.3's.
+//! element did not run when the member changed. See §11.5.3 for the constant index.
 
 use super::hidden_parameter_names::rows;
 
@@ -27,7 +26,7 @@ fn a_member_named_like_a_parameter_is_a_dependency() {
         // `un[pk::LO]` changes once; the other elements change eight times.
         assert_eq!(
             runs,
-            ["T read 3", "T read 4", "T read 4"],
+            ["T read 3", "T read 4"],
             "XEZIM_JIT={jit}"
         );
     }

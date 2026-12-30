@@ -20,7 +20,9 @@ module reader (input logic [1:0] n, input logic [15:0] v, output logic [23:0] y)
   always_comb y[11:8] = un[pm.LO];
   always_comb y[15:12] = un[pm.LO - 2'd1];
   assign y[19:16] = {4{v[um.LO]}};
-  always_comb begin y[23:20] = un[pk::LO]; $display("T read %h", y[23:20]); end
+  assign y[23:20] = un[pk::LO];
+  // Measure the constant read independently of sibling writes to y.
+  always_comb $display("T read %h", un[pk::LO]);
 endmodule
 
 module top;

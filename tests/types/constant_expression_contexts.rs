@@ -242,3 +242,56 @@ endmodule
         ["T|calls 6 3 7 4.000000"]
     );
 }
+
+#[test]
+fn class_base_follows_each_module_type_argument() {
+    let src = r#"
+// IEEE 1800-2023 §§6.20.3, 8.13, 23.10. The base type depends on the instance.
+class first;
+  int k = 7;
+  function int f(); return 42; endfunction
+endclass
+class second;
+  int k = 9;
+  function int f(); return 51; endfunction
+endclass
+module child #(type T = first) (output int n);
+  class derived extends T;
+    int own = 3;
+  endclass
+  derived d;
+  initial begin
+    d = new;
+    n = d.k + d.f() + d.own;
+  end
+endmodule
+module top;
+  int x,y;
+  child a(x);
+  child #(second) b(y);
+  initial begin
+    #1 $display("instances %0d %0d",x,y);
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(super::sim_output::run_messages(src), ["instances 52 63"]);
+}
+
+#[test]
+fn real_and_string_parameter_bounds_select_the_right_bits() {
+    let src = r#"
+// IEEE 1800-2023 §§11.2.1, 11.5.1. Check values after constant validation.
+module top;
+  logic [7:0] v = 8'ha5;
+  initial begin
+    localparam real R = 1.5;
+    localparam int N = int'(R * 2.0);
+    localparam M = "A" - 62;
+    $display("bounds %h %h %h", v[N:0], v[M:0], v[4 +: N+1]);
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(super::sim_output::run_messages(src), ["bounds 5 5 a"]);
+}
