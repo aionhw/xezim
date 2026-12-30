@@ -3360,7 +3360,8 @@ impl<'a> BytecodeCompiler<'a> {
                 // `compile_2d_array_read`, out of range in either dimension
                 // storing nothing. A task updating a module matrix in a
                 // loop (`m[i][j] = m0[i][j]`) kept the whole call on the
-                // interpreter without it.
+                // interpreter without it. A string element keeps the
+                // interpreter's store (`array_2d_elem_is_string`).
                 if let ExprKind::Index {
                     expr: base,
                     index: i_expr,
@@ -3368,6 +3369,7 @@ impl<'a> BytecodeCompiler<'a> {
                     && let ExprKind::Ident(hier) = &base.kind
                     && !self.is_assoc_target(hier)
                     && !self.collection_store_denied(hier)
+                    && !self.array_2d_elem_is_string(hier)
                     && let Some((array, flat)) = self.compile_2d_flat_index(hier, i_expr, index)
                 {
                     self.emit(Insn::BlockingAssignArray(BlockingAssignArrayData::boxed(

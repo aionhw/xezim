@@ -128,7 +128,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21 (#3071): element IDs for transient arrays are no longer cached.
 // §13.5: QueueLocalSave::cells.
 // §6.21: parked_members.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb9";
+// §6.21: the names of the static block variables.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb8";
 
 #[derive(Default)]
 struct Session {
@@ -1287,6 +1288,12 @@ impl Simulator {
         self.rebuild_parent_children();
         self.event_queue.rebuild_index();
         self.rebuild_fork_signal_capture_index();
+        self.static_block_decl_names = self
+            .static_block_decls
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
         self.reopen_files(file.files)?;
         self.unresolved_force_count = self.active_force_exprs.iter()
             .filter(|entry| entry.has_unresolved_reads).count();

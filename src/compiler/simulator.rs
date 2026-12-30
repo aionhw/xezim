@@ -387,6 +387,7 @@ thread_local! {}
 // 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
 // 5f8a: lexical clocks, member events, queue concatenation and scoped ref calls.
 // 5f8b: a method with a formal of a typedef'd unpacked array type is not compiled (§6.18, §13.5).
+// 5f8b: process loops hold static block variables in registers and call `$urandom` (§6.21, §18.13).
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8b;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
@@ -967,7 +968,8 @@ macro_rules! write_sig {
 // §7.4.6: keep indexed packed stores within the selected field.
 // Scoped call receivers, scope formatting and local queue copies.
 // Class events, lexical clock reads and member queue concatenation.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TE";
+// §6.16, §7.4.2: an element of a 2-D array of strings keeps its own length.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TF";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1355,6 +1357,10 @@ pub struct Simulator {
     /// (`Simulator::leaf_name_candidates`).
     #[serde(skip)]
     leaf_name_candidates: std::cell::Cell<u64>,
+    /// Names process loops have asked about as static block variables
+    /// (`Simulator::process_loop_cell_lookups`).
+    #[serde(skip)]
+    process_loop_cell_lookups: std::cell::Cell<u64>,
     #[serde(skip)]
     aggregate_type_generation: std::cell::Cell<u64>,
     /// Immutable class parameter names; values are always read from the object.
@@ -6044,6 +6050,10 @@ pub struct Simulator {
     /// variable is created and initialized once; its block's later
     /// activations (and loop iterations) keep its value.
     static_block_decls: HashMap<(usize, usize), Vec<String>>,
+    /// Derived index: every name in `static_block_decls`, so that a process
+    /// loop asks about one name in constant time (§6.21). Rebuilt from it on
+    /// checkpoint restore.
+    static_block_decl_names: HashSet<String>,
     /// Generations of the frames a `for`/`foreach` loop pushes for its
     /// loop variables when its process has no call frame: a block local
     /// declared under one is still a process-block local (§6.21).

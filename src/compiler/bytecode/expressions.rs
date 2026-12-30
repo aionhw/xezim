@@ -3580,6 +3580,32 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     Some(r)
                 }
+                // §18.13.1, §18.13.2: see `urandom_rhs`. Anywhere but the
+                // whole right side of an assignment, and with a seed argument,
+                // an argument with a call, a select, a write or a
+                // hierarchical name, or inside an inlined body, the call
+                // keeps the statement on the interpreter, as before.
+                "$urandom" | "$urandom_range"
+                    if self.urandom_rhs == expr as *const Expression as usize
+                        && !self.allow_ast_fallback
+                        && self.inlining_stack.is_empty()
+                        && if name == "$urandom" {
+                            args.is_empty()
+                        } else {
+                            (1..=2).contains(&args.len())
+                        }
+                        && args.iter().all(Self::urandom_arg_plain) =>
+                {
+                    let saved = (self.allow_ast_fallback, self.allow_expr_fallback);
+                    self.allow_ast_fallback = true;
+                    self.allow_expr_fallback = true;
+                    let r = self.emit_expr_fallback(expr, ctx_width, "urandom");
+                    (self.allow_ast_fallback, self.allow_expr_fallback) = saved;
+                    if r.is_none() {
+                        self.bail("SystemCall_other");
+                    }
+                    r
+                }
                 other => {
                     let _ = other;
                     if std::env::var_os("XEZIM_PROBE_SYSCALL").is_some() {
@@ -5542,6 +5568,40 @@ impl crate::compiler::elaborate::ParamLookup for InstanceParams<'_> {
             }
         }
         out
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    /// An argument of `$urandom_range` that the interpreter can evaluate on
+    /// its own each time the call runs: literals and names of one part
+    /// without selects, combined by operators, with no call, assignment or
+    /// increment. A hierarchical name (`blk.v`, `top.blk.v`) may reach a
+    /// static variable the loop holds in a register (`load_static_cells`),
+    /// whose cell the interpreter would read before the loop writes it
+    /// back (§6.21, §23.6); the fallback hands the interpreter only the
+    /// names it finds as written.
+    fn urandom_arg_plain(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(_) => true,
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && !h.module_scoped
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && !h.path[0].scoped
+            }
+            ExprKind::Paren(inner) => Self::urandom_arg_plain(inner),
+            ExprKind::Unary { op, operand } => {
+                !matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PreDecr | UnaryOp::PostIncr | UnaryOp::PostDecr
+                ) && Self::urandom_arg_plain(operand)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::urandom_arg_plain(left) && Self::urandom_arg_plain(right)
+            }
+            _ => false,
+        }
     }
 }
 

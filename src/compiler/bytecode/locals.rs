@@ -802,6 +802,119 @@ impl<'a> BytecodeCompiler<'a> {
         Some((reg, self.type_default_value(dt, w)))
     }
 
+    /// §6.21: bind as registers the static variables of the process's
+    /// blocks that the process loop `stmt` names. `cell_type` gives the
+    /// declared type of the variable whose cell a name is (the name the loop
+    /// spells it with), or None for a name that is not one; it is asked only
+    /// for the names the loop uses, so the work follows the loop, not the
+    /// number of block variables in the design. Each is loaded from its cell
+    /// here and written back by
+    /// `store_static_cells`: the loop runs to its end without suspending,
+    /// so nothing else writes the cell meanwhile. Only integral variables
+    /// are taken, and only where nothing else could be meant by the name:
+    /// not a signal, a parameter, a register local, a hierarchical path, or
+    /// a declaration inside `stmt` (a `for` variable or a nested block's
+    /// own variable). A name left out fails to resolve, so the loop stays
+    /// interpreted.
+    pub fn load_static_cells(
+        &mut self,
+        stmt: &Statement,
+        cell_type: &dyn Fn(&str) -> Option<crate::ast::types::DataType>,
+    ) {
+        use super::fb_scan::HIER;
+        if self.method_mode || !self.inlining_stack.is_empty() {
+            return;
+        }
+        let scan = self.fb_scan_with(|s| s.stmt(stmt));
+        let mut names: Vec<&str> = scan
+            .names
+            .iter()
+            .filter(|(n, flags)| flags & HIER == 0 && !scan.decls.contains(n))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let Some(dt) = cell_type(name) else {
+                continue;
+            };
+            let integral = match &dt {
+                crate::ast::types::DataType::IntegerAtom { .. } => true,
+                crate::ast::types::DataType::IntegerVector { dimensions, .. } => {
+                    dimensions.len() <= 1
+                }
+                _ => false,
+            };
+            let ident = crate::ast::expr::HierarchicalIdentifier {
+                root: None,
+                module_scoped: false,
+                path: vec![crate::ast::expr::HierPathSegment {
+                    name: crate::ast::Identifier {
+                        name: name.to_string(),
+                        span: stmt.span,
+                    },
+                    selects: Vec::new(),
+                    scoped: false,
+                }],
+                span: stmt.span,
+                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                bound: crate::ast::binding::Bound::UNSET,
+            };
+            if !integral
+                || self.local_var_regs.contains_key(name)
+                || self.lookup_signal_id(&ident).is_some()
+                || self.lookup_param_value(&ident).is_some()
+            {
+                continue;
+            }
+            let decl = Statement::new(
+                StatementKind::VarDecl {
+                    data_type: dt.clone(),
+                    lifetime: None,
+                    declarators: vec![crate::ast::stmt::VarDeclarator {
+                        name: crate::ast::Identifier {
+                            name: name.to_string(),
+                            span: stmt.span,
+                        },
+                        dimensions: Vec::new(),
+                        init: None,
+                        decl: crate::ast::binding::Bound::UNSET,
+                        span: stmt.span,
+                    }],
+                },
+                stmt.span,
+            );
+            let start = self.insns.len();
+            if !self.compile_stmt(&decl) {
+                self.truncate_insns(start);
+                continue;
+            }
+            match self.static_cell_reg(name, &dt) {
+                Some((reg, default)) => {
+                    self.emit(Insn::LoadStaticLocal(reg, Box::new((name.into(), default))));
+                    self.loop_static_cells.push((name.to_string(), reg));
+                }
+                // Not held in one plain register: leave the binding unused
+                // and the name unresolved (no other kind is admitted above).
+                None => {
+                    self.local_var_regs.remove(name);
+                }
+            }
+        }
+    }
+
+    /// Write the registers `load_static_cells` bound back to their cells,
+    /// where the loop ends.
+    pub fn store_static_cells(&mut self) {
+        for (name, reg) in std::mem::take(&mut self.loop_static_cells) {
+            self.emit(Insn::StoreStaticLocal(StoreStaticLocalData::boxed(
+                name.as_str().into(),
+                reg,
+            )));
+        }
+    }
+
     /// §13.5.1: a function copies its output back before the next statement.
     /// A whole local used solely as that output cannot carry an old value
     /// into the rest of the block. Only simple positional actuals prove it.

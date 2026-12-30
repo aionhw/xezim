@@ -137,3 +137,6 @@ mod size_constants_compiled;
 mod target_and_cast_widths;
 mod virtual_interface_reads;
 mod compiled_aggregates;
+mod loop_block_variables;
+mod loop_two_d_element_stores;
+mod loop_urandom_calls;

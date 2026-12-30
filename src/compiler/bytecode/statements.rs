@@ -1140,7 +1140,7 @@ impl<'a> BytecodeCompiler<'a> {
                 let start_reg = self.next_reg;
                 let rctx = self.assign_rhs_ctx(lvalue, width);
                 self.pattern_ctx = self.lvalue_pattern_ctx(lvalue, rvalue);
-                let compiled = self.compile_expr(rvalue, rctx);
+                let compiled = self.compile_assign_rhs(rvalue, rctx);
                 self.pattern_ctx = None;
                 if let Some(mut val_reg) = compiled {
                     if self.lvalue_is_real(lvalue) && !self.expr_is_real_static(rvalue) {
@@ -1470,7 +1470,7 @@ impl<'a> BytecodeCompiler<'a> {
                         matches!(lvalue.kind, ExprKind::Ident(_))
                             && Self::calls_evaluated_once(rvalue),
                     );
-                    let v = self.compile_expr(rvalue, rctx);
+                    let v = self.compile_assign_rhs(rvalue, rctx);
                     self.impure_inline_ok = saved_impure;
                     v
                 };
@@ -4256,5 +4256,19 @@ impl<'a> BytecodeCompiler<'a> {
         let level_end = self.insns.len() as u32;
         self.insns[br_idx] = Insn::BranchIfFalse(cond_reg, level_end);
         true
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    /// The right side of a blocking or nonblocking assignment; see
+    /// `urandom_rhs` for the one call it lets the fallback take.
+    fn compile_assign_rhs(&mut self, rvalue: &Expression, ctx: u32) -> Option<RegId> {
+        if !self.process_loop {
+            return self.compile_expr(rvalue, ctx);
+        }
+        let saved = std::mem::replace(&mut self.urandom_rhs, rvalue as *const Expression as usize);
+        let r = self.compile_expr(rvalue, ctx);
+        self.urandom_rhs = saved;
+        r
     }
 }
