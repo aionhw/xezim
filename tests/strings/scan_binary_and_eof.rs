@@ -23,6 +23,9 @@ module top;
     s = $sformatf("%u", 32'h01020304);
     i = 0; code = $sscanf(s, "%u", i);
     $display("T|urt len=%0d code=%0d i=%h", s.len(), code, i);
+    s = $sformatf("%u", 32'h01020300);
+    i = 0; code = $sscanf(s, "%u", i);
+    $display("T|leading code=%0d i=%h", code, i);
     fd = $fopen("{path}", "wb"); $fwrite(fd, "%u", 32'd5); $fclose(fd);
     fd = $fopen("{path}", "rb"); i = -99; code = $fscanf(fd, "%u", i); $fclose(fd);
     $display("T|fu code=%0d i=%0d", code, i);
@@ -53,6 +56,7 @@ endmodule
     for want in [
         "T|u code=1 i=-1",
         "T|urt len=4 code=1 i=01020304",
+        "T|leading code=1 i=01020300",
         "T|fu code=1 i=5",
         "T|fz code=1 v=xxxx0101",
         "T|empty code=-1 i=99",

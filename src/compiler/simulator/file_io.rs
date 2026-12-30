@@ -553,6 +553,15 @@ impl Simulator {
         if v.has_xz() {
             return None;
         }
+        // A string already has its exact byte length. Leading zeros in
+        // unformatted data are payload, unlike padding on integral sources.
+        if self.operand_has_string_type(arg) {
+            let bytes = v.sv_string_bytes_cow();
+            let leading = (v.width as usize / 8).saturating_sub(bytes.len());
+            let mut text = "\0".repeat(leading);
+            text.extend(bytes.iter().copied().map(char::from));
+            return Some(text);
+        }
         Some(v.to_sv_string())
     }
 
