@@ -921,6 +921,25 @@ impl<'a> BytecodeCompiler<'a> {
                 Some(dest)
             }
             ExprKind::Binary { op, left, right } => {
+                // §6.23: a type-reference comparison is matching types
+                // (§6.22.1), not a value comparison; the compiled
+                // `$__xz_type_op` placeholder is constant 0, so both sides
+                // compared equal. Route it to the interpreter.
+                let is_type_op = |e: &Expression| {
+                    matches!(&e.kind, ExprKind::SystemCall(c) if c.name == "$__xz_type_op")
+                };
+                if matches!(
+                    op,
+                    BinaryOp::Eq | BinaryOp::Neq | BinaryOp::CaseEq | BinaryOp::CaseNeq
+                ) && is_type_op(left)
+                    && is_type_op(right)
+                {
+                    if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "type_op_eq") {
+                        return Some(r);
+                    }
+                    self.bail("type_op_eq");
+                    return None;
+                }
                 // §11.4.7: `&&` / `||` / `->` do not evaluate the right operand
                 // once the left decides the result. Matters whenever it has an
                 // effect (`h != null && h.f()` must not call through null;

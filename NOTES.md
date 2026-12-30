@@ -131,6 +131,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A sequential UDP's `initial` state survives a data
   terminal's first real value at t=0 when a hold row matches that transition
   (§29.7); it became x, including through an instance delay.
+- **Correctness** — Type-reference equality follows matching types
+  (§6.23, §6.22.1): array bounds and kind, anonymous struct identity and
+  size-cast result types distinguish types that compared equal, in compiled
+  code as well as the interpreter.
 
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled

@@ -390,7 +390,8 @@ thread_local! {}
 // 5f8b: process loops hold static block variables in registers and call `$urandom` (§6.21, §18.13).
 // 5f89: a static collection has its own store when an object collection of another class has its name (§8.9).
 // 5f8b: direct range select for constant-indexed packed-struct member paths (§7.2, §7.4.2).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8b;
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f88;
+// 5f88: a type-reference comparison (§6.23) declines bytecode for the interpreter.
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

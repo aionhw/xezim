@@ -2721,6 +2721,21 @@ impl crate::compiler::packed_assignment_pattern_plan::PatternTypeResolver
         Some(t.clone())
     }
 
+    fn typedef_unpacked(
+        &mut self,
+        name: &crate::ast::types::TypeName,
+    ) -> Option<(
+        Vec<crate::ast::types::UnpackedDimension>,
+        crate::ast::types::DataType,
+    )> {
+        let (key, t) = self.0.typedef_type_entry(name, None)?;
+        let dims = self.0.typedef_unpacked_dims?.get(key)?.clone();
+        if dims.is_empty() {
+            return None;
+        }
+        Some((dims, t.clone()))
+    }
+
     fn const_i64(&mut self, e: &Expression) -> Option<i64> {
         self.0.fold_const_i64(e)
     }

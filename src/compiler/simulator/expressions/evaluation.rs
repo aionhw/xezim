@@ -2633,7 +2633,10 @@ impl Simulator {
                     && let Some(rhs) = self.type_operator_operand(right)
                 {
                     let negated = matches!(op, BinaryOp::Neq | BinaryOp::CaseNeq);
-                    return Value::from_u64((self.pattern_type_matches(&lhs, &rhs) ^ negated) as u64, 1);
+                    let matched = crate::compiler::packed_assignment_pattern_plan::types_match_with_unpacked(
+                        &lhs.0, &lhs.1, &rhs.0, &rhs.1, self,
+                    );
+                    return Value::from_u64((matched ^ negated) as u64, 1);
                 }
                 if matches!(op, BinaryOp::Add | BinaryOp::Sub)
                     && let Some(value) =
