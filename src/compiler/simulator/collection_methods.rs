@@ -6205,13 +6205,26 @@ impl Simulator {
                 self.sig_insert(d, v);
             }
         }
+        // §13.5.2: a row that is a collection itself is staged with its own
+        // size and elements, like the outer array.
+        if self.has_coll_rows {
+            for j in 0..sz {
+                let (d, s2) = (format!("{tmp}[{j}]"), format!("{param}[{j}]"));
+                if self.has_dynamic_array(&s2) {
+                    self.register_dyn_row_like(&d, &s2);
+                    self.copy_dyn_tree(&d, &s2);
+                }
+            }
+        }
         self.set_queue_size(&tmp, sz);
         tmp
     }
 
     /// Drop a staged queue temp created by `stage_queue_param`.
     pub(super) fn drop_staged_queue(&mut self, tmp: &str) {
-        if tmp.starts_with(STRUCT_MEMBER_WB) {
+        if tmp.starts_with("@wb#") {
+            self.drop_seq_rows(tmp);
+        } else if tmp.starts_with(STRUCT_MEMBER_WB) {
             if self.has_assoc_entry(tmp) {
                 self.assoc_clear(tmp, true);
                 class_metadata!(self.assoc_tables, remove(tmp));
@@ -6267,7 +6280,13 @@ impl Simulator {
                 .and_then(|dt| self.unpacked_struct_of(&dt));
             for j in 0..size {
                 let cidx = if c_desc { chi - j as i64 } else { clo + j as i64 };
-                if let Some(su) = &elem_su {
+                let row = format!("{param}[{j}]");
+                if self.has_coll_rows && self.has_dynamic_array(&row) {
+                    // §13.5.2: a dynamic row goes back whole (see below).
+                    let d = format!("{caller}[{cidx}]");
+                    self.register_dyn_row_like(&d, &row);
+                    self.copy_dyn_tree(&d, &row);
+                } else if let Some(su) = &elem_su {
                     let (d, s) = (format!("{caller}[{cidx}]"), format!("{param}[{j}]"));
                     self.copy_unpacked_struct(&d, &s, su);
                 } else if let Some(v) = self.get_signal_value_by_name(&format!("{param}[{j}]")) {
@@ -6276,18 +6295,36 @@ impl Simulator {
             }
             return;
         }
-        let vals: Vec<Value> = (0..size)
-            .map(|j| {
-                self.get_signal_value_by_name(&format!("{}[{}]", param, j))
-                    .unwrap_or_else(|| Value::zero(w))
-            })
-            .collect();
+        // §13.5.2: an output or inout array is copied back whole, so a row
+        // that is itself a dynamic array or queue (`output real s[][]`, and
+        // deeper) carries its own size and elements. Copied as one value per
+        // row, every row of the actual came back empty.
+        let nested = self.has_coll_rows
+            && (0..size).any(|j| self.has_dynamic_array(&format!("{param}[{j}]")));
+        let vals: Vec<Value> = if nested {
+            Vec::new()
+        } else {
+            (0..size)
+                .map(|j| {
+                    self.get_signal_value_by_name(&format!("{}[{}]", param, j))
+                        .unwrap_or_else(|| Value::zero(w))
+                })
+                .collect()
+        };
+        // The actual's old rows are replaced, not merged into.
+        if self.has_coll_rows {
+            self.drop_seq_rows(caller);
+        }
         let stale: Vec<String> = self.sig_keys_with_elem_prefix(&format!("{}[", caller));
         for k in stale {
             self.sig_remove(&k);
         }
         class_metadata!(self.module.arrays, insert(caller.to_string(), (0, -1, w)));
         class_metadata!(self.module.dynamic_arrays, insert(caller.to_string()));
+        if nested {
+            self.copy_dyn_tree(caller, param);
+            return;
+        }
         // §7.2: an element of an UNPACKED-struct queue is a set of member
         // leaves, not one value — copying `q[j]` alone moved nothing, so a
         // `ref pkt_t q[$]` came back with the right SIZE and every member

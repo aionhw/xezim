@@ -8,6 +8,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — An `output` or `inout` argument that is a dynamic array of
+  dynamic arrays or queues (`output real s[][]`, and deeper) is copied back to
+  the actual whole, each row with its own size and elements (§13.5.2). The
+  actual got the right number of rows and every row empty. This held for
+  functions, tasks and class methods; a `ref` argument and an input were
+  already right.
 - **Performance** — A `typedef` in a method body that names the type it named
   the last time leaves the design's type tables alone, and with them the plans
   of method calls, structure layouts and names of collection members that are
