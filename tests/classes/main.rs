@@ -8,6 +8,7 @@ mod virtual_call_from_base_constructor;
 mod chained_call_static_type;
 mod class_new_receiver_rejected;
 mod null_handle_events;
+mod class_event_guards;
 mod struct_member_handle_method;
 mod array_equality_class;
 mod batch20_struct_fixes;

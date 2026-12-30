@@ -145,6 +145,43 @@ fn suspended_repeat_does_not_retain_a_body_per_iteration() {
     );
 }
 
+/// §9.4.2.3: a trigger while the guard of a class event is false leaves the
+/// process parked and builds no continuation frame.
+#[test]
+fn false_event_guards_do_not_retain_a_frame_per_trigger() {
+    fn run(n: usize) -> usize {
+        let source = r#"
+            module top;
+              class C; event m; endclass
+              C c = new;
+              event e;
+              bit g;
+              int count;
+              always @(c.m iff g) count++;
+              always @(c.m iff g or e) count++;
+              initial begin
+                repeat (ITERATIONS) #1 ->c.m;
+                g = 1;
+                #1 ->c.m;
+                #1 if (count != 2) $fatal(1, "guarded waits lost: %0d", count);
+                $finish;
+              end
+            endmodule
+        "#
+        .replace("ITERATIONS", &n.to_string());
+        let sim = crate::simulate(&source, (n + 10) as u64).expect("event guard fixture");
+        assert_eq!(sim.error_count, 0);
+        assert!(sim.finished);
+        sim.blocking_cont_cache.len()
+    }
+    let small = run(20);
+    let large = run(2000);
+    assert!(
+        large <= small + 4,
+        "false guards retain frames: small={small}, large={large}"
+    );
+}
+
 #[test]
 fn suspended_repeat_keeps_nested_and_concurrent_counters_separate() {
     let sim = crate::simulate(r#"
