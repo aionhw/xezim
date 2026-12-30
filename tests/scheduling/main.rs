@@ -12,6 +12,7 @@ fn clocking_lines(src: &str) -> Vec<String> {
 
 mod concurrent_struct_formal_geometry;
 mod always_comb_mutual_default_settle;
+mod always_event_collection_method;
 mod static_local_init_call_hoisted;
 
 mod finite_zero_delay_phase;

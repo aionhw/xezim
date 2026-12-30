@@ -138,6 +138,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (§6.23, §6.22.1): array bounds and kind, anonymous struct identity and
   size-cast result types distinguish types that compared equal, in compiled
   code as well as the interpreter.
+- **Correctness** — `always @(q.size())` and other collection-method event
+  controls refire when the collection resizes or an element changes (§9.4.2).
 
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled
