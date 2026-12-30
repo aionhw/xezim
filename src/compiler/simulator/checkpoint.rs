@@ -130,7 +130,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21: parked_members.
 // §6.21: the names of the static block variables.
 // §21.3.2: fmonitors (the active $fmonitor tasks, §21.3.2).
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbc";
+// §19.9: saved coverage rows pending instance construction.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbd";
 
 #[derive(Default)]
 struct Session {

@@ -699,7 +699,9 @@ impl Simulator {
             options: HashMap::default(),
         };
         self.cg_check_cross_with_names(cg_def, owner, &Self::cg_bin_scope(&instance));
+        let cg_name = instance.cg_name.clone();
         self.cg_heap.push(Some(instance));
+        self.apply_pending_covergroup(handle, &cg_name);
 
         // Register automatic sampling if event is present (§19.3/§19.4).
         if let Some(event) = &cg_def.event {

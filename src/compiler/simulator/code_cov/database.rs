@@ -2,7 +2,7 @@
 //! Never restore live handles, expressions or scheduler state from a report.
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -276,6 +276,60 @@ impl Simulator {
         result
     }
 
+    // §19.9: distribute saved group rows by covergroup type name. Rows for
+    // instances that already exist are attached immediately; rows for types
+    // not yet constructed wait until a matching instance is created.
+    fn queue_loaded_groups(&mut self, groups: Vec<Group>) {
+        let mut pending: BTreeMap<String, VecDeque<Group>> = BTreeMap::new();
+        for group in groups {
+            pending
+                .entry(group.name.clone())
+                .or_default()
+                .push_back(group);
+        }
+        for id in 0..self.cg_heap.len() {
+            let Some(name) = self.cg_heap[id].as_ref().map(|g| g.cg_name.clone()) else {
+                continue;
+            };
+            if let Some(row) = pending.get_mut(&name).and_then(|q| q.pop_front()) {
+                self.coverage_control
+                    .loaded
+                    .entry(id)
+                    .or_default()
+                    .push(row);
+            }
+        }
+        for (name, rows) in pending {
+            if !rows.is_empty() {
+                self.coverage_control
+                    .pending
+                    .entry(name)
+                    .or_default()
+                    .extend(rows);
+            }
+        }
+    }
+
+    pub(in crate::compiler::simulator) fn apply_pending_covergroup(
+        &mut self,
+        handle: usize,
+        cg_name: &str,
+    ) {
+        let Some(rows) = self.coverage_control.pending.get_mut(cg_name) else {
+            return;
+        };
+        if let Some(row) = rows.pop_front() {
+            self.coverage_control
+                .loaded
+                .entry(handle)
+                .or_default()
+                .push(row);
+        }
+        if rows.is_empty() {
+            self.coverage_control.pending.remove(cg_name);
+        }
+    }
+
     pub(in crate::compiler::simulator) fn cov_load_raw(
         &mut self,
         ty: Option<i64>,
@@ -306,13 +360,10 @@ impl Simulator {
         let cov = self.code_cov.as_ref();
         match ty {
             None => {
-                if !db.groups.is_empty()
-                    && !self
-                        .cg_heap
-                        .iter()
-                        .flatten()
-                        .map(|g| &g.cg_name)
-                        .eq(db.groups.iter().map(|g| &g.name))
+                if !db
+                    .groups
+                    .iter()
+                    .all(|g| self.module.covergroups.contains_key(&g.name))
                 {
                     return invalid();
                 }
@@ -403,19 +454,7 @@ impl Simulator {
             *count = count.saturating_add(n);
         }
         if ty.is_none() {
-            for (id, row) in self
-                .cg_heap
-                .iter()
-                .enumerate()
-                .filter_map(|(i, g)| g.as_ref().map(|_| i))
-                .zip(db.groups)
-            {
-                self.coverage_control
-                    .loaded
-                    .entry(id)
-                    .or_default()
-                    .push(row);
-            }
+            self.queue_loaded_groups(db.groups);
         }
         if requested(SV_COV_ASSERTION)
             && let Some(rows) = db.assertions
