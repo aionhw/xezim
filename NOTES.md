@@ -8,8 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
-- VHDL simulation skips inactive groups of single-driver signals during
-  delta cycles. Independent zero-delay drivers of disjoint array elements
+- VHDL simulation skips idle groups of signals and pending array or record
+  updates during delta cycles. Processes watching slices of the same bus
+  share an event check. Independent zero-delay drivers of disjoint array elements
   share pending storage. Static loop bounds also let the compiler remove
   redundant checks in address decoding and readback loops (#1169).
   Recompile saved VHDL designs to use these optimizations.

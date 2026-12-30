@@ -742,3 +742,9 @@ fn address_loop() {
 fn shared_overlap() {
     check("shared_overlap");
 }
+
+/// §14.7.5.3. Sparse element events alongside a timed driver.
+#[test]
+fn sparse_parts() {
+    check("sparse_parts");
+}
