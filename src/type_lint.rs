@@ -437,6 +437,24 @@ struct ClassParam {
     /// handle to its default specialization when checking §8.25 assignment
     /// compatibility.
     default: Option<ParamDefault>,
+    /// The declared type, of a value parameter.
+    kind: ParamKind,
+}
+
+/// What the declared type of a value parameter does to its argument
+/// (§6.20.2).
+#[derive(Clone)]
+enum ParamKind {
+    Int { bits: u64, signed: bool },
+    /// Packed ranges that name earlier parameters of the class.
+    Ranged { dims: Vec<(Expression, Expression)>, signed: bool },
+    /// `parameter P = ...`: the type of the value.
+    Untyped,
+    Real,
+    Str,
+    Enum,
+    /// A type this pass does not know.
+    Other,
 }
 
 #[derive(Clone)]
@@ -463,6 +481,12 @@ struct Scope {
     /// Values of parameters that cannot be overridden here (localparams, and
     /// parameters of a definition nothing instantiates).
     consts: HashMap<String, CVal>,
+    /// The values in `consts` converted to the declared type (§6.20.2), for
+    /// parameters whose type is known here.
+    arg_consts: HashMap<String, i64>,
+    /// The scope of a parameterized class: its constants have a value per
+    /// specialization (§8.25).
+    generic: bool,
     /// Block-level `static` declarations, which may be `localparam`s (the
     /// parser gives both one shape): neither constant nor variable here.
     unsure: HashSet<String>,
@@ -496,6 +520,9 @@ struct Env<'e> {
     packages: &'e HashMap<String, Scope>,
     unit: Option<&'e Scope>,
     classes: &'e HashMap<String, Option<Rc<ClassInfo>>>,
+    /// The classes whose parameter lists `class_spec_sig` reads: known
+    /// before `classes`, while types are still collected.
+    params: &'e HashMap<String, Option<Rc<ClassInfo>>>,
     /// Every name each package declares; None when it re-exports or holds
     /// items this pass does not model.
     pkg_members: &'e HashMap<String, Option<HashSet<String>>>,
@@ -660,6 +687,11 @@ impl<'a> Ck<'a> {
 
     fn class(&self, n: &str) -> Option<&Rc<ClassInfo>> {
         self.env.classes.get(class_base(n)).and_then(|c| c.as_ref())
+    }
+
+    /// The class `n` with its parameter list.
+    fn param_class(&self, n: &str) -> Option<&Rc<ClassInfo>> {
+        self.env.params.get(class_base(n)).and_then(|c| c.as_ref())
     }
 
     // ---- types -------------------------------------------------------------
@@ -837,7 +869,8 @@ impl<'a> Ck<'a> {
                     return match &base {
                         Ty::Class(cn) if dimensions.is_empty() && !is_tagged_class(cn) => {
                             Ty::Class(
-                                format!("{cn}{SPEC_TAG}{}>", self.spec_sig(type_args)).into(),
+                                format!("{cn}{SPEC_TAG}{}>", self.class_spec_sig(cn, type_args))
+                                    .into(),
                             )
                         }
                         _ => Ty::Unknown,
@@ -1320,7 +1353,13 @@ impl<'a> Ck<'a> {
                     DataType::Real { .. } => self.resolve(data_type),
                     _ => Ty::Unknown,
                 };
+                let kind = self.param_kind(data_type);
                 for a in assignments {
+                    let arg = a
+                        .init
+                        .as_ref()
+                        .and_then(|e| self.param_value(&kind, e))
+                        .filter(|_| !matches!(kind, ParamKind::Untyped if !a.init.as_ref().is_some_and(plain_int)));
                     let v = a.init.as_ref().and_then(|e| self.eval_const(e));
                     // A negative default of a parameter (`width_p = -1`) is a
                     // placeholder that every instantiation overrides; library
@@ -1332,6 +1371,10 @@ impl<'a> Ck<'a> {
                     };
                     let top = self.top();
                     top.vars.insert(a.name.name.clone(), t.clone());
+                    match arg.filter(|_| v.is_some()) {
+                        Some(n) => top.arg_consts.insert(a.name.name.clone(), n),
+                        None => top.arg_consts.remove(&a.name.name),
+                    };
                     match v {
                         Some(v) => top.consts.insert(a.name.name.clone(), v),
                         None => top.consts.remove(&a.name.name),
@@ -1578,9 +1621,18 @@ impl<'a> Ck<'a> {
     /// Build the ClassInfo of `c`, declared in the current scope.
     fn class_info(&mut self, c: &ClassDeclaration) -> ClassInfo {
         self.push();
+        self.top().generic = !c.params.is_empty();
         for p in &c.params {
             self.declare_param(p);
         }
+        let param_kinds: Vec<ParamKind> = c
+            .params
+            .iter()
+            .map(|p| match &p.kind {
+                ParameterKind::Data { data_type, .. } => self.param_kind(data_type),
+                ParameterKind::Type { .. } => ParamKind::Other,
+            })
+            .collect();
         for it in &c.items {
             match it {
                 ClassItem::Typedef(td) => self.declare_typedef(td),
@@ -1661,7 +1713,8 @@ impl<'a> Ck<'a> {
             params: c
                 .params
                 .iter()
-                .flat_map(|p| match &p.kind {
+                .zip(&param_kinds)
+                .flat_map(|(p, kind)| match &p.kind {
                     ParameterKind::Data { assignments, .. } => assignments
                         .iter()
                         .map(|a| ClassParam {
@@ -1669,6 +1722,7 @@ impl<'a> Ck<'a> {
                             is_type: false,
                             has_default: a.init.is_some(),
                             default: a.init.as_ref().map(|e| ParamDefault::Data(Box::new(e.clone()))),
+                            kind: kind.clone(),
                         })
                         .collect::<Vec<_>>(),
                     ParameterKind::Type { assignments } => assignments
@@ -1678,6 +1732,7 @@ impl<'a> Ck<'a> {
                             is_type: true,
                             has_default: a.init.is_some(),
                             default: a.init.as_ref().map(|d| ParamDefault::Type(Box::new(d.clone()))),
+                            kind: ParamKind::Other,
                         })
                         .collect(),
                 })
@@ -1953,6 +2008,8 @@ impl<'a> Ck<'a> {
                 s
             }
             ExprKind::TypeLiteral(dt) => self.datatype_sig(dt),
+            // Only the text of its arguments is kept.
+            ExprKind::Specialization(x) => format!("{}{SPEC_TAG}?>", self.expr_sig(&x.base)),
             ExprKind::NamedArg(bx_named_arg4) if bx_named_arg4.expr.is_some() => {let Some(v) = bx_named_arg4.expr.as_ref() else { unreachable!() }; let name = &bx_named_arg4.name;
                 format!(".{}({})", name.name, self.expr_sig(v))
             }
@@ -2012,13 +2069,15 @@ impl<'a> Ck<'a> {
                 for sc in &name.scopes {
                     s.push_str(&sc.name.name);
                     if !sc.type_args.is_empty() {
-                        s.push_str(&format!("{SPEC_TAG}{}", self.spec_sig(&sc.type_args)));
+                        let sig = self.class_spec_sig(&sc.name.name, &sc.type_args);
+                        s.push_str(&format!("{SPEC_TAG}{sig}>"));
                     }
                     s.push_str("::");
                 }
                 s.push_str(&name.name.name);
                 if !type_args.is_empty() {
-                    s.push_str(&format!("{SPEC_TAG}{}", self.spec_sig(type_args)));
+                    let sig = self.class_spec_sig(&name.name.name, type_args);
+                    s.push_str(&format!("{SPEC_TAG}{sig}>"));
                 }
                 s
             }
@@ -2043,19 +2102,253 @@ impl<'a> Ck<'a> {
     /// any header parameter lacks a renderable default (a required parameter
     /// — illegal as a bare type anyway, cf. item 17a — or a complex default).
     fn default_class_sig(&self, base: &str) -> Option<String> {
-        let ci = self.class(base)?;
-        let mut parts = Vec::new();
-        for p in &ci.params {
-            if !p.has_default {
-                return None;
-            }
-            match &p.default {
-                Some(ParamDefault::Data(e)) => parts.push(self.expr_sig(e)),
-                Some(ParamDefault::Type(dt)) => parts.push(self.datatype_sig(dt)),
-                None => return None,
+        let ci = self.param_class(base)?;
+        ci.params
+            .iter()
+            .all(|p| p.has_default)
+            .then(|| self.class_spec_sig(base, &[]))
+    }
+
+    /// §8.25: the arguments of `class #(args)`, one for each parameter in
+    /// order: named arguments are placed, omitted ones take their default,
+    /// and a value is converted to the parameter's declared type, so
+    /// `C#(2 + 2)`, `C#(.V(4))` and `C#(4)` read alike. `?` stands for an
+    /// argument not known here and `~4` for a 4 of unknown type; see
+    /// `same_spec`.
+    fn class_spec_sig(&self, class: &str, args: &[Expression]) -> String {
+        let Some(ci) = self.param_class(class).filter(|ci| !ci.params.is_empty()) else {
+            return self.spec_sig(args);
+        };
+        let mut slots: Vec<Option<&Expression>> = vec![None; ci.params.len()];
+        for (i, a) in args.iter().enumerate() {
+            let (i, value) = match &a.kind {
+                ExprKind::NamedArg(n) => {
+                    (ci.params.iter().position(|p| p.name == n.name.name), n.expr.as_deref())
+                }
+                _ => (Some(i), Some(a)),
+            };
+            match i.and_then(|i| slots.get_mut(i)) {
+                Some(slot) => *slot = value,
+                None => return self.spec_sig(args),
             }
         }
-        Some(parts.join(","))
+        let mut sigs: Vec<String> = Vec::new();
+        for (p, arg) in ci.params.iter().zip(slots) {
+            let earlier = |n: &str| {
+                let i = ci.params[..sigs.len()].iter().position(|q| q.name == n)?;
+                Some(sigs[i].as_str())
+            };
+            // A default is read in the scope of the class, where only the
+            // earlier parameters are known here.
+            let of_default = |n: &str| earlier(n)?.trim_start_matches('~').parse().ok();
+            let of_scope = |n: &str| self.arg_const(n);
+            let sig = match (arg, &p.default) {
+                (Some(e), _) if p.is_type => self.expr_sig(e),
+                (Some(e), _) => self.value_arg_sig(&p.kind, e, &of_scope, &of_default),
+                (None, Some(ParamDefault::Data(e))) => {
+                    self.value_arg_sig(&p.kind, e, &of_default, &of_default)
+                }
+                (None, Some(ParamDefault::Type(dt))) => {
+                    let sig = self.datatype_sig(dt);
+                    let names = |q: &ClassParam| {
+                        sig.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == q.name)
+                    };
+                    match earlier(&sig) {
+                        Some(bound) => bound.to_string(),
+                        None if ci.params.iter().any(names) => "?".into(),
+                        None => sig,
+                    }
+                }
+                (None, None) => "?".into(),
+            };
+            sigs.push(sig);
+        }
+        sigs.join(",")
+    }
+
+    /// The argument `e` of a value parameter of type `kind`. `names` gives
+    /// the value of a name in `e`, `bound` that of an earlier parameter.
+    fn value_arg_sig(
+        &self,
+        kind: &ParamKind,
+        e: &Expression,
+        names: &dyn Fn(&str) -> Option<i64>,
+        bound: &dyn Fn(&str) -> Option<i64>,
+    ) -> String {
+        let unknown = || "?".to_string();
+        let e = peel_parens(e);
+        match kind {
+            ParamKind::Int { bits, signed } => fold_arg(e, names)
+                .and_then(|v| cut_int(v, *bits, *signed))
+                .map_or_else(unknown, |v| v.to_string()),
+            ParamKind::Ranged { dims, signed } => dims
+                .iter()
+                .try_fold(1u64, |w, (l, r)| {
+                    let n = fold_arg(l, bound)?.abs_diff(fold_arg(r, bound)?).checked_add(1)?;
+                    w.checked_mul(n)
+                })
+                .and_then(|w| cut_int(fold_arg(e, names)?, w, *signed))
+                .map_or_else(unknown, |v| v.to_string()),
+            ParamKind::Untyped => match &e.kind {
+                ExprKind::Number(n) => match &**n {
+                    NumberLiteral::Integer { size: Some(sz), .. } => {
+                        fold_arg(e, names).map_or_else(unknown, |v| format!("{sz}'{v}"))
+                    }
+                    _ => self.num_sig(n),
+                },
+                ExprKind::StringLiteral(_) => self.expr_sig(e),
+                ExprKind::Ident(_) => {
+                    fold_arg(e, names).map_or_else(unknown, |v| format!("~{v}"))
+                }
+                _ if plain_int(e) => {
+                    fold_arg(e, names).map_or_else(unknown, |v| v.to_string())
+                }
+                _ => unknown(),
+            },
+            ParamKind::Real => match &e.kind {
+                ExprKind::Number(n)
+                    if matches!(
+                        &**n,
+                        NumberLiteral::Real(_) | NumberLiteral::Integer { size: None, base: NumberBase::Decimal, .. }
+                    ) =>
+                {
+                    self.num_sig(n)
+                }
+                _ => unknown(),
+            },
+            ParamKind::Str if matches!(e.kind, ExprKind::StringLiteral(_)) => self.expr_sig(e),
+            ParamKind::Enum => match &e.kind {
+                ExprKind::Ident(h)
+                    if h.root.is_none()
+                        && h.path.len() == 1
+                        && self
+                            .elab
+                            .enum_members
+                            .values()
+                            .flatten()
+                            .any(|(m, _)| *m == h.path[0].name.name) =>
+                {
+                    self.expr_sig(e)
+                }
+                _ => unknown(),
+            },
+            _ => unknown(),
+        }
+    }
+
+    fn param_kind(&self, dt: &DataType) -> ParamKind {
+        let vector = |dimensions: &[PackedDimension], signed: bool| {
+            if let Some(bits) = packed_bits(dimensions) {
+                return ParamKind::Int { bits, signed };
+            }
+            let names = |n: &str| self.arg_const(n);
+            let mut dims = Vec::new();
+            let mut width = Some(1u64);
+            for d in dimensions {
+                let PackedDimension::Range { left, right, .. } = d else {
+                    return ParamKind::Other;
+                };
+                width = width.and_then(|w| {
+                    let n = fold_arg(left, &names)?.abs_diff(fold_arg(right, &names)?);
+                    w.checked_mul(n.checked_add(1)?)
+                });
+                dims.push(((**left).clone(), (**right).clone()));
+            }
+            match width {
+                Some(bits) => ParamKind::Int { bits, signed },
+                None => ParamKind::Ranged { dims, signed },
+            }
+        };
+        match dt {
+            DataType::IntegerAtom { kind, signing, .. } => {
+                let bits = match kind {
+                    IntegerAtomType::Byte => 8,
+                    IntegerAtomType::ShortInt => 16,
+                    IntegerAtomType::Int | IntegerAtomType::Integer => 32,
+                    IntegerAtomType::LongInt | IntegerAtomType::Time => 64,
+                };
+                let signed = match signing {
+                    Some(sg) => matches!(sg, Signing::Signed),
+                    None => !matches!(kind, IntegerAtomType::Time),
+                };
+                ParamKind::Int { bits, signed }
+            }
+            DataType::IntegerVector { signing, dimensions, .. } => {
+                vector(dimensions, matches!(signing, Some(Signing::Signed)))
+            }
+            DataType::Implicit { signing: None, dimensions, .. } if dimensions.is_empty() => {
+                ParamKind::Untyped
+            }
+            DataType::Implicit { signing, dimensions, .. } if !dimensions.is_empty() => {
+                vector(dimensions, matches!(signing, Some(Signing::Signed)))
+            }
+            DataType::Real { .. } => ParamKind::Real,
+            DataType::Simple { kind: SimpleType::String, .. } => ParamKind::Str,
+            DataType::Enum(_) => ParamKind::Enum,
+            DataType::TypeReference { name, dimensions, type_args, .. }
+                if dimensions.is_empty() && type_args.is_empty() =>
+            {
+                let ty = if name.has_scope() {
+                    let mut path: Vec<String> =
+                        name.scopes.iter().map(|s| s.name.name.clone()).collect();
+                    path.push(name.name.name.clone());
+                    self.scoped_type(&path)
+                } else {
+                    self.lookup_type(&name.name.name)
+                };
+                match ty {
+                    Some(Ty::Int { bits: Some(bits), signed, .. }) => ParamKind::Int { bits, signed },
+                    Some(Ty::Enum { .. }) => ParamKind::Enum,
+                    Some(Ty::Real { .. }) => ParamKind::Real,
+                    Some(Ty::Str) => ParamKind::Str,
+                    _ => ParamKind::Other,
+                }
+            }
+            _ => ParamKind::Other,
+        }
+    }
+
+    /// The value of the constant `e` as a parameter of type `kind`.
+    fn param_value(&self, kind: &ParamKind, e: &Expression) -> Option<i64> {
+        let v = fold_arg(e, &|n| self.arg_const(n))?;
+        match kind {
+            ParamKind::Int { bits, signed } => cut_int(v, *bits, *signed),
+            ParamKind::Untyped => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The value of the parameter `n` that every instance and specialization
+    /// of the scope gives it.
+    fn arg_const(&self, n: &str) -> Option<i64> {
+        if self.gen_depth > 0 {
+            return None;
+        }
+        for l in self.stack.iter().rev() {
+            let s = l.get();
+            if s.vars.contains_key(n) {
+                return s.arg_consts.get(n).copied().filter(|_| !s.generic);
+            }
+            if s.opaque {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// §8.25: whether two class types of one base are the same
+    /// specialization; None when that is not known. A bare `C` is the
+    /// default specialization.
+    fn same_spec_of(&self, a: &str, b: &str) -> Option<bool> {
+        let sig = |n: &str| {
+            class_tag_sig(n)
+                .map(str::to_string)
+                .or_else(|| self.default_class_sig(class_base(n)))
+        };
+        if a == b && !a.contains(['?', '~']) {
+            return Some(true);
+        }
+        same_spec(&sig(a)?, &sig(b)?)
     }
 
     /// The base identifier a `#(...)` type argument names (`int`, `Parent`,
@@ -3288,23 +3581,22 @@ impl<'a> Ck<'a> {
                         // `C#(2)` handle have DIFFERENT types. Assigning between
                         // them needs $cast. An unrenderable default (complex type
                         // or a required parameter) fails open (accepts).
-                        let sa = class_tag_sig(a)
-                            .map(|s| s.to_string())
-                            .or_else(|| self.default_class_sig(class_base(a)));
-                        let sb = class_tag_sig(b)
-                            .map(|s| s.to_string())
-                            .or_else(|| self.default_class_sig(class_base(b)));
-                        match (sa, sb) {
-                            (Some(x), Some(y)) if x != y => {
-                                let ba = class_base(a);
-                                Some(format!(
-                                    "class {ba}#({x}) cannot be assigned from class \
-                                     {ba}#({y}); distinct specializations of a parameterized \
-                                     class need $cast (IEEE 1800-2017 §8.15)"
-                                ))
-                            }
-                            _ => None,
+                        if self.same_spec_of(a, b) != Some(false) {
+                            return None;
                         }
+                        let sig = |n: &str| {
+                            class_tag_sig(n)
+                                .map(str::to_string)
+                                .or_else(|| self.default_class_sig(class_base(n)))
+                                .unwrap_or_default()
+                                .replace('~', "")
+                        };
+                        let (ba, x, y) = (class_base(a), sig(a), sig(b));
+                        Some(format!(
+                            "class {ba}#({x}) cannot be assigned from class \
+                             {ba}#({y}); distinct specializations of a parameterized \
+                             class need $cast (IEEE 1800-2017 §8.15)"
+                        ))
                     } else if self.derives(b, a) == Some(false) {
                         Some(format!(
                             "class {} is not {} or a class derived from it; a base-class handle \
@@ -3375,7 +3667,7 @@ impl<'a> Ck<'a> {
                     // the reference simulator.
                     let enum_from_int =
                         matches!(**le, Ty::Enum { .. }) && matches!(**re, Ty::Int { .. });
-                    if enum_from_int || equivalent(le, re, self.env.class_names) == Some(false) {
+                    if enum_from_int || self.equivalent(le, re) == Some(false) {
                         return Some(format!(
                             "element types {} and {} are not equivalent (IEEE 1800-2017 \
                              §6.22.2, §7.6)",
@@ -5066,7 +5358,7 @@ impl<'a> Ck<'a> {
     fn not_ref_equivalent(&self, lt: &Ty, rt: &Ty) -> bool {
         match (lt, rt) {
             (Ty::Unpacked { dims: ld, elem: le }, Ty::Unpacked { dims: rd, elem: re }) => {
-                if ld.len() != rd.len() || equivalent(le, re, self.env.class_names) == Some(false) {
+                if ld.len() != rd.len() || self.equivalent(le, re) == Some(false) {
                     return true;
                 }
                 for (a, b) in ld.iter().zip(rd.iter()) {
@@ -5086,7 +5378,7 @@ impl<'a> Ck<'a> {
                 }
                 false
             }
-            _ => equivalent(lt, rt, self.env.class_names) == Some(false),
+            _ => self.equivalent(lt, rt) == Some(false),
         }
     }
 
@@ -6184,6 +6476,7 @@ impl<'a> Ck<'a> {
 
     fn walk_class(&mut self, c: &ClassDeclaration) {
         self.push();
+        self.top().generic = !c.params.is_empty();
         for p in &c.params {
             self.declare_param(p);
         }
@@ -6417,48 +6710,191 @@ fn int_shape(t: &Ty) -> (Option<u64>, bool) {
     }
 }
 
-/// §6.22.2 type equivalence of array elements: Some(false) only when the two
-/// types are definitely not equivalent.
-fn equivalent(a: &Ty, b: &Ty, class_names: &HashMap<String, usize>) -> Option<bool> {
-    if matches!(a, Ty::Unknown | Ty::Handle) || matches!(b, Ty::Unknown | Ty::Handle) {
-        return None;
-    }
-    match (&*a.flat(), &*b.flat()) {
-        (
-            Ty::Int {
-                bits: ab,
-                signed: asg,
-                four: af,
-                ..
-            },
-            Ty::Int {
-                bits: bb,
-                signed: bsg,
-                four: bf,
-                ..
-            },
-        ) => {
-            if asg != bsg || af != bf {
-                return Some(false);
+/// The value of a constant argument over integer literals and the names
+/// `names` knows, before its conversion to the type of the parameter; None
+/// for any form whose value could depend on operand widths.
+fn fold_arg(e: &Expression, names: &dyn Fn(&str) -> Option<i64>) -> Option<i64> {
+    match &e.kind {
+        ExprKind::Number(n) => {
+            let NumberLiteral::Integer { size, signed, base, value, .. } = &**n else {
+                return None;
+            };
+            let v = lit_i64(e)?;
+            let bits = u64::from(size.unwrap_or(32));
+            if size.is_none() && (v >= 1 << 32 || matches!(base, NumberBase::Decimal)) {
+                return (!value.is_empty()).then_some(v);
             }
-            match (ab, bb) {
-                (Some(x), Some(y)) => Some(x == y),
+            cut_int(v, bits, *signed)
+        }
+        ExprKind::Paren(x) => fold_arg(x, names),
+        ExprKind::Unary { op: UnaryOp::Minus, operand } => fold_arg(operand, names)?.checked_neg(),
+        ExprKind::Binary { op, left, right } => {
+            let (l, r) = (fold_arg(left, names)?, fold_arg(right, names)?);
+            // A negative operand can be extended without its sign.
+            let extends = |e: &Expression, v: i64| v < 0 && !plain_int(e);
+            if extends(left, l) || extends(right, r) {
+                return None;
+            }
+            let natural = l >= 0 && r >= 0;
+            match op {
+                BinaryOp::Add => l.checked_add(r),
+                BinaryOp::Sub => l.checked_sub(r),
+                BinaryOp::Mul => l.checked_mul(r),
+                BinaryOp::Div if natural && r > 0 => Some(l / r),
+                BinaryOp::ShiftLeft if natural && r < 31 => l.checked_mul(1 << r),
+                BinaryOp::Power if natural => l.checked_pow(u32::try_from(r).ok()?),
                 _ => None,
             }
         }
-        (Ty::Real { short: x }, Ty::Real { short: y }) => Some(x == y),
-        (Ty::Real { .. }, Ty::Int { .. }) | (Ty::Int { .. }, Ty::Real { .. }) => Some(false),
-        (Ty::Str, Ty::Str) => Some(true),
-        (Ty::Str, Ty::Int { .. } | Ty::Real { .. })
-        | (Ty::Int { .. } | Ty::Real { .. }, Ty::Str) => Some(false),
-        (Ty::Enum { key: x, .. }, Ty::Enum { key: y, .. }) => Some(x == y),
-        (Ty::Struct(x), Ty::Struct(y)) if !x.packed && !y.packed => Some(x.key == y.key),
-        (Ty::Struct(x), Ty::Struct(y)) if x.packed != y.packed => Some(false),
-        (Ty::Class(x), Ty::Class(y)) => Some(
-            same_class_base(x, y, class_names) && class_tag_sig(x) == class_tag_sig(y)
-        ),
-        (Ty::Class(_), _) | (_, Ty::Class(_)) => Some(false),
+        ExprKind::Ident(h)
+            if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+        {
+            names(&h.path[0].name.name)
+        }
         _ => None,
+    }
+}
+
+/// An expression over unsized decimal literals only, whose type is `int`.
+fn plain_int(e: &Expression) -> bool {
+    match &e.kind {
+        ExprKind::Number(n) => matches!(
+            &**n,
+            NumberLiteral::Integer { size: None, base: NumberBase::Decimal, .. }
+        ),
+        ExprKind::Paren(x) | ExprKind::Unary { op: UnaryOp::Minus, operand: x } => plain_int(x),
+        ExprKind::Binary { left, right, .. } => plain_int(left) && plain_int(right),
+        _ => false,
+    }
+}
+
+/// `v` converted to an integral type of `bits` bits (§6.20.2); None when it
+/// is wider than this pass can hold.
+fn cut_int(v: i64, bits: u64, signed: bool) -> Option<i64> {
+    match bits {
+        0 => None,
+        1..=63 => {
+            let m = 1i128 << bits;
+            let c = i128::from(v).rem_euclid(m);
+            i64::try_from(if signed && c >= m / 2 { c - m } else { c }).ok()
+        }
+        64 => Some(v),
+        _ => (v >= 0).then_some(v),
+    }
+}
+
+/// The comma-separated arguments of a specialization signature.
+fn split_sig(sig: &str) -> Vec<&str> {
+    let (mut out, mut start, mut depth) = (Vec::new(), 0, 0i32);
+    let (mut in_string, mut prev) = (false, ' ');
+    for (i, c) in sig.char_indices() {
+        match c {
+            '"' if prev != '\\' => in_string = !in_string,
+            '<' | '(' if !in_string => depth += 1,
+            '>' | ')' if !in_string => depth -= 1,
+            ',' if !in_string && depth == 0 => {
+                out.push(&sig[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        prev = c;
+    }
+    out.push(&sig[start..]);
+    out
+}
+
+/// Whether two signatures of one class (`class_spec_sig`) name the same
+/// specialization: Some(false) only when an argument certainly differs.
+fn same_spec(a: &str, b: &str) -> Option<bool> {
+    let (a, b) = (split_sig(a), split_sig(b));
+    if a.len() != b.len() {
+        return None;
+    }
+    let mut all = Some(true);
+    for (x, y) in a.into_iter().zip(b) {
+        let unknown = |s: &str| !s.starts_with('"') && class_base(s).contains('?');
+        let same = if unknown(x) || unknown(y) {
+            None
+        } else if x.starts_with('~') || y.starts_with('~') {
+            // The types are unknown; the values are not.
+            let value = |s: &str| {
+                let s = s.trim_start_matches('~');
+                s.rsplit_once('\'').map_or(s, |(_, v)| v).parse::<i64>().ok()
+            };
+            match (value(x), value(y)) {
+                (Some(m), Some(n)) if m != n => Some(false),
+                _ => None,
+            }
+        } else if x == y && (x.starts_with('"') || !x.contains(['?', '~'])) {
+            Some(true)
+        } else if !x.starts_with('"') && !y.starts_with('"') && class_base(x) == class_base(y) {
+            match (class_tag_sig(x), class_tag_sig(y)) {
+                (Some(m), Some(n)) => same_spec(m, n),
+                _ => None,
+            }
+        } else {
+            Some(false)
+        };
+        match same {
+            Some(false) => return Some(false),
+            None => all = None,
+            Some(true) => {}
+        }
+    }
+    all
+}
+
+impl Ck<'_> {
+    /// §6.22.2 type equivalence of array elements: Some(false) only when the two
+    /// types are definitely not equivalent.
+    fn equivalent(&self, a: &Ty, b: &Ty) -> Option<bool> {
+        if matches!(a, Ty::Unknown | Ty::Handle) || matches!(b, Ty::Unknown | Ty::Handle) {
+            return None;
+        }
+        match (&*a.flat(), &*b.flat()) {
+            (
+                Ty::Int {
+                    bits: ab,
+                    signed: asg,
+                    four: af,
+                    ..
+                },
+                Ty::Int {
+                    bits: bb,
+                    signed: bsg,
+                    four: bf,
+                    ..
+                },
+            ) => {
+                if asg != bsg || af != bf {
+                    return Some(false);
+                }
+                match (ab, bb) {
+                    (Some(x), Some(y)) => Some(x == y),
+                    _ => None,
+                }
+            }
+            (Ty::Real { short: x }, Ty::Real { short: y }) => Some(x == y),
+            (Ty::Real { .. }, Ty::Int { .. }) | (Ty::Int { .. }, Ty::Real { .. }) => Some(false),
+            (Ty::Str, Ty::Str) => Some(true),
+            (Ty::Str, Ty::Int { .. } | Ty::Real { .. })
+            | (Ty::Int { .. } | Ty::Real { .. }, Ty::Str) => Some(false),
+            (Ty::Enum { key: x, .. }, Ty::Enum { key: y, .. }) => Some(x == y),
+            (Ty::Struct(x), Ty::Struct(y)) if !x.packed && !y.packed => Some(x.key == y.key),
+            (Ty::Struct(x), Ty::Struct(y)) if x.packed != y.packed => Some(false),
+            (Ty::Class(x), Ty::Class(y)) => {
+                if !same_class_base(x, y, self.env.class_names) {
+                    return Some(false);
+                }
+                if class_tag_sig(x) == class_tag_sig(y) {
+                    return Some(true);
+                }
+                self.same_spec_of(x, y)
+            }
+            (Ty::Class(_), _) | (_, Ty::Class(_)) => Some(false),
+            _ => None,
+        }
     }
 }
 
@@ -6735,16 +7171,42 @@ pub(crate) fn check_with_selection(
         })
         .collect();
 
+    // Twice, so a type that names a specialization reads its arguments by the
+    // parameters of the class, wherever that is declared (§8.25).
+    let mut types = declared_types(defs, elab, &class_names, &pkg_members, &HashMap::default());
+    if types.classes.values().flatten().any(|c| !c.params.is_empty()) {
+        types = declared_types(defs, elab, &class_names, &pkg_members, &types.classes);
+    }
+    check_bodies(defs, elab, gen_sel, &class_names, &pkg_members, &types)
+}
+
+/// The types and classes that the definitions declare.
+struct DeclaredTypes {
+    unit: Scope,
+    packages: HashMap<String, Scope>,
+    classes: HashMap<String, Option<Rc<ClassInfo>>>,
+}
+
+/// Collect them. `params` holds the classes of an earlier call, for their
+/// parameter lists.
+fn declared_types(
+    defs: &[&SourceDefinition],
+    elab: &ElaboratedModule,
+    class_names: &HashMap<String, usize>,
+    pkg_members: &HashMap<String, Option<HashSet<String>>>,
+    params: &HashMap<String, Option<Rc<ClassInfo>>>,
+) -> DeclaredTypes {
     // Phase 1: package scopes (twice, so a package sees the ones it imports).
     let no_classes: HashMap<String, Option<Rc<ClassInfo>>> = HashMap::default();
     let empty_pkgs: HashMap<String, Scope> = HashMap::default();
     let unit = {
         let env = Env {
-            class_names: &class_names,
+            class_names,
             packages: &empty_pkgs,
             unit: None,
             classes: &no_classes,
-            pkg_members: &pkg_members,
+            params,
+            pkg_members,
         };
         let mut ck = Ck::new(env, elab, "");
         ck.push();
@@ -6776,11 +7238,12 @@ pub(crate) fn check_with_selection(
         for d in defs {
             if let SourceDefinition::Package(p) = d {
                 let env = Env {
-                    class_names: &class_names,
+                    class_names,
                     packages: &packages,
                     unit: Some(&unit),
                     classes: &no_classes,
-                    pkg_members: &pkg_members,
+                    params,
+                    pkg_members,
                 };
                 let mut ck = Ck::new(env, elab, &p.name.name);
                 ck.push();
@@ -6800,11 +7263,12 @@ pub(crate) fn check_with_selection(
                 && need_second_pass.contains(p.name.name.as_str())
             {
                 let env = Env {
-                    class_names: &class_names,
+                    class_names,
                     packages: &packages,
                     unit: Some(&unit),
                     classes: &no_classes,
-                    pkg_members: &pkg_members,
+                    params,
+                    pkg_members,
                 };
                 let mut ck = Ck::new(env, elab, &p.name.name);
                 ck.push();
@@ -6831,11 +7295,12 @@ pub(crate) fn check_with_selection(
             })
         }
         let env = || Env {
-            class_names: &class_names,
+            class_names,
             packages: &packages,
             unit: Some(&unit),
             classes: &no_classes,
-            pkg_members: &pkg_members,
+            params,
+            pkg_members,
         };
         let mut found: Vec<(String, ClassInfo)> = Vec::new();
         for d in defs {
@@ -6915,6 +7380,18 @@ pub(crate) fn check_with_selection(
         }
     }
 
+    DeclaredTypes { unit, packages, classes }
+}
+
+fn check_bodies(
+    defs: &[&SourceDefinition],
+    elab: &ElaboratedModule,
+    gen_sel: &GenerateSelection<'_>,
+    class_names: &HashMap<String, usize>,
+    pkg_members: &HashMap<String, Option<HashSet<String>>>,
+    types: &DeclaredTypes,
+) -> Vec<String> {
+    let DeclaredTypes { unit, packages, classes } = types;
     // Modules something instantiates (their parameters may be overridden).
     let mut instantiated: HashSet<String> = HashSet::default();
     fn instances(items: &[ModuleItem], out: &mut HashSet<String>) {
@@ -6989,11 +7466,12 @@ pub(crate) fn check_with_selection(
     // Phase 3: walk every body.
     let mut errs = Vec::new();
     let env = || Env {
-        class_names: &class_names,
-        packages: &packages,
-        unit: Some(&unit),
-        classes: &classes,
-        pkg_members: &pkg_members,
+        class_names,
+        packages,
+        unit: Some(unit),
+        classes,
+        params: classes,
+        pkg_members,
     };
     for d in defs {
         let mut ck;
