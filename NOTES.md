@@ -8,6 +8,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — A parked `wait` on a clocking input (§14.13), or on a queue
+  or dynamic array that the waiting subroutine declares (§7.5, §7.10), is
+  evaluated again when the sample or the collection has been written (§9.4.3),
+  and when another process runs before its turn in a scheduling pass
+  (§4.4.2.2). It was evaluated at every pass. A wait on a `ref` argument, on an
+  associative array of a subroutine, or through a virtual interface that isn't
+  a property of an object (§25.9) still is. The wait resumes at the same point
+  of the time step as before. `XEZIM_COND_GATE=0` evaluates these waits as often
+  as before.
 - **Performance** — A `typedef` in a method body that names the type it named
   the last time leaves the design's type tables alone, and with them the plans
   of method calls, structure layouts and names of collection members that are

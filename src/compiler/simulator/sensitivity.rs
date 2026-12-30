@@ -7493,10 +7493,20 @@ impl Simulator {
     pub(super) fn park_condition_waiter(&mut self, pid: usize, cont: ProcCont, cond: &Expression) {
         let mut reads = HashSet::default();
         Self::collect_condition_read_names(cond, &mut reads);
-        let gate = self.cond_gate_for(cond, &reads);
+        // A gate that rests on `cond_polled_operand` counts only when asked for.
+        let usable = |sim: &Self| sim.cond_gate_mode != 0 || !sim.cond_polled_operand.get();
+        self.cond_polled_operand.set(false);
+        let gate = self.cond_gate_for(cond, &reads).filter(|_| usable(self));
+        let signal_gate = if gate.is_some() {
+            None
+        } else {
+            self.cond_polled_operand.set(false);
+            self.cond_signal_gate(cond).filter(|_| usable(self))
+        };
         if let Some(bits) = gate {
             self.cond_waiter_gate.insert(pid, Some(bits));
-        } else if let Some((sig_ids, extra_bits)) = self.cond_signal_gate(cond) {
+            self.note_polled_waiter(pid);
+        } else if let Some((sig_ids, extra_bits)) = signal_gate {
             let can_hook = !self.settling
                 && (sig_ids.iter().all(|&id| self.waiter_signal_hooked(id))
                     || self.may_hook_waiter_signal());
@@ -7511,6 +7521,7 @@ impl Simulator {
                 self.cond_waiter_sig_gate
                     .insert(pid, sig_ids.into_boxed_slice());
                 self.cond_waiter_gate.insert(pid, extra_bits);
+                self.note_polled_waiter(pid);
             } else {
                 self.cond_waiter_gate.insert(pid, None);
             }
@@ -7521,6 +7532,15 @@ impl Simulator {
         self.cond_read_union_dirty = true;
         self.cond_waiter_conditions.insert(pid, cond.clone());
         self.condition_waiters.push((pid, cont));
+    }
+
+    /// The gate just built for waiter `pid` holds: if it rests on an operand
+    /// that used to leave a wait ungated, the waiter keeps its old place in
+    /// the time step (`cond_waiter_polled`).
+    fn note_polled_waiter(&mut self, pid: usize) {
+        if self.cond_polled_operand.get() {
+            self.cond_waiter_polled.insert(pid, false);
+        }
     }
 
     /// Resolve a `wait(expr)` condition that `cond_gate_for` declined into a
@@ -7815,6 +7835,111 @@ impl Simulator {
         }
     }
 
+    /// §25.9: may a `wait` that reads a clocking input through `e` rest on
+    /// the sample of the instance its virtual interface is bound to now?
+    /// `None` when `e` goes through no virtual interface. `Some(true)` when
+    /// the handle is a property of an object, not static, reached through
+    /// names that note their writes: binding it again notes its name
+    /// (`try_bind_virtual_iface_inner`). `Some(false)` for every other
+    /// handle, whose binding can change without a note the waiter sees: a
+    /// static property, a formal, a local, a module or package variable, an
+    /// element of a collection, and one that is null now.
+    fn cond_vif_noted(&self, e: &Expression, cls_ctx: Option<(usize, &str)>) -> Option<bool> {
+        // The receivers along the path, the longest first.
+        let mut recvs: Vec<Expression> = Vec::new();
+        let mut cur = e;
+        loop {
+            match &cur.kind {
+                ExprKind::Index { expr, .. } | ExprKind::Paren(expr) => cur = expr,
+                ExprKind::RangeSelect(select) => cur = &select.expr,
+                ExprKind::MemberAccess(access) => cur = &access.expr,
+                ExprKind::Ident(h) => {
+                    if h.root.is_some() {
+                        return None;
+                    }
+                    for n in (1..h.path.len()).rev() {
+                        recvs.push(Self::hier_ident_expr(h.path[..n].to_vec(), cur.span));
+                    }
+                    break;
+                }
+                _ => break,
+            }
+            recvs.push(cur.clone());
+        }
+        // The first handle on the path decides: the rest names items of the
+        // instance.
+        let Some((recv, bound)) = recvs
+            .iter()
+            .rev()
+            .find_map(|r| self.vif_recv_target(r).map(|(bound, _)| (r, bound)))
+        else {
+            // Nothing is bound. A name that may be a handle is a null one,
+            // though an instance of that name gives the path a sample.
+            let head = recvs.last().and_then(Self::member_path_head);
+            let null_handle = (cls_ctx.is_some() && self.chain_may_name_vif(e))
+                || head.is_some_and(|n| {
+                    self.vif_frame_alias(n).is_some()
+                        || self
+                            .module
+                            .var_decl_types
+                            .get(self.vif_variable_name(n).as_ref())
+                            .is_some_and(|dt| self.is_virtual_iface_type(dt))
+                });
+            return null_handle.then_some(false);
+        };
+        let Some((this_h, this_cls)) = cls_ctx else {
+            return Some(false);
+        };
+        let (name, owner) = match &recv.kind {
+            ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
+                let (last, owner) = h.path.split_last()?;
+                let owner =
+                    (!owner.is_empty()).then(|| Self::hier_ident_expr(owner.to_vec(), recv.span));
+                (last.name.name.as_str(), owner)
+            }
+            ExprKind::MemberAccess(access) => {
+                (access.member.name.as_str(), Some((*access.expr).clone()))
+            }
+            _ => return Some(false),
+        };
+        let object = match owner {
+            // A bare name: a formal or a local hides the property.
+            None => {
+                let hidden = self.iface_alias_for(name).is_some()
+                    || self
+                        .local_stack
+                        .last()
+                        .is_some_and(|l| l.contains_key(name));
+                if hidden { 0 } else { this_h }
+            }
+            Some(owner) => match &owner.kind {
+                ExprKind::This => this_h,
+                ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "this" => this_h,
+                _ if self.cond_operand_gated(&owner, this_h, this_cls) => {
+                    self.vif_owner_of_expr(&owner).map_or(0, |(_, h)| h)
+                }
+                _ => 0,
+            },
+        };
+        let class = self
+            .heap
+            .get(object)
+            .and_then(|o| o.as_ref())
+            .map(|o| o.class_name.as_str());
+        let own_property = class
+            .and_then(|class| self.class_vif_decl(class, name))
+            .and_then(|(decl, _)| self.module.classes.get(decl))
+            .is_some_and(|decl| !decl.static_properties.contains(name));
+        Some(
+            object != 0
+                && own_property
+                && self
+                    .virtual_iface_bindings
+                    .get(&(object, name.to_string()))
+                    .is_some_and(|(instance, _)| *instance == bound),
+        )
+    }
+
     fn collect_cond_signal_ids(
         &mut self,
         e: &Expression,
@@ -7837,17 +7962,34 @@ impl Simulator {
             if !self.collect_vif_prefix_deps(e, sig_ids, extra_names, cls_ctx, budget - 1) {
                 return false;
             }
-            return self.collect_cond_signal_ids(
-                &rebased,
-                sig_ids,
-                extra_names,
-                cls_ctx,
-                budget - 1,
-            );
+            // The rebased path names an instance: whether it reached a sample
+            // is asked here, where the handle's own name is still known.
+            let polled = self.cond_polled_operand.replace(false);
+            let resolved =
+                self.collect_cond_signal_ids(&rebased, sig_ids, extra_names, cls_ctx, budget - 1);
+            let sampled = self.cond_polled_operand.get();
+            self.cond_polled_operand.set(polled || sampled);
+            return resolved && (!sampled || self.cond_vif_noted(e, cls_ctx) != Some(false));
         }
 
-        // §14.13: an element of an array clocking input changes with its
-        // sample, not with the net.
+        // §14.13: a clocking input changes with its sample, not with the net.
+        if let Some(id) = self.clocking_sample_signal(e) {
+            // §25.9: `vif.cb.sig` where `vif` is bound to an instance of its
+            // own name isn't rebased above, so its handle is added here.
+            match self.cond_vif_noted(e, cls_ctx) {
+                Some(false) => return false,
+                Some(true)
+                    if !self.collect_vif_prefix_deps(e, sig_ids, extra_names, cls_ctx, budget) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+            self.cond_polled_operand.set(true);
+            sig_ids.push(id);
+            return true;
+        }
+        // An element of an array clocking input has a sample of its own.
         if let Some((terms, _)) = self.clocking_array_event(e, EdgeKind::AnyEdge, None) {
             for term in &terms {
                 let Some(&id) = self.signal_name_to_id.get(term.signal_name.as_str()) else {
@@ -8720,6 +8862,23 @@ impl Simulator {
             || self.dyn_name_lookup(n).is_some()
     }
 
+    /// §7.5, §7.10: `n` is a queue or a dynamic array declared by the running
+    /// subroutine, whose storage is `@n#<id>` in the signal map, so that every
+    /// write to it notes `n`, under whatever name a callee or a fork child
+    /// knows it. `false` for a `ref` argument that stands for another name,
+    /// for a static one (its storage is named after the subroutine), for an
+    /// associative array and for rows of collections, whose tables are
+    /// written without a note.
+    fn cond_local_sequence(&self, n: &str) -> bool {
+        self.dyn_name_lookup(n).is_some_and(|key| {
+            let own = key.strip_prefix('@').and_then(|k| k.rsplit_once('#'));
+            own.is_some_and(|(name, _)| name == n)
+                && (self.has_queue_var(key) || self.has_dynamic_array(key))
+                && !self.has_assoc_entry(key)
+                && !self.local_coll_shapes.contains_key(key)
+        })
+    }
+
     /// `cond_gate_for`'s operand check.
     pub(super) fn cond_operand_gated(&self, e: &Expression, this_h: usize, this_cls: &str) -> bool {
         let this_member = |n: &str| {
@@ -8768,6 +8927,13 @@ impl Simulator {
                     return false;
                 }
                 let head = h.path[0].name.name.as_str();
+                if h.path.len() == 1 && self.cond_local_sequence(head) {
+                    self.cond_polled_operand.set(true);
+                    return h.path[0]
+                        .selects
+                        .iter()
+                        .all(|x| self.cond_operand_gated(x, this_h, this_cls));
+                }
                 if ref_formal(head) {
                     return false;
                 }

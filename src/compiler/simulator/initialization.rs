@@ -6686,12 +6686,19 @@ impl Simulator {
             cond_waiter_conditions: HashMap::default(),
             cond_waiter_gate: HashMap::default(),
             cond_waiter_sig_gate: HashMap::default(),
+            cond_waiter_polled: HashMap::default(),
+            cond_polled_operand: std::cell::Cell::new(false),
+            cond_gate_mode: std::env::var("XEZIM_COND_GATE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1),
             cond_dirty_scratch: Vec::new(),
             cond_repass_recheck: HashMap::default(),
             inactive_queue: PidVec::default(),
             nba_region_waiters: PidVec::default(),
             cond_progress: 0,
             cond_waiter_rechecks: 0,
+            cond_waiter_checks: 0,
             vm_direct_calls: 0,
             queue_elem_moves: 0,
             select_store_copies: 0,

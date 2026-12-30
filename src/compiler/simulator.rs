@@ -4654,6 +4654,21 @@ pub struct Simulator {
     /// (`WATCH_COND`) so the waiter is only woken when one of those signals
     /// receives a write.
     cond_waiter_sig_gate: HashMap<usize, Box<[usize]>>,
+    /// The gated waiters that keep the place of an ungated one in a time
+    /// step (§4.4, §9.4.3): the operands that gate them, a clocking input or
+    /// a subroutine's own queue, used to leave a wait ungated. After an edge
+    /// pass they are re-checked if a write could have made them true
+    /// (`promote_true_ungated_waiters`), and a re-pass drain re-checks them
+    /// once per time step at most. `true` when a later re-pass drain of the
+    /// step saw such a write, which the next ordinary drain then handles.
+    cond_waiter_polled: HashMap<usize, bool>,
+    /// Set by the gate builders when they accept an operand that makes the
+    /// waiter one of `cond_waiter_polled`.
+    cond_polled_operand: Cell<bool>,
+    /// `XEZIM_COND_GATE`: 0 leaves the waiters of `cond_waiter_polled`
+    /// ungated, 2 evaluates them wherever the gate skips one and stops if it
+    /// is true, 1 (the default) does neither.
+    cond_gate_mode: u8,
     /// Scratch buffer for signal IDs dirtied since the last condition check.
     cond_dirty_scratch: Vec<u32>,
     /// Timestamp of each UNGATED parked waiter's last unconditional re-check
@@ -4683,6 +4698,9 @@ pub struct Simulator {
     /// Parked `wait(cond)` waiters a drain rescheduled to re-evaluate
     /// (`[PROF] condition_waiter_rechecks`).
     cond_waiter_rechecks: u64,
+    /// Evaluations of parked `wait(cond)` conditions after an edge pass
+    /// (`promote_true_ungated_waiters`, `[PROF] condition_waiter_checks`).
+    cond_waiter_checks: u64,
     /// Compiled-to-compiled calls dispatched directly (`vm_try_direct_call_from`),
     /// without the interpreter's binding (`[PROF] vm_direct_calls`).
     vm_direct_calls: u64,
