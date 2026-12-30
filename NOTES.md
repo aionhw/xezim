@@ -13,7 +13,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   share an event check. Independent zero-delay drivers of disjoint array elements
   share pending storage. Static loop bounds also let the compiler remove
   redundant checks in address decoding and readback loops (#1169).
-  Recompile saved VHDL designs to use these optimizations.
+  Mixed-language simulations check input changes without copying every
+  port into a function call. Designs with no timed work also skip idle
+  calls across the language boundary. Recompile saved VHDL designs to
+  use these optimizations.
 
 - **Correctness** — Part-select writes to local arrays in automatic functions
   use the current array bounds, even when another function uses the same
