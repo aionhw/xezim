@@ -118,6 +118,7 @@ mod type_param_base_typedef_arg;
 mod type_param_default_implicit_extends;
 mod type_param_formal_stale_local;
 mod type_param_property_member_write;
+mod type_parameter_events;
 mod typename_p_subroutine_locals;
 mod typename_type_param_resolves_concrete;
 mod vif_output_actual_property;
