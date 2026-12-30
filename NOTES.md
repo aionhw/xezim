@@ -8,6 +8,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- VHDL simulation skips inactive groups of single-driver signals during
+  delta cycles. Independent zero-delay drivers of disjoint array elements
+  share pending storage. Static loop bounds also let the compiler remove
+  redundant checks in address decoding and readback loops (#1169).
+  Recompile saved VHDL designs to use these optimizations.
+
 - **Correctness** — Part-select writes to local arrays in automatic functions
   use the current array bounds, even when another function uses the same
   name for a smaller array (#3071). Regenerate checkpoints from older builds.
