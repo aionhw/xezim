@@ -26,6 +26,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`return g(...)`, `d = g(...)`), and a function passing its struct formal
   whole to another, inline over the struct's members (§7.2, §13.5). Each of
   these calls ran in the interpreter.
+- **Performance** — In a module instance, a struct-returning function's
+  result assigned whole to one of the instance's struct variables
+  (`d = f(...)`, `d <= f(...)`) compiles to a store of each member (§7.2,
+  §10.4). The struct's members are signals with no container signal, so the
+  statement ran in the interpreter, where it compiled at the top level.
 
 - **Performance** — Method compilation shares class hierarchy and string return
   information, borrows package enum constants and resolves static receivers on

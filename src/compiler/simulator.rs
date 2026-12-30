@@ -393,7 +393,9 @@ thread_local! {}
 // 5f8f: a whole fixed-size array actual of an open-array input formal inlines element by
 // element, `a.size()` of such a formal folds, and a struct passed whole or returned from a
 // pure struct-returning call inlines over its members (§7.2, §7.6, §7.12, §13.5).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8f;
+// 5f90: a pure struct-returning call assigned whole to a module instance's struct variable,
+// which has member signals but no container, compiles to member stores (§7.2, §10.4).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f90;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
