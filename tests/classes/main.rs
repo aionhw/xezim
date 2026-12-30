@@ -875,6 +875,7 @@ mod param_class_scope_17b_1713;
 mod param_class_required_17a_1713;
 mod param_class_extends_type_17d_1713;
 mod param_class_distinct_spec_17c_1713;
+mod specialization_handle_values;
 mod spec_width_paths;
 mod class_scope_arg_design_params;
 mod class_scope_typedef_alias;
