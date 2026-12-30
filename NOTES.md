@@ -33,6 +33,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A cast to an unsigned type (`time'(u)`, `bit'(u)`) makes the
   compiled expression around it unsigned (§6.24.1, §11.8.1). In
   `sb + time'(u)`, a signed `sb` was extended by its sign.
+- VHDL simulation skips idle groups of signals and pending array or record
+  updates during delta cycles. Processes watching slices of the same bus
+  share an event check. Independent zero-delay drivers of disjoint array elements
+  share pending storage. Static loop bounds also let the compiler remove
+  redundant checks in address decoding and readback loops (#1169).
+  Mixed-language simulations check input changes without copying every
+  port into a function call. Designs with no timed work also skip idle
+  calls across the language boundary. Recompile saved VHDL designs to
+  use these optimizations.
+
 - **Correctness** — Part-select writes to local arrays in automatic functions
   use the current array bounds, even when another function uses the same
   name for a smaller array (#3071). Regenerate checkpoints from older builds.

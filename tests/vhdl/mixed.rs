@@ -152,3 +152,10 @@ fn mixed_wide_logic() {
 fn mixed_packed_record_array() {
     check("mixed_packed_record_array");
 }
+
+/// IEEE 1076-2008 §14.7.5.3. Simultaneous input changes propagate through
+/// delta cycles and queued transport updates mature while inputs are idle.
+#[test]
+fn mixed_wake() {
+    check("mixed_wake");
+}
