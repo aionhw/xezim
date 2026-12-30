@@ -3547,6 +3547,12 @@ impl Simulator {
                 }
             }
         }
+        // §5.9: a string literal written to an unpacked byte array
+        // spreads one character per element.
+        if self.assign_string_literal_to_byte_array(lvalue, rvalue) {
+            self.settle_after_proc_write();
+            return;
+        }
         // §10.9.1, §10.10, §7.6: a pattern or an unpacked array
         // concatenation written to a row of a multi-dimensional unpacked
         // array, or to an element of a collection of fixed-size arrays,

@@ -138,6 +138,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Randomization** — `super.member` in a class or inline constraint now
   names the inherited random variable, so `randomize() with {super.x < 5}`
   solves like the plain and `this.` spellings (§8.15, §18.7).
+- **Correctness** — A string literal assigned to an unpacked array of
+  8-bit elements spreads one character per element (§5.9), zero-filling
+  the rest, instead of leaving every element zero.
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs

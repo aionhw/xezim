@@ -9627,6 +9627,54 @@ impl Simulator {
         false
     }
 
+    /// §5.9: a string literal assigned to an unpacked array of 8-bit
+    /// elements (`byte c[0:4] = "hi"`) puts one character in each element
+    /// in declared index order; elements past the string are zero and
+    /// characters past the array are dropped. False when the target is
+    /// not such an array, leaving the ordinary paths to it.
+    pub(super) fn assign_string_literal_to_byte_array(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> bool {
+        if !matches!(rvalue.kind, ExprKind::StringLiteral(_)) {
+            return false;
+        }
+        for name in self.pattern_aggregate_names(lvalue) {
+            let Some(dims) = self.foreach_dims(&name) else {
+                continue;
+            };
+            if dims.len() != 1 {
+                continue;
+            }
+            let Some((lo, hi, width)) = self.array_bounds_opt(&name) else {
+                continue;
+            };
+            if width != 8 || hi < lo {
+                continue;
+            }
+            let bytes = self.eval_expr(rvalue).sv_string_bytes();
+            let descending = self
+                .unpacked_decl_dims_opt(&name)
+                .is_some_and(|d| d.len() == 1 && d[0].0 > d[0].1)
+                || self.is_descending_array(&name);
+            let indices: Vec<i64> = if descending {
+                (lo..=hi).rev().collect()
+            } else {
+                (lo..=hi).collect()
+            };
+            for (pos, idx) in indices.into_iter().enumerate() {
+                let byte = bytes.get(pos).copied().unwrap_or(0);
+                self.write_pattern_leaf(
+                    &format!("{name}[{idx}]"),
+                    Value::from_u64(byte as u64, 8),
+                );
+            }
+            return true;
+        }
+        false
+    }
+
     /// §10.9.1, §10.10, §7.6: a row value written to a ROW of an unpacked
     /// array: a row of a fixed multi-dimensional array (`c[0] = '{V, V}` on
     /// `logic [39:0] c [2][2]`, `d[1] = '{'{..}, '{..}}` on `d [2][2][2]`,

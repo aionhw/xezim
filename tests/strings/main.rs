@@ -150,3 +150,4 @@ mod percent_p_string_expression;
 mod string_method_default_display;
 mod class_struct_string_member_length;
 mod library_binding_info;
+mod string_literal_byte_array;
