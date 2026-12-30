@@ -141,6 +141,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A string literal assigned to an unpacked array of
   8-bit elements spreads one character per element (§5.9), zero-filling
   the rest, instead of leaving every element zero.
+- **Correctness** — `$fseek` honors a signed offset from the current
+  position or EOF and returns -1 on error; `$ftell` on a closed or bad
+  descriptor returns -1 with `$ferror` reporting the cause (§21.3.5).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs

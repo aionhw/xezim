@@ -414,6 +414,7 @@ mod default_nettype_1635;
 
 mod ferror_status;
 mod fgets_destination_capacity;
+mod fseek_positioning;
 
 mod power_negative_exp;
 mod string_line_cont;
