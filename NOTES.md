@@ -128,6 +128,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A dynamic array or queue assigned to a fixed-size
   subarray (`A[1] = B`) copies left-to-right, with a run-time error and no
   copy on a size mismatch (§7.6); the copy was silently dropped.
+- **Correctness** — A sequential UDP's `initial` state survives a data
+  terminal's first real value at t=0 when a hold row matches that transition
+  (§29.7); it became x, including through an instance delay.
 
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled
