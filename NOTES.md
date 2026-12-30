@@ -74,6 +74,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   2-state elements, error and stop on an enumerated value out of range
   or a digit outside the task's radix, and reject a real filename
   (§21.4, §21.4.2), instead of loading silently.
+- **Correctness** — A failed `vpi_handle_by_name` (no such object) and a
+  `vpi_get` on a NULL handle are now reported by `vpi_chk_error` instead
+  of failing silently (§36.10.1, §38.2).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs

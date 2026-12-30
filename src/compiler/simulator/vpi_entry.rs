@@ -1625,6 +1625,8 @@ pub(crate) extern "C" fn vpi_handle_by_name(
     scope: *mut libc::c_void,
 ) -> *mut libc::c_void {
     if name.is_null() {
+        // §36.10.1, §38.2: a failed VPI call is reported by vpi_chk_error.
+        vpi_error(vpi::ERROR, "vpi_handle_by_name: null name".into());
         return std::ptr::null_mut();
     }
     let full_name = unsafe { std::ffi::CStr::from_ptr(name) }
@@ -1632,7 +1634,7 @@ pub(crate) extern "C" fn vpi_handle_by_name(
         .trim()
         .to_string();
 
-    try_active_sim("vpi_handle_by_name", |sim| {
+    let handle = try_active_sim("vpi_handle_by_name", |sim| {
         let handle = find_by_name(sim, &full_name, scope);
         // A design without SystemVerilog sources has VHDL names only, which
         // match in any case (IEEE 1076-2008 §15.4.2) and are kept in lower case.
@@ -1645,7 +1647,16 @@ pub(crate) extern "C" fn vpi_handle_by_name(
         }
         handle
     })
-    .unwrap_or(std::ptr::null_mut())
+    .unwrap_or(std::ptr::null_mut());
+    if handle.is_null() {
+        // §36.10.1, §38.2, §38.21: no object of that name is an error the
+        // caller can retrieve with vpi_chk_error, not a silent NULL.
+        vpi_error(
+            vpi::ERROR,
+            format!("vpi_handle_by_name: no object named '{full_name}'"),
+        );
+    }
+    handle
 }
 
 fn find_by_name(
@@ -2572,6 +2583,13 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
         .unwrap_or(vpi::UNDEFINED);
     }
     let Some(h) = vpi_lookup(handle) else {
+        // §36.10.1, §38.2, §38.6: an error returns vpiUndefined and is
+        // reported by vpi_chk_error. (vpiTimeUnit/vpiTimePrecision and
+        // vpiSaveRestartID above are the NULL-handle exceptions.)
+        vpi_error(
+            vpi::ERROR,
+            format!("vpi_get({property}): null or invalid handle"),
+        );
         return vpi::UNDEFINED;
     };
     let h = h.as_ref();

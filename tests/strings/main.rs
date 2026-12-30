@@ -73,6 +73,7 @@ mod vpi_array_ports;
 mod vpi_interface_array;
 mod vpi_assertion_controls;
 mod vpi_callbacks;
+mod vpi_chk_error_failed_calls;
 mod vpi_deposit_unchanged_driver;
 mod vpi_deposit_sticky_net;
 mod vpi_mcd_and_time_queries;
