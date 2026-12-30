@@ -101,6 +101,7 @@ mod static_param_class_collection_reuse;
 mod static_nested_collections;
 mod static_collection_name_clash;
 mod package_param_spec_args;
+mod package_typedef_type_argument;
 mod struct_member_bitselect_frame_local;
 mod struct_member_class_handle_new;
 mod subroutine_formal_frame_type;
