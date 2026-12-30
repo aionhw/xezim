@@ -18,6 +18,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Performance** — The receiver of a member access (`peer.v`) is looked for
   among the typedefs of every class only when some class declares one of that
   name (§8.23). Each class asked every other class once for each such name.
+- **Correctness** — A class property whose packed range reads a class parameter
+  (`logic [W-1:0] v`) has its own width in each specialization (§8.25). The
+  width was remembered under the text of the parameter values, so `3'd5` and
+  `8'd5`, or a signed and an unsigned value with the same digits, shared one
+  entry: with `$bits(P)` in the range, the specialization stored to first set
+  the width of the other, and stores to its objects were cut off or padded.
+  Regenerate checkpoints from older builds.
+- **Performance** — A store to such a property copies no parameter value once
+  the width of its specialization is known (§8.25). Each store wrote every
+  value parameter of the class out as decimal text to look the width up.
 - VHDL simulation skips idle groups of signals and pending array or record
   updates during delta cycles. Processes watching slices of the same bus
   share an event check. Independent zero-delay drivers of disjoint array elements

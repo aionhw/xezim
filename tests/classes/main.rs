@@ -1030,3 +1030,4 @@ mod typedef_array_formals;
 mod local_struct_hides_collection;
 
 mod declaration_and_selects;
+mod spec_width_by_value;

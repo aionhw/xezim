@@ -6202,6 +6202,7 @@ impl Simulator {
             prof_clock_tree_evals: 0,
             spec_prop_is_dyn: std::cell::RefCell::new(HashMap::default()),
             spec_prop_width_cache: std::cell::RefCell::new(HashMap::default()),
+            spec_width_param_copies: std::cell::Cell::new(0),
             static_cell_width_cache: std::cell::RefCell::new(HashMap::default()),
             initialized_spec_statics: std::collections::HashSet::default(),
             referenced_class_typedefs,

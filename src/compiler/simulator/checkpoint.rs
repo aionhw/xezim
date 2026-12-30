@@ -132,7 +132,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §21.3.2: fmonitors (the active $fmonitor tasks, §21.3.2).
 // §19.9: saved coverage rows pending instance construction.
 // §9.7: SuspendedProc carries the event waiter it re-arms on resume.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbe";
+// §8.25: the widths of properties per specialization are no longer saved.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbf";
 
 #[derive(Default)]
 struct Session {
@@ -2044,7 +2045,6 @@ checkpoint_state!(
     spec_entry_cache,
     spec_frag_fold_cache,
     spec_prop_is_dyn,
-    spec_prop_width_cache,
     stall_edge_block_hits,
     stall_state0,
     stall_iters,

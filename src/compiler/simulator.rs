@@ -409,6 +409,20 @@ type ElemStructRows = Vec<(
     std::rc::Rc<crate::ast::types::StructUnionType>,
 )>;
 
+/// §8.25: the packed width of a property in the objects of one
+/// specialization (`respec_packed_width`).
+struct SpecPropWidth {
+    /// The class that declares the property.
+    class: String,
+    prop: String,
+    /// The objects' value of each parameter `instance_value_param_names`
+    /// lists for `class`, or `None` for one they do not hold. Whole values,
+    /// not their digits: `3'd5` and `8'd5` size `[$bits(P)-1:0]` differently.
+    params: Vec<Option<Value>>,
+    /// `None`: the declared width stands.
+    width: Option<u32>,
+}
+
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
 /// ~2800; 300 leaves a wide margin while keeping normal (shallow) loops on the
@@ -2668,10 +2682,17 @@ pub struct Simulator {
     /// depend on a parameter? `fit_class_prop` runs on every property store,
     /// so the common answer (`false`) is memoized to one hash lookup.
     spec_prop_is_dyn: std::cell::RefCell<HashMap<String, HashMap<String, bool>>>,
-    /// Memo for `respec_packed_width`: `(declaring_class, property,
-    /// parameter-binding fingerprint)` → re-resolved width, so the packed
-    /// range is const-eval'd once per specialization instead of per store.
-    spec_prop_width_cache: std::cell::RefCell<HashMap<(String, String, String), Option<u32>>>,
+    /// Memo for `respec_packed_width`, so a packed range is const-eval'd once
+    /// per specialization instead of per store. Keyed by the hash of what a
+    /// row holds; a row answers only for the same class, property and values.
+    /// Not in a checkpoint: a restored run fills it again.
+    #[serde(skip)]
+    spec_prop_width_cache: std::cell::RefCell<HashMap<u64, Vec<SpecPropWidth>>>,
+    /// Parameter values copied into that memo, for the profile
+    /// (`[PROF] spec_width_param_copies`). A store that finds its row copies
+    /// none.
+    #[serde(skip)]
+    spec_width_param_copies: Cell<u64>,
     /// `static_cell_width` per static cell key (class tables are fixed at
     /// run time, and a key names one specialization).
     static_cell_width_cache: std::cell::RefCell<HashMap<String, Option<(u32, bool)>>>,

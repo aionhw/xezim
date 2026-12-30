@@ -1107,6 +1107,11 @@ impl Simulator {
         self.fold_struct_dims(&su, &env).0
     }
 
+    /// §8.25: the width of `prop` in the object `handle` when the packed range
+    /// `decl_class` declares for it reads a class value parameter. `None` when
+    /// the declared width stands: the range reads no such parameter, the object
+    /// holds none, or a bound does not evaluate from the object's parameters
+    /// alone.
     pub(super) fn respec_packed_width(
         &self,
         decl_class: &str,
@@ -1177,47 +1182,38 @@ impl Simulator {
         }
         let dt = dt?;
         let inst = self.heap.get(handle)?.as_ref()?;
-        // Gather parameter names/values leaf-first for the cache lookup key
-        // without allocating a HashMap or cloning Values on cache hits.
-        let mut fingerprint = String::new();
-        let mut seen_params: Vec<&str> = Vec::new();
-        let mut cur: Option<&str> = Some(decl_class);
-        let mut guard = 0usize;
-        while let Some(cn) = cur {
-            guard += 1;
-            if guard > 64 {
-                break;
-            }
-            let Some(c) = self.module.classes.get(cn) else {
-                break;
-            };
-            for (pname, _) in &c.param_defaults {
-                if seen_params.contains(&pname.as_str()) {
-                    continue;
-                }
-                seen_params.push(pname.as_str());
-                if let Some(v) = inst.get_unslotted_prop(pname) {
-                    fingerprint.push_str(pname);
-                    fingerprint.push('=');
-                    fingerprint.push_str(&v.to_dec_string());
-                    fingerprint.push(';');
-                }
-            }
-            cur = c.extends.as_deref();
-        }
-        if fingerprint.is_empty() {
+        // Looked up through the object's own values: this runs on every store,
+        // and a parameter can be a structure of thousands of bits.
+        let names = self.instance_value_param_names(decl_class);
+        let values: Vec<Option<&Value>> =
+            names.iter().map(|n| inst.get_unslotted_prop(n)).collect();
+        if values.iter().all(Option::is_none) {
             return None;
         }
-        let key = (decl_class.to_string(), prop.to_string(), fingerprint);
-        if let Some(hit) = self.spec_prop_width_cache.borrow().get(&key) {
-            return *hit;
-        }
-        let mut params: HashMap<String, Value> = HashMap::default();
-        for pname in seen_params {
-            if let Some(v) = inst.get_unslotted_prop(pname) {
-                params.insert(pname.to_string(), v.clone());
+        let key = {
+            let cache = self.spec_prop_width_cache.borrow();
+            let key = std::hash::BuildHasher::hash_one(cache.hasher(), (decl_class, prop, &values));
+            let hit = cache.get(&key).and_then(|rows| {
+                rows.iter().find(|row| {
+                    row.class == decl_class
+                        && row.prop == prop
+                        && row
+                            .params
+                            .iter()
+                            .map(Option::as_ref)
+                            .eq(values.iter().copied())
+                })
+            });
+            if let Some(row) = hit {
+                return row.width;
             }
-        }
+            key
+        };
+        let params: HashMap<String, Value> = names
+            .iter()
+            .zip(&values)
+            .filter_map(|(n, v)| Some((n.clone(), (*v)?.clone())))
+            .collect();
         // The instance carries only the CLASS parameters. A range that also
         // references an enclosing-scope parameter (`bit [W+MW-1:0]`) cannot be
         // fully evaluated here, and `resolve_type_width` SKIPS a dimension it
@@ -1250,7 +1246,18 @@ impl Simulator {
         } else {
             None
         };
-        self.spec_prop_width_cache.borrow_mut().insert(key, out);
+        self.spec_width_param_copies
+            .set(self.spec_width_param_copies.get() + params.len() as u64);
+        self.spec_prop_width_cache
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .push(SpecPropWidth {
+                class: decl_class.to_string(),
+                prop: prop.to_string(),
+                params: values.into_iter().map(Option::<&Value>::cloned).collect(),
+                width: out,
+            });
         out
     }
 
