@@ -1443,6 +1443,9 @@ impl Simulator {
                             || base.array_of_coll_properties.contains_key(p))
                     {
                         hidden.push((base.name.clone(), p.clone()));
+                        if let Some((origin, _)) = base.name.split_once('#') {
+                            hidden.push((origin.to_string(), p.clone()));
+                        }
                     }
                 }
                 cur = base.extends.as_deref();
@@ -6335,6 +6338,7 @@ impl Simulator {
             this_stack: vec![],
             local_stack: vec![],
             block_scope_saves: Vec::new(),
+            local_typedef_undo: Vec::new(),
             hoisted_scope: (0, 0),
             trampolined_pids: HashSet::default(),
             cont_pids: HashSet::default(),

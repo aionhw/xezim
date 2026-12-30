@@ -694,12 +694,17 @@ impl Simulator {
         leaf: &super::elaborate::ElaboratedClass,
         b: String,
     ) -> String {
-        if !(b.contains('#') && b.contains("::")) || leaf.param_order.is_empty() {
+        let is_scoped = b.contains('#') && b.contains("::");
+        let is_vec = b.contains('[') && b.contains(']');
+        if !is_scoped && !is_vec {
+            return b;
+        }
+        if is_scoped && leaf.param_order.is_empty() {
             return b;
         }
         let mut out = b.clone();
         for (name, v) in self.instance_value_params(handle) {
-            if v.has_xz() || v.is_real || !leaf.param_order.contains(&name) {
+            if v.has_xz() || v.is_real || (is_scoped && !leaf.param_order.contains(&name)) {
                 continue;
             }
             let Some(n) = v.to_i64() else {
@@ -710,7 +715,11 @@ impl Simulator {
         if out == b {
             return b;
         }
-        self.fold_scoped_type_text(&out, &[]).unwrap_or(out)
+        if is_scoped {
+            self.fold_scoped_type_text(&out, &[]).unwrap_or(out)
+        } else {
+            self.fold_vector_frag_ranges(&out).unwrap_or(out)
+        }
     }
 
     /// The CONCRETE type name a property's declared type denotes on this

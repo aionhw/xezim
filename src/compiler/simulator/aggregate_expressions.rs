@@ -4250,6 +4250,34 @@ impl Simulator {
     /// specialization or a typedef of one, nested classes included —
     /// `C#(6)::td`, `C#(.W(6))::Inner::td`, `alias_t::td`,
     /// `alias_t::Inner::td`. None for any other member chain.
+    /// §8.25.1: width of `ClassName::TypeParam` under the active specialization
+    /// (when compatible with `ClassName`) or `ClassName`'s default.
+    pub(super) fn class_scoped_type_param_width(
+        &self,
+        cls_name: &str,
+        tp_name: &str,
+    ) -> Option<u32> {
+        let cd = self.module.classes.get(cls_name)?;
+        if !cd.type_param_names.iter().any(|t| t == tp_name) {
+            return None;
+        }
+        let spec = match &self.current_spec {
+            Some((b, sig)) if b == cls_name => Some((cls_name.to_string(), sig.clone())),
+            Some((b, sig)) if self.class_extends(b, cls_name) => self
+                .ancestor_spec(b, sig, cls_name)
+                .map(|s| (cls_name.to_string(), s)),
+            _ => Some((
+                cls_name.to_string(),
+                self.canonicalize_spec_sig(cls_name, ""),
+            )),
+        };
+        let concrete = self.resolve_type_param_with(tp_name, &spec)?;
+        atom_type_keyword_width(&concrete)
+            .or_else(|| vector_fragment_width(&concrete))
+            .or_else(|| self.module.typedefs.get(&concrete).copied())
+            .or_else(|| self.concrete_type_width(&concrete))
+    }
+
     pub(super) fn spec_scoped_type_width(&mut self, e: &Expression) -> Option<u32> {
         let mut links: Vec<&str> = Vec::new();
         let mut root = e;
@@ -4258,6 +4286,20 @@ impl Simulator {
             root = expr;
         }
         links.reverse();
+        // `ClassName::TypeParam` (§8.25.1): inside or outside the class, a
+        // scoped type parameter resolves against the active specialization
+        // (when compatible with `ClassName`) or the class's default.
+        if let ExprKind::Ident(h) = &root.kind
+            && links.is_empty()
+            && h.path.len() == 2
+            && h.root.is_none()
+            && h.path.iter().all(|s| s.selects.is_empty())
+            && !self.signal_name_to_id.contains_key(h.path[0].name.name.as_str())
+            && let Some(w) =
+                self.class_scoped_type_param_width(&h.path[0].name.name, &h.path[1].name.name)
+        {
+            return Some(w);
+        }
         // `alias_t::td` also parses as one scoped identifier.
         if let ExprKind::Ident(h) = &root.kind
             && links.is_empty()
@@ -4318,6 +4360,17 @@ impl Simulator {
                         .or_else(|| vector_fragment_width(&concrete))
                         .or_else(|| self.module.typedefs.get(&concrete).copied())
                 })
+            }
+            ExprKind::Ident(h)
+                if links.is_empty()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && !self.signal_name_to_id.contains_key(h.path[0].name.name.as_str())
+                    && self
+                        .class_scoped_type_param_width(&h.path[0].name.name, leaf)
+                        .is_some() =>
+            {
+                self.class_scoped_type_param_width(&h.path[0].name.name, leaf)
             }
             ExprKind::Ident(h)
                 if h.path.len() == 1

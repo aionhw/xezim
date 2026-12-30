@@ -1046,11 +1046,15 @@ impl Simulator {
                 }
             }
             // Execute function body
+            let typedef_undo_mark = self.local_typedef_undo.len();
             for stmt in &fd.items {
                 self.exec_statement(stmt);
                 if self.return_value.is_some() || self.return_flag {
                     break;
                 }
+            }
+            if self.local_typedef_undo.len() > typedef_undo_mark {
+                self.restore_local_typedefs(typedef_undo_mark);
             }
         }
         self.in_function_depth -= 1;
@@ -1358,11 +1362,15 @@ impl Simulator {
         self.push_instance_task_context(&mut cleanup);
         self.pkg_scope_stack.push(pkg_scope);
         // Execute task body
+        let typedef_undo_mark = self.local_typedef_undo.len();
         for stmt in &td.items {
             self.exec_statement(stmt);
             if self.return_value.is_some() || self.return_flag || self.break_flag {
                 break;
             }
+        }
+        if self.local_typedef_undo.len() > typedef_undo_mark {
+            self.restore_local_typedefs(typedef_undo_mark);
         }
         self.pkg_scope_stack.pop();
         self.close_decl_shadow_frame();
