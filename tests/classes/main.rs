@@ -1021,6 +1021,7 @@ mod struct_comparison;
 mod struct_pattern_items;
 mod struct_nested_member_write;
 mod struct_pattern_args;
+mod module_variable_type_arguments;
 mod struct_row_writes;
 mod typedef_array_formals;
 mod local_struct_hides_collection;
