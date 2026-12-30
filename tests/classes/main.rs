@@ -925,6 +925,7 @@ mod static_multidim_struct_member;
 mod static_multidim_param_sized;
 mod static_nd_through_specialization;
 mod vif_key_folded_defaults;
+mod value_argument_width;
 mod extends_spec_scoped_type_arg;
 mod local_class_bits_scope;
 mod sibling_foreach_fixes;
