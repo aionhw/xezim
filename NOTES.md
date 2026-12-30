@@ -78,6 +78,22 @@ reviewed patches and added regression tests.
 
 #### Detailed changes
 
+- **Correctness** — Calls that pass an unpacked struct retain its members
+  when a function or method becomes hot. This includes nested results and
+  class type parameters bound to unpacked structs (§7.2, §13.5.1, #3133).
+- **Correctness** — Indexed packed values keep their package or class
+  qualifier when a local variable has the same name (§26.3, #2852).
+  Methods also preserve packed element widths and ascending ranges when
+  a class static and a package variable share a name (§7.4.1, §8.9).
+  Method locals, results and properties sized with `$bits(T)` use the
+  specialization's type argument (§8.25, #3067).
+- **Correctness** — A class extending a module type parameter inherits
+  the base class selected by each instance (§8.13, #2970).
+- **Correctness** — Part-select bounds may use block parameters derived
+  from constant real or string expressions. Reading simulation time in a
+  parameter initializer is an error, including inside a cast (§11.2.1,
+  §11.5.1, §20.3).
+
 - **Correctness** — An input without a matching `.*` connection takes its
   declared default, evaluated with the instance's parameters. A blank
   positional argument also uses the default. An explicit `.name()` leaves

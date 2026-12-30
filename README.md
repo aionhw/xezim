@@ -278,8 +278,9 @@ a module whose class has 128 constraint expressions at 44 MiB instead of
 - **UVM:** the mbits-mirafra AVIP base tests for AXI4, APB, I3C, SPI and
   AXI4-Lite print the same UVM messages as a commercial reference simulator,
   and 32 of 35 UVM 1800.2-2017 example testbenches pass.
-- **Regression suite:** the 0.12.0 default suite passes 11,921 tests, with
-  three ignored. CI also runs two JIT smoke tests. Many expected results
+- **Regression suite:** the 0.12.0 default suite passes 11,934 tests, with
+  three ignored. The opt-in VHDL suite adds 141 tests. CI also runs two
+  JIT smoke tests. Many expected results
   were checked against a reference simulator. See
   [CONTRIBUTING.md](CONTRIBUTING.md#test-suites).
 
