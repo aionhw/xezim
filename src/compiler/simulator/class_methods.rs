@@ -785,6 +785,8 @@ impl Simulator {
         let mut defaults: Vec<Value> = Vec::new();
         let mut write_keys: Vec<NameKey> = Vec::new();
         let mut fits: Vec<SlotFit> = Vec::new();
+        let mut handle_slots: Vec<u16> = Vec::new();
+        let mut type_param_slots: Vec<u16> = Vec::new();
         for cdef in chain.iter().rev() {
             // Deterministic iteration order: declaration order first, then any
             // remaining declared property names sorted by name.
@@ -853,6 +855,30 @@ impl Simulator {
                             None => SlotFit::Dynamic,
                         };
                         keys.push(key);
+                        let slot = (keys.len() - 1) as u16;
+                        match cdef.property_types.get(prop_name) {
+                            Some(DataType::TypeReference { name, .. }) => {
+                                if !name.has_scope()
+                                    && cdef.type_param_names.contains(&name.name.name)
+                                {
+                                    type_param_slots.push(slot);
+                                } else {
+                                    handle_slots.push(slot);
+                                }
+                            }
+                            Some(
+                                DataType::IntegerAtom { .. }
+                                | DataType::IntegerVector { .. }
+                                | DataType::Real { .. }
+                                | DataType::Enum(_)
+                                | DataType::Implicit { .. }
+                                | DataType::Simple {
+                                    kind: crate::ast::types::SimpleType::String,
+                                    ..
+                                },
+                            ) => {}
+                            _ => handle_slots.push(slot),
+                        }
                         defaults.push(v.clone());
                         // Condition-waiter write gate from the UNQUALIFIED
                         // property name so a slot write wakes the same waiters
@@ -1002,6 +1028,8 @@ impl Simulator {
             defaults,
             write_keys,
             fits,
+            handle_slots: handle_slots.into_boxed_slice(),
+            type_param_slots: type_param_slots.into_boxed_slice(),
             coll_slots,
             coll_write_keys,
             meta_id: std::cell::Cell::new(0),

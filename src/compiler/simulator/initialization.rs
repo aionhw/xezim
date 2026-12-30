@@ -234,7 +234,7 @@ impl Simulator {
         let mut name_bytes = 0usize;
         for inst in self.heap.iter().flatten() {
             objs += 1;
-            props += inst.prop_keys().len();
+            props += inst.prop_keys().count();
             key_bytes += inst.unslotted_key_bytes();
             name_bytes += inst.class_name.len() + inst.creation_scope().len();
         }

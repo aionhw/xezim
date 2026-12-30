@@ -1111,6 +1111,16 @@ pub(super) struct ClassLayout {
     pub(super) write_keys: Vec<NameKey>,
     /// Precomputed coercion metadata for slot `i`, parallel to `keys`.
     pub(super) fits: Vec<SlotFit>,
+    /// Slot indices whose declared type can statically hold a handle (class
+    /// handle, typedef/struct/etc., or unknown) — traced unconditionally in GC
+    /// mark.
+    #[serde(default)]
+    pub(super) handle_slots: Box<[u16]>,
+    /// Slot indices whose declared type is an unqualified type parameter of
+    /// the declaring class — resolved per-instance via `type_bindings` in GC
+    /// mark.
+    #[serde(default)]
+    pub(super) type_param_slots: Box<[u16]>,
     /// Slotted per-object collection members (associative arrays, plain 1-D
     /// queues/dynamic arrays, and plain 1-D fixed arrays), indexed by dense
     /// `u16` slot in `ClassInstance::collections`.
@@ -1981,51 +1991,40 @@ impl ClassInstance {
         note_store_write(NameKey::ANY);
     }
 
+    /// Unslotted side-map `(key, &value)` entries (and all entries for a
+    /// `layout == None` shell), zero-allocation.
+    #[inline]
+    pub(super) fn unslotted_props(&self) -> impl Iterator<Item = (&str, &Value)> + '_ {
+        self.properties.as_deref().into_iter().flat_map(move |props| {
+            props.iter().filter_map(move |(k, v)| {
+                let shadowed = self
+                    .layout
+                    .as_deref()
+                    .is_some_and(|l| l.slot_of(k).is_some());
+                (!shadowed).then_some((k.as_str(), v))
+            })
+        })
+    }
+
     /// Yield every `(key, &value)` property the instance owns, in slot order
     /// for slotted scalar properties followed by the unslotted side-map entries
     /// (unslotted struct cells, value/localparams, and `layout == None`
-    /// shells).
+    /// shells). Zero-allocation iterator.
     #[inline]
-    pub(super) fn iter_props(&self) -> Vec<(&str, &Value)> {
-        let map_len = self.properties.as_deref().map_or(0, |p| p.len());
-        let mut out = Vec::with_capacity(self.fields.len() + map_len);
-        if let Some(l) = self.layout.as_ref() {
-            for (i, k) in l.keys.iter().enumerate() {
-                out.push((k.as_str(), &self.fields[i]));
-            }
-            if let Some(props) = self.properties.as_deref() {
-                for (k, v) in props.iter() {
-                    if l.slot_of(k).is_none() {
-                        out.push((k.as_str(), v));
-                    }
-                }
-            }
-        } else if let Some(props) = self.properties.as_deref() {
-            for (k, v) in props.iter() {
-                out.push((k.as_str(), v));
-            }
-        }
-        out
+    pub(super) fn iter_props(&self) -> impl Iterator<Item = (&str, &Value)> + '_ {
+        let slotted = self.layout.as_deref().into_iter().flat_map(move |l| {
+            l.keys
+                .iter()
+                .enumerate()
+                .map(move |(i, k)| (k.as_str(), &self.fields[i]))
+        });
+        slotted.chain(self.unslotted_props())
     }
 
     /// The keys of every property the instance owns (see `iter_props`).
     #[inline]
-    pub(super) fn prop_keys(&self) -> Vec<&str> {
-        if let Some(l) = self.layout.as_ref() {
-            let mut out: Vec<&str> = l.keys.iter().map(String::as_str).collect();
-            if let Some(props) = self.properties.as_deref() {
-                for (k, _) in props.iter() {
-                    if l.slot_of(k).is_none() {
-                        out.push(k.as_str());
-                    }
-                }
-            }
-            out
-        } else if let Some(props) = self.properties.as_deref() {
-            props.keys().map(String::as_str).collect()
-        } else {
-            Vec::new()
-        }
+    pub(super) fn prop_keys(&self) -> impl Iterator<Item = &str> + '_ {
+        self.iter_props().map(|(k, _)| k)
     }
 
     /// Write instance property `key`.
@@ -2399,6 +2398,8 @@ mod tests {
                 name_key("v"),
             ],
             fits: vec![SlotFit::Dynamic; 4],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
@@ -2438,6 +2439,8 @@ mod tests {
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_keys: vec![name_key("x"), name_key("w")],
             fits: vec![SlotFit::Dynamic; 2],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
@@ -2481,6 +2484,8 @@ mod tests {
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_keys: vec![name_key("x"), name_key("w")],
             fits: vec![SlotFit::Dynamic; 2],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
@@ -2586,6 +2591,8 @@ mod tests {
                 },
                 SlotFit::Dynamic,
             ],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
@@ -2658,6 +2665,8 @@ mod tests {
                     is_two_state: true,
                 },
             ],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
