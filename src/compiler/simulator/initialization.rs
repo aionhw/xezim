@@ -6140,6 +6140,7 @@ impl Simulator {
                 heap
             },
             class_gc_heap_len: 0,
+            class_gc_allocs: 0,
             class_gc_survivors: Vec::new(),
             class_gc_scan_from: 0,
             local_meta_owner: HashMap::default(),

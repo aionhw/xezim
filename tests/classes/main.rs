@@ -934,6 +934,7 @@ mod sibling_class_value_params;
 mod sibling_struct_nba_fixes;
 mod sibling_string_and_repeat_fixes;
 mod weak_reference;
+mod m1_gc_weak_clearing;
 mod static_array_elem_type_fit;
 mod class_param_struct_collections;
 mod class_typedef_nested_struct_layout;

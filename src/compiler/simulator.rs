@@ -2466,8 +2466,12 @@ pub struct Simulator {
     /// Class instance heap (index 0 is null).
     heap: object_heap::ObjectHeap,
     /// Class reclamation bookkeeping (`heap_gc`): heap length at the last
-    /// collection, live objects it left, and running totals.
+    /// collection and monotonic allocation count, live objects it left, and
+    /// running totals. `class_gc_allocs` tracks every allocation (including
+    /// recycled free-list handle reuses that leave `len` unchanged) so GC
+    /// triggers even when the free-list keeps `heap.len()` stable.
     class_gc_heap_len: usize,
+    class_gc_allocs: u64,
     /// Objects live after the last collection, ascending. Handles are only
     /// ever appended, so these plus the slots from `class_gc_scan_from` on
     /// are every live object: a collection never walks dead slots.

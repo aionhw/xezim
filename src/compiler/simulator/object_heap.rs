@@ -21,6 +21,10 @@ pub(super) struct ObjectHeap {
     /// reuses it, so `len` stays bounded by the peak live-object count
     /// instead of growing with every object ever allocated.
     free: Vec<usize>,
+    /// Monotonic count of objects allocated since the heap was created. Unlike
+    /// `len`, this advances even when a recycled `free`-list handle is reused,
+    /// so GC-trigger accounting can see allocations that leave `len` unchanged.
+    allocs: u64,
 }
 
 impl Default for ObjectHeap {
@@ -30,6 +34,7 @@ impl Default for ObjectHeap {
             len: 0,
             empty: None,
             free: Vec::new(),
+            allocs: 0,
         }
     }
 }
@@ -38,6 +43,14 @@ impl ObjectHeap {
     #[inline]
     pub(super) fn len(&self) -> usize {
         self.len
+    }
+
+    /// Total number of objects allocated (including ones since recycled).
+    /// A monotonic counter, so it is independent of the free-list reuse that
+    /// leaves `len` unchanged.
+    #[inline]
+    pub(super) fn allocs(&self) -> u64 {
+        self.allocs
     }
 
     #[inline]
@@ -92,6 +105,7 @@ impl ObjectHeap {
             self.pages.push(None);
         }
         if slot.is_some() {
+            self.allocs += 1;
             Self::page_mut(&mut self.pages[handle / PAGE])[handle % PAGE] = slot;
         }
     }
