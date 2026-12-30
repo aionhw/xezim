@@ -238,6 +238,7 @@ mod foreach_packed_member_param_range;
 mod foreach_packed_member_single_dim;
 mod generate_and_class_parameters;
 mod inherited_static_shared;
+mod extended_specialization_statics;
 mod inspect_class;
 mod instance_class_comb_and_constraint_scope;
 mod instance_struct_member_and_class_param;

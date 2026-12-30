@@ -1341,12 +1341,13 @@ impl Simulator {
             ))
         }));
         // §8.9, §8.13: so does `class E extends P #(12)`, whose objects never
-        // construct a `P #(12)` that would size its static arrays. An argument
-        // that may name a parameter of a module with several instances waits
-        // for `new`, which knows the instance (§23.9).
+        // construct a `P #(12)` that would set up its static arrays,
+        // collections and objects. An argument that may name a parameter of
+        // a module with several instances waits for `new`, which knows the
+        // instance (§23.9).
         let per_instance = self.any_multi_modclass();
         referenced_specs.extend(self.module.classes.iter().filter_map(|(name, cd)| {
-            self.inherited_array_spec(name).filter(|(_, sig)| {
+            self.inherited_setup_spec(name).filter(|(_, sig)| {
                 !(per_instance && cd.declaring_module.is_some())
                     || !sig.contains(|c: char| c.is_ascii_alphabetic() || c == '_')
             })

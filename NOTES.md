@@ -340,6 +340,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   part-select drives, as `--sdf` does (§32.4.4, §32.9).
 - Deleted queue and dynamic array elements return their struct members'
   type defaults. Member writes leave the collection empty (§7.4.6, §7.10.1).
+- A class that extends a specialization (`class D extends G#(int, 2)`) sets up
+  that specialization's static queues, dynamic and associative arrays, and
+  statics initialized by a call or `new`, before time 0. The first
+  `G#(int, 2)::q` emptied what a `D` object had stored, and a static object
+  was never built (§6.21, §8.9, §8.13, §8.25).
 - Bits of an SDF-delayed net that have drivers of their own each take the
   rise or fall delay of their own transition (§28.16, §32.4.4).
 - Static class collections of arrays (`static int q[$][$]`) keep every row
