@@ -61,7 +61,8 @@ module tb;
     s = $sformatf("%u", 24'b01000001_01000010_00000010);
     len_u = s.len();
     b0 = s.getc(0); b1 = s.getc(1); b2 = s.getc(2); b3 = s.getc(3);
-    // §21.2.1.4 %z: per word the bval (x/z mask) then the aval, little-endian.
+    // §21.2.1.2 %z: per word the aval then the bval (x/z mask), as in
+    // an s_vpi_vecval (§38.15), little-endian.
     s = $sformatf("%z", 12'b1010_0101_zx10);
     len_z = s.len();
     z0 = s.getc(0); z4 = s.getc(4); z5 = s.getc(5);
@@ -124,10 +125,10 @@ fn unformatted_u_and_z_dumps_produce_word_padded_byte_streams() {
     assert_eq!(u(&sim, "b1"), 0x42);
     assert_eq!(u(&sim, "b2"), 0x41);
     assert_eq!(u(&sim, "b3"), 0x00, "trailing pad NUL is content");
-    assert_eq!(u(&sim, "len_z"), 8, "%z emits bval+aval words");
-    assert_eq!(u(&sim, "z0"), 0x0C, "bval word low byte (x/z mask)");
-    assert_eq!(u(&sim, "z4"), 0x56, "aval word low byte");
-    assert_eq!(u(&sim, "z5"), 0x0A, "aval word high byte");
+    assert_eq!(u(&sim, "len_z"), 8, "%z emits aval+bval words");
+    assert_eq!(u(&sim, "z0"), 0x56, "aval word low byte");
+    assert_eq!(u(&sim, "z4"), 0x0C, "bval word low byte (x/z mask)");
+    assert_eq!(u(&sim, "z5"), 0x00, "bval word high byte");
 }
 
 #[test]

@@ -106,6 +106,7 @@ mod format_unknown_spec_no_eval;
 mod p_format_aggregates_566;
 
 mod format_backslash_literal;
+mod scan_binary_and_eof;
 mod scan_zero_width;
 mod review_vpi_scoped_callee_deposit;
 mod vpi_deferred_rw_writes;

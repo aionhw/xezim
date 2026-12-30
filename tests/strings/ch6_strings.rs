@@ -170,7 +170,7 @@ endmodule
             "MOD:helloworld:0:AB:pq:GH:mn:nbok:1",
             "FN:ab:IJ:xy:cd",
             "BC:ab|AB||helloworld|CD|XX|tu|EF",
-            "UZ:4:00:00:4:5:4",
+            "UZ:4:00:00:8:5:4",
         ]
     );
 }

@@ -144,6 +144,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — `$fseek` honors a signed offset from the current
   position or EOF and returns -1 on error; `$ftell` on a closed or bad
   descriptor returns -1 with `$ferror` reporting the cause (§21.3.5).
+- **Correctness** — `%u`/`%z` scan unformatted binary/vecval data in
+  `$fscanf`/`$sscanf`; `$sscanf` returns -1 on empty or x/z-bearing
+  input and accepts an unpacked byte-array source (§21.3.4.3). `%z`
+  writes each vecval word aval-first, as `s_vpi_vecval` lays it out
+  (§21.2.1.2, §38.15).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs

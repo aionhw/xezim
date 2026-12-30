@@ -7153,22 +7153,10 @@ impl Simulator {
                 Value::from_u64(if count <= 1 { 1 } else { 0 }, 1)
             }
             "$sscanf" => {
-                // §21.3.4 — full conversion walk, not just a lone %d.
-                if args.len() >= 2 {
-                    let src_str = if let ExprKind::StringLiteral(t) = &args[0].kind {
-                        t.clone()
-                    } else {
-                        self.eval_expr(&args[0]).to_sv_string()
-                    };
-                    let fmt = if let ExprKind::StringLiteral(f) = &args[1].kind {
-                        f.clone()
-                    } else {
-                        self.eval_expr(&args[1]).to_sv_string()
-                    };
-                    let n = self.sv_sscanf(&src_str, &fmt, &args[2..]);
-                    return Value::from_u64(n as u64, 32);
-                }
-                Value::zero(32)
+                let n = self.sscanf_impl(args);
+                let mut v = Value::from_u64(n as u32 as u64, 32);
+                v.is_signed = true;
+                v
             }
             // §20.14 (#1839): `$countdrivers(net, …)` inspects the net's
             // resolved drivers (continuous assigns + `$__wres*` trees +
