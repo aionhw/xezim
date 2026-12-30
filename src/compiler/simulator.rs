@@ -388,7 +388,9 @@ thread_local! {}
 // 5f8a: lexical clocks, member events, queue concatenation and scoped ref calls.
 // 5f8b: an increment or decrement statement on a function's own local is pure (§11.4.2), so
 // such a function inlines.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8b;
+// 5f8c: a scalar-returning function over unpacked-struct formals or locals inlines over their
+// members, a pure struct-returning call as its actual passed member by member (§7.2, §13.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8c;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

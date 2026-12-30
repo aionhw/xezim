@@ -12,6 +12,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   use the current array bounds, even when another function uses the same
   name for a smaller array (#3071). Regenerate checkpoints from older builds.
 
+- **Performance** — A function that counts with `n++` (or updates a local
+  with an assignment expression statement) inlines as `n = n + 1` does, so
+  a nettype resolution function written that way compiles (§6.6.7,
+  §11.4.2). A function returning a scalar from unpacked-struct formals or
+  locals inlines over their members, including when its actual is a call
+  to a pure function returning the struct (§7.2, §13.5).
+
 - **Performance** — Method compilation shares class hierarchy and string return
   information, borrows package enum constants and resolves static receivers on
   demand. Names that cannot match an interface alias bypass its lookup cache.
