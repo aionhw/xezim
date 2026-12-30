@@ -2120,6 +2120,7 @@ impl Simulator {
             && self.pending_reactive.is_empty()
             && self.nba_region_waiters.is_empty()
             && (self.monitor_paused || self.monitor.is_none())
+            && self.fmonitors.is_empty()
             && self.pending_strobes.is_empty()
             && (!self.vcd_enabled || self.vcd_writer.is_none() || self.vcd_limit_hit)
             && self.xtrace_writer.is_none()
