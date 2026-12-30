@@ -108,10 +108,10 @@ Insn::Resize(reg, width) => {
     }
 }
 Insn::Add(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].add(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_add(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::Sub(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].sub(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_sub(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::Mul(d, l, r) => {
     $r[*d as usize] = $r[*l as usize].mul(&$r[*r as usize]);
@@ -123,33 +123,31 @@ Insn::Mod(d, l, r) => {
     $r[*d as usize] = $r[*l as usize].modulo(&$r[*r as usize]);
 }
 Insn::BitAnd(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].bitwise_and(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_bitand(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::BitOr(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].bitwise_or(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_bitor(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::BitXor(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].bitwise_xor(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_bitxor(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::BitXnor(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize]
-        .bitwise_xor(&$r[*r as usize])
-        .bitwise_not();
+    $r[*d as usize] = vm_exec_bitxnor(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::LogAnd(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].logic_and(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_logic_and(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::LogOr(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].logic_or(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_logic_or(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::Eq(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].is_equal(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_eq(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::Neq(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].is_not_equal(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_neq(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::CaseEq(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].case_eq(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_case_eq(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::CaseLut(b_case_lut) => {
     let (d, src, lut) = (&b_case_lut.dest, &b_case_lut.base, b_case_lut);
@@ -163,23 +161,23 @@ Insn::CaseLut(b_case_lut) => {
     $r[*d as usize].copy_from(src);
 }
 Insn::BinOpConstAdd2(a) => {
-    $r[a.d1 as usize] = $r[a.s1 as usize].add(&a.k1);
-    $r[a.d2 as usize] = $r[a.s2 as usize].add(&a.k2);
+    $r[a.d1 as usize] = vm_exec_add(&$r[a.s1 as usize], &a.k1);
+    $r[a.d2 as usize] = vm_exec_add(&$r[a.s2 as usize], &a.k2);
 }
 Insn::BinOpConst(b_bin_op_const) => {
     let (d, s, k, kind) = (&b_bin_op_const.dest, &b_bin_op_const.src, &b_bin_op_const.val, &b_bin_op_const.kind);
     use super::bytecode::BinOpConstKind as K;
     let (d, s) = (*d as usize, *s as usize);
-    match kind {
-        K::Add => $r[d] = $r[s].add(&**k),
-        K::Eq => $r[d] = $r[s].is_equal(&**k),
-        K::CaseEq => $r[d] = $r[s].case_eq(&**k),
-        K::Xor => $r[d] = $r[s].bitwise_xor(&**k),
-        K::And => $r[d] = $r[s].bitwise_and(&**k),
-        K::Or => $r[d] = $r[s].bitwise_or(&**k),
-        K::Mul => $r[d] = $r[s].mul(&**k),
-        K::Sub => $r[d] = $r[s].sub(&**k),
-    }
+    $r[d] = match kind {
+        K::Add => vm_exec_add(&$r[s], &**k),
+        K::Eq => vm_exec_eq(&$r[s], &**k),
+        K::CaseEq => vm_exec_case_eq(&$r[s], &**k),
+        K::Xor => $r[s].bitwise_xor(&**k),
+        K::And => $r[s].bitwise_and(&**k),
+        K::Or => $r[s].bitwise_or(&**k),
+        K::Mul => $r[s].mul(&**k),
+        K::Sub => $r[s].sub(&**k),
+    };
 }
 Insn::CasezEq(d, l, r) => {
     $r[*d as usize] = $r[*l as usize].casez_eq(&$r[*r as usize]);
@@ -188,17 +186,16 @@ Insn::CasexEq(d, l, r) => {
     $r[*d as usize] = $r[*l as usize].casex_eq(&$r[*r as usize]);
 }
 Insn::Lt(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].less_than(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_lt(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::Leq(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].less_equal(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_leq(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::Gt(d, l, r) => {
-    $r[*d as usize] = $r[*l as usize].greater_than(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_gt(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::Geq(d, l, r) => {
-    $r[*d as usize] =
-        $r[*l as usize].greater_equal(&$r[*r as usize]);
+    $r[*d as usize] = vm_exec_geq(&$r[*l as usize], &$r[*r as usize]);
 }
 Insn::Shl(d, l, r) => {
     $r[*d as usize] = $r[*l as usize].shift_left(&$r[*r as usize]);
@@ -211,10 +208,10 @@ Insn::AShr(d, l, r) => {
         $r[*l as usize].arith_shift_right(&$r[*r as usize]);
 }
 Insn::BitNot(d, s) => {
-    $r[*d as usize] = $r[*s as usize].bitwise_not();
+    $r[*d as usize] = vm_exec_bitnot(&$r[*s as usize]);
 }
 Insn::LogNot(d, s) => {
-    $r[*d as usize] = $r[*s as usize].logic_not();
+    $r[*d as usize] = vm_exec_logic_not(&$r[*s as usize]);
 }
 Insn::Negate(d, s) => {
     $r[*d as usize] = Self::negate_value(&$r[*s as usize]);
@@ -3984,17 +3981,11 @@ impl Simulator {
                 }
                 Insn::Add(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_add_sub(&self.vm_regs[l], &self.vm_regs[r], false) {
-                        Some((v, x, w, s)) => vm_store(&mut self.vm_regs[d], v, x, w, s),
-                        None => self.vm_regs[d] = self.vm_regs[l].add(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_add(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::Sub(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_add_sub(&self.vm_regs[l], &self.vm_regs[r], true) {
-                        Some((v, x, w, s)) => vm_store(&mut self.vm_regs[d], v, x, w, s),
-                        None => self.vm_regs[d] = self.vm_regs[l].sub(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_sub(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::Mul(d, l, r) => {
                     self.vm_regs[*d as usize] =
@@ -4010,69 +4001,39 @@ impl Simulator {
                 }
                 Insn::BitAnd(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_bitand(&self.vm_regs[l], &self.vm_regs[r]) {
-                        Some((v, x, w, s)) => vm_store(&mut self.vm_regs[d], v, x, w, s),
-                        None => self.vm_regs[d] = self.vm_regs[l].bitwise_and(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_bitand(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::BitOr(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_bitor(&self.vm_regs[l], &self.vm_regs[r]) {
-                        Some((v, x, w, s)) => vm_store(&mut self.vm_regs[d], v, x, w, s),
-                        None => self.vm_regs[d] = self.vm_regs[l].bitwise_or(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_bitor(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::BitXor(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_bitxor(&self.vm_regs[l], &self.vm_regs[r]) {
-                        Some((v, x, w, s)) => vm_store(&mut self.vm_regs[d], v, x, w, s),
-                        None => self.vm_regs[d] = self.vm_regs[l].bitwise_xor(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_bitxor(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::BitXnor(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_bitxnor(&self.vm_regs[l], &self.vm_regs[r]) {
-                        Some((v, x, w, s)) => vm_store(&mut self.vm_regs[d], v, x, w, s),
-                        None => {
-                            self.vm_regs[d] =
-                                self.vm_regs[l].bitwise_xor(&self.vm_regs[r]).bitwise_not()
-                        }
-                    }
+                    self.vm_regs[d] = vm_exec_bitxnor(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::LogAnd(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_logic2(&self.vm_regs[l], &self.vm_regs[r], false) {
-                        Some((v, x)) => vm_store(&mut self.vm_regs[d], v, x, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[l].logic_and(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_logic_and(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::LogOr(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_logic2(&self.vm_regs[l], &self.vm_regs[r], true) {
-                        Some((v, x)) => vm_store(&mut self.vm_regs[d], v, x, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[l].logic_or(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_logic_or(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::Eq(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_is_equal(&self.vm_regs[l], &self.vm_regs[r]) {
-                        Some(e) => vm_store(&mut self.vm_regs[d], e as u64, 0, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[l].is_equal(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_eq(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::Neq(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_is_equal(&self.vm_regs[l], &self.vm_regs[r]) {
-                        Some(e) => vm_store(&mut self.vm_regs[d], !e as u64, 0, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[l].is_not_equal(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_neq(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::CaseEq(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_case_eq(&self.vm_regs[l], &self.vm_regs[r]) {
-                        Some(e) => vm_store(&mut self.vm_regs[d], e as u64, 0, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[l].case_eq(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_case_eq(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 // Fused `LoadConst` + binop. Character-for-character the
                 // `Add`/`Eq`/`CaseEq` arms above with `&self.vm_regs[r]`
@@ -4082,48 +4043,31 @@ impl Simulator {
                 // `vm_*` fast helper, same `Value` fallback, so the 4-state,
                 // signedness and §5.7.1 `is_fill` rules cannot drift.
                 Insn::BinOpConstAdd2(a) => {
-                    // Each half runs EXACTLY the K::Add path below — same
-                    // vm_add_sub fast helper, same Value fallback — so the
-                    // superinstruction cannot drift from the pair it merged.
-                    match vm_add_sub(&self.vm_regs[a.s1 as usize], &a.k1, false) {
-                        Some((v, x, w, sg)) => {
-                            vm_store(&mut self.vm_regs[a.d1 as usize], v, x, w, sg)
-                        }
-                        None => {
-                            self.vm_regs[a.d1 as usize] = self.vm_regs[a.s1 as usize].add(&a.k1)
-                        }
-                    }
-                    match vm_add_sub(&self.vm_regs[a.s2 as usize], &a.k2, false) {
-                        Some((v, x, w, sg)) => {
-                            vm_store(&mut self.vm_regs[a.d2 as usize], v, x, w, sg)
-                        }
-                        None => {
-                            self.vm_regs[a.d2 as usize] = self.vm_regs[a.s2 as usize].add(&a.k2)
-                        }
-                    }
+                    // Each half runs EXACTLY the shared `vm_exec_add` kernel —
+                    // same vm_add_sub fast helper, same Value fallback — so
+                    // the superinstruction cannot drift from the pair it
+                    // merged (and stays in lockstep with the reg-reg Add arm).
+                    self.vm_regs[a.d1 as usize] =
+                        vm_exec_add(&self.vm_regs[a.s1 as usize], &a.k1);
+                    self.vm_regs[a.d2 as usize] =
+                        vm_exec_add(&self.vm_regs[a.s2 as usize], &a.k2);
                 }
                 Insn::BinOpConst(b_bin_op_const1) => {let (d, s, k, kind) = (&b_bin_op_const1.dest, &b_bin_op_const1.src, &b_bin_op_const1.val, &b_bin_op_const1.kind);
                     use super::bytecode::BinOpConstKind as K;
                     let (d, s) = (*d as usize, *s as usize);
-                    match kind {
-                        K::Add => match vm_add_sub(&self.vm_regs[s], &**k, false) {
-                            Some((v, x, w, sg)) => vm_store(&mut self.vm_regs[d], v, x, w, sg),
-                            None => self.vm_regs[d] = self.vm_regs[s].add(&**k),
-                        },
-                        K::Eq => match vm_is_equal(&self.vm_regs[s], &**k) {
-                            Some(e) => vm_store(&mut self.vm_regs[d], e as u64, 0, 1, false),
-                            None => self.vm_regs[d] = self.vm_regs[s].is_equal(&**k),
-                        },
-                        K::CaseEq => match vm_case_eq(&self.vm_regs[s], &**k) {
-                            Some(e) => vm_store(&mut self.vm_regs[d], e as u64, 0, 1, false),
-                            None => self.vm_regs[d] = self.vm_regs[s].case_eq(&**k),
-                        },
-                        K::Xor => self.vm_regs[d] = self.vm_regs[s].bitwise_xor(&**k),
-                        K::And => self.vm_regs[d] = self.vm_regs[s].bitwise_and(&**k),
-                        K::Or => self.vm_regs[d] = self.vm_regs[s].bitwise_or(&**k),
-                        K::Mul => self.vm_regs[d] = self.vm_regs[s].mul(&**k),
-                        K::Sub => self.vm_regs[d] = self.vm_regs[s].sub(&**k),
-                    }
+                    // All of these route through the same shared `vm_exec_*`
+                    // kernels as the reg-reg arms, so the LoadConst-fused
+                    // form cannot drift from the pair it merged.
+                    self.vm_regs[d] = match kind {
+                        K::Add => vm_exec_add(&self.vm_regs[s], &**k),
+                        K::Eq => vm_exec_eq(&self.vm_regs[s], &**k),
+                        K::CaseEq => vm_exec_case_eq(&self.vm_regs[s], &**k),
+                        K::Xor => self.vm_regs[s].bitwise_xor(&**k),
+                        K::And => self.vm_regs[s].bitwise_and(&**k),
+                        K::Or => self.vm_regs[s].bitwise_or(&**k),
+                        K::Mul => self.vm_regs[s].mul(&**k),
+                        K::Sub => self.vm_regs[s].sub(&**k),
+                    };
                 }
                 Insn::CasezEq(d, l, r) => {
                     self.vm_regs[*d as usize] =
@@ -4135,33 +4079,21 @@ impl Simulator {
                 }
                 Insn::Lt(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_less(&self.vm_regs[l], &self.vm_regs[r], false) {
-                        Some((v, x)) => vm_store(&mut self.vm_regs[d], v, x, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[l].less_than(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_lt(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::Leq(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_less(&self.vm_regs[l], &self.vm_regs[r], true) {
-                        Some((v, x)) => vm_store(&mut self.vm_regs[d], v, x, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[l].less_equal(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_leq(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 // `greater_than`/`greater_equal` are `other.less_*(self)` —
                 // the operands swap, nothing else.
                 Insn::Gt(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_less(&self.vm_regs[r], &self.vm_regs[l], false) {
-                        Some((v, x)) => vm_store(&mut self.vm_regs[d], v, x, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[l].greater_than(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_gt(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::Geq(d, l, r) => {
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
-                    match vm_less(&self.vm_regs[r], &self.vm_regs[l], true) {
-                        Some((v, x)) => vm_store(&mut self.vm_regs[d], v, x, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[l].greater_equal(&self.vm_regs[r]),
-                    }
+                    self.vm_regs[d] = vm_exec_geq(&self.vm_regs[l], &self.vm_regs[r]);
                 }
                 Insn::Shl(d, l, r) => {
                     self.vm_regs[*d as usize] =
@@ -4177,17 +4109,11 @@ impl Simulator {
                 }
                 Insn::BitNot(d, s) => {
                     let (d, s) = (*d as usize, *s as usize);
-                    match vm_bitnot(&self.vm_regs[s]) {
-                        Some((v, x, w, sg)) => vm_store(&mut self.vm_regs[d], v, x, w, sg),
-                        None => self.vm_regs[d] = self.vm_regs[s].bitwise_not(),
-                    }
+                    self.vm_regs[d] = vm_exec_bitnot(&self.vm_regs[s]);
                 }
                 Insn::LogNot(d, s) => {
                     let (d, s) = (*d as usize, *s as usize);
-                    match vm_logic_not(&self.vm_regs[s]) {
-                        Some((v, x)) => vm_store(&mut self.vm_regs[d], v, x, 1, false),
-                        None => self.vm_regs[d] = self.vm_regs[s].logic_not(),
-                    }
+                    self.vm_regs[d] = vm_exec_logic_not(&self.vm_regs[s]);
                 }
                 Insn::Negate(d, s) => {
                     self.vm_regs[*d as usize] = Self::negate_value(&self.vm_regs[*s as usize]);
