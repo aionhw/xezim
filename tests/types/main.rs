@@ -610,3 +610,5 @@ mod member_chain_width;
 mod frame_names_hide_signals;
 mod typedef_struct_array_patterns;
 mod type_operator_equality;
+
+mod declaration_and_selects;

@@ -1024,3 +1024,5 @@ mod struct_pattern_args;
 mod struct_row_writes;
 mod typedef_array_formals;
 mod local_struct_hides_collection;
+
+mod declaration_and_selects;

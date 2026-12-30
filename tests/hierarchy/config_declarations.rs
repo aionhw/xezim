@@ -148,3 +148,46 @@ fn another_library_is_an_error() {
     assert!(!ok, "{text}");
     assert!(text.contains("library 'lib1' is not known"), "{text}");
 }
+
+/// §33.4.1.6 (core #734).
+#[test]
+fn instance_rule_preserves_sibling_descendants() {
+    let source = r#"
+module leaf; initial $display("T|%m leaf"); endmodule
+module leaf2; initial $display("T|%m leaf2"); endmodule
+module mid; leaf l(); endmodule
+module wrap; mid u(); endmodule
+module top; wrap a(); wrap b(); endmodule
+config cfg; design top; instance top.a.u.l use leaf2; endconfig
+"#;
+    let (ok, lines, text) = run("instance_rule_preserves_sibling_descendants", "cfg", &[("top.sv", source)]);
+    assert!(ok, "{text}");
+    assert_eq!(lines, ["top.a.u.l leaf2", "top.b.u.l leaf"]);
+}
+
+/// §33.4.1.6 (core #735).
+#[test]
+fn use_clause_supplies_missing_definition() {
+    let source = r#"
+module alt; initial $display("T|%m alt"); endmodule
+module top; absent u(); endmodule
+config cfg; design top; instance top.u use alt; endconfig
+"#;
+    let (ok, lines, text) = run("use_clause_supplies_missing_definition", "cfg", &[("top.sv", source)]);
+    assert!(ok, "{text}");
+    assert_eq!(lines, ["top.u alt"]);
+}
+
+/// §33.4.1.1. Invalid libraries are diagnosed in stable name order.
+#[test]
+fn deterministic_config_error() {
+    let source = r#"
+module top; endmodule
+config cfg; design top; endconfig
+config c1; design l1.top; endconfig
+config c2; design l2.top; endconfig
+config c3; design l3.top; endconfig
+"#;
+    let (ok, _, text) = run("ordered", "cfg", &[("cfg.sv", source)]);
+    assert!(!ok && text.contains("configuration 'c1': library 'l1'"), "{text}");
+}

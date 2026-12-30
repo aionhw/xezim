@@ -850,7 +850,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// signal of its own, so a select into one of its elements (`b[i][j]`,
     /// `b[i][3:2]` of `byte b [0:1]`) takes the mark of its elements. The
     /// register returned is the one to store.
-    fn two_state_select_value(&mut self, lhs: &Expression, val_reg: RegId) -> RegId {
+    pub(super) fn two_state_select_value(&mut self, lhs: &Expression, val_reg: RegId) -> RegId {
         let Some(marks) = self.signal_two_state else {
             return val_reg;
         };

@@ -388,7 +388,8 @@ thread_local! {}
 // 5f8a: lexical clocks, member events, queue concatenation and scoped ref calls.
 // 5f8c: array formals, static collections, process loops, packed member
 // selects and type-reference comparisons share a new compiler revision.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8c;
+// 5f8d: method signal ranges and unpacked collection element types.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8d;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

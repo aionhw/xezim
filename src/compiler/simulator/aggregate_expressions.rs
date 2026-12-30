@@ -3424,7 +3424,9 @@ impl Simulator {
         if let Some(key) = self.packed_local_static_key(name) {
             return self.static_local_vars.get(&key).cloned();
         }
-        self.get_local_or_signal(name)
+        // §13.5.2: a selected read can take this path before the
+        // ordinary alias redirect. Read the actual, not the copy-in slot.
+        self.ref_alias_base_value(name).or_else(|| self.get_local_or_signal(name))
     }
 
     fn invalid_packed_access_val(&self, access: &DeclaredPackedAccess) -> Value {

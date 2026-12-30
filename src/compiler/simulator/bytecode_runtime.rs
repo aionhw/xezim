@@ -305,6 +305,7 @@ Insn::Replicate(d, s, n) => {
         // of the operands." `{1{x}}` is still a concatenation, so it
         // must not hand the operand's sign flag through.
         let mut result = val;
+        result.is_fill = false;
         result.is_signed = false;
         $r[*d as usize] = result;
     } else {
@@ -4371,6 +4372,7 @@ impl Simulator {
                         // must not hand the operand's sign flag through.
                         let v = self.vm_regs[s].clone();
                         let mut result = v;
+                        result.is_fill = false;
                         result.is_signed = false;
                         self.vm_regs[d] = result;
                     } else {

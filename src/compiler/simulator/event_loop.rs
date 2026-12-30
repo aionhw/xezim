@@ -3618,6 +3618,9 @@ impl Simulator {
                 // has reached the cap, whatever time its last event ran at,
                 // as `run <t>` does. A run with nothing left keeps its time.
                 if !self.finished && scheduled_time.is_some() && self.time < self.max_time {
+                    // §21.7.3: timestamp port changes in the slot that
+                    // produced them before advancing over an idle interval.
+                    self.dump_slot_end();
                     self.set_sim_time(self.max_time);
                 }
                 break;

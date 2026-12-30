@@ -236,6 +236,13 @@ impl<'a> BytecodeCompiler<'a> {
         {
             self.emit(Insn::SetSigned(result));
         }
+        // §11.5.1: invalid bits of a two-state select read as zero,
+        // including the missing portion of a partially valid range.
+        let result = if matches!(expr.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_)) {
+            self.two_state_select_value(expr, result)
+        } else {
+            result
+        };
         let propagates = matches!(
             expr.kind,
             ExprKind::Binary { .. }
@@ -2380,6 +2387,11 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let idx = self.compile_expr(index, 0)?;
                 let idx = match sel_dim {
+                    Some(d) if d.0.min(d.1) < 0 && self.lrm_self_width(index) > 32 => {
+                        // §7.4.1: a wide signed index requires a signed
+                        // label offset of the same width.
+                        self.emit_packed_elem_offset(Some(d), index, idx, 1)
+                    }
                     Some(d) => {
                         let idx = self.widen_part_select_base(index, idx);
                         self.emit_packed_slot_index(Some(d), idx)
@@ -3373,6 +3385,13 @@ impl<'a> BytecodeCompiler<'a> {
                     // §6.24.1, §6.12.1: `longint'(r)` rounds a real operand.
                     self.emit_real_to_int_fit(r, inner, w);
                     self.emit(Insn::Resize(r, w));
+                    // §5.7.1: a one-bit cast gives the operand a fixed
+                    // width even if it came from an unbased fill literal.
+                    let r = if w == 1 {
+                        let fixed = self.alloc_reg();
+                        self.emit(Insn::Replicate(fixed, r, 1));
+                        fixed
+                    } else { r };
                     // §6.24.1: the cast value is what a variable of the
                     // target type holds, so a 2-state target (`int'`,
                     // `bit [7:0]'`) maps x/z bits to 0.

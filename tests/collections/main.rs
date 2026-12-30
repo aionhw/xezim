@@ -299,3 +299,5 @@ mod queue_of_queues_concat;
 mod three_level_member_patterns;
 mod queue_of_struct_arrays;
 mod dynamic_to_fixed_row;
+
+mod declaration_and_selects;

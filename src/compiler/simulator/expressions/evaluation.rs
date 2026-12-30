@@ -333,6 +333,48 @@ impl Simulator {
         ctx_width: u32,
         unsigned_context: bool,
     ) -> Value {
+        // §26.3: preserve the owner and packed shape before the
+        // package-variable rewrite strips a scope from a select.
+        if !self.module.packages.is_empty() {
+            let base = match &expr.kind {
+                ExprKind::Index { expr, .. } => Some(expr.as_ref()),
+                ExprKind::RangeSelect(range) => Some(range.expr.as_ref()),
+                _ => None,
+            };
+            if let Some(base) = base {
+                let key = match &base.kind {
+                    ExprKind::MemberAccess(m) if m.scoped => Self::expr_scoped_chain_key(base),
+                    ExprKind::Ident(h) if h.path.len() == 2 && h.path[1].scoped =>
+                        Some(format!("{}::{}", h.path[0].name.name, h.path[1].name.name)),
+                    _ => None,
+                };
+                if let Some(key) = key
+                    && let Some((pkg, leaf)) = key.split_once("::")
+                    && self.module.packages.contains(pkg)
+                    && let Some(value) = self.module.parameters.get(&key).cloned()
+                    && self.pkg_qual_collection_key(pkg, leaf).is_none()
+                {
+                    let dims = self.module.packed_full_dims.get(&key).map(|d| d.to_vec())
+                        .or_else(|| self.module.param_decl_types.get(&key)
+                            .and_then(|dt| self.packed_select_dims(dt, value.width)))
+                        .unwrap_or_else(|| vec![(i64::from(value.width) - 1, 0)]);
+                    let sel = match &expr.kind {
+                        ExprKind::Index { index, .. } => MemberSel::Index(
+                            self.eval_expr(index).to_i64().unwrap_or(i64::MAX)),
+                        ExprKind::RangeSelect(r) => MemberSel::Range {
+                            kind: r.kind,
+                            l: self.eval_expr(&r.left).to_i64().unwrap_or(i64::MAX),
+                            r: self.eval_expr(&r.right).to_i64().unwrap_or(i64::MAX),
+                        },
+                        _ => unreachable!(),
+                    };
+                    if let Some((off, width)) = Self::packed_dims_slice(&dims, value.width, &[sel]) {
+                        return value.range_select((off + width - 1) as usize, off as usize);
+                    }
+                    return Value::new(self.infer_width(expr).max(1));
+                }
+            }
+        }
         // §14.3: an element of an unpacked-array clockvar (`cb.sig[i]`), or a
         // member of one, reads the element's sample (`tick_clocking_blocks`).
         if !self.clocking_array_leaves.is_empty() {

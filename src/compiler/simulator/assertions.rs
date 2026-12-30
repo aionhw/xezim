@@ -3898,6 +3898,44 @@ impl Simulator {
             .then_some((sample, false))
     }
 
+    /// §16.5.1, §25.9: the interface selected by a variable can change
+    /// during the Active region. Sample the member through the binding at
+    /// slot entry, and keep any part-select on the sampled value.
+    fn sva_sample_virtual_members(&self, expr: &mut Expression) {
+        match &mut expr.kind {
+            ExprKind::Ident(h) if h.path.len() == 2 && h.root.is_none()
+                && !h.path[1].scoped && h.path[0].selects.is_empty()
+                && self.module.var_decl_types.get(&h.path[0].name.name)
+                    .is_some_and(|ty| self.is_virtual_iface_type(ty)) =>
+            {
+                let key = format!("@sample_vif:{}:{}", h.path[0].name.name, h.path[1].name.name);
+                let mut base = Self::flat_name_ident(key, expr.span);
+                for index in &h.path[1].selects {
+                    base = Expression::new(ExprKind::Index {
+                        expr: Box::new(base), index: Box::new(index.clone()),
+                    }, expr.span);
+                }
+                *expr = base;
+            }
+            ExprKind::Binary { op, left, right } => {
+                // A disable guard uses live values.
+                if !matches!(op, crate::ast::expr::BinaryOp::SvaDisableIff) {
+                    self.sva_sample_virtual_members(left);
+                }
+                self.sva_sample_virtual_members(right);
+            }
+            ExprKind::RangeSelect(r) => self.sva_sample_virtual_members(&mut r.expr),
+            ExprKind::Index { expr, .. } | ExprKind::Paren(expr)
+            | ExprKind::Unary { operand: expr, .. } => self.sva_sample_virtual_members(expr),
+            ExprKind::Conditional { condition, then_expr, else_expr } => {
+                self.sva_sample_virtual_members(condition);
+                self.sva_sample_virtual_members(then_expr);
+                self.sva_sample_virtual_members(else_expr);
+            }
+            _ => {}
+        }
+    }
+
     /// Replace each clocking input `e` reads whole by its hidden sample. A
     /// select or a member of one stays as written: it is read from the
     /// block's last samples.
@@ -4002,6 +4040,8 @@ impl Simulator {
         // Named sequence / property instances INSIDE the body (`a |=> s`)
         // expand here, once.
         let mut body_expanded = self.sva_expand_named(&body, 0);
+        self.sva_sample_virtual_members(&mut body_expanded);
+        self.sva_sample_clockvars(&mut body_expanded);
         self.sva_fold_scopes(&mut body_expanded);
         // §16.9.11 / §16.13.5: the end-point sites of the sequence
         // instances whose `triggered` or `matched` the body reads are
@@ -5875,6 +5915,14 @@ impl Simulator {
     /// queue. A static property is no signal, so its Preponed sample is kept
     /// under that name in `sva_preponed_names`.
     pub(super) fn sampled_static_names(&self, e: &Expression, out: &mut Vec<String>) {
+        super::elaborate::for_each_sub_expr(e, &mut |x| {
+            if let ExprKind::Ident(h) = &x.kind
+                && let Some(seg) = h.path.first()
+                && seg.name.name.starts_with("@sample_vif:")
+            {
+                out.push(seg.name.name.clone());
+            }
+        });
         if self.class_member_names().static_or_param.is_empty() {
             return;
         }
@@ -5982,6 +6030,11 @@ impl Simulator {
     /// The value now of `name`, a name `sva_preponed_names` holds: a static
     /// class property's storage key or a collection element.
     pub(super) fn sampled_name_value(&mut self, name: &str) -> Option<Value> {
+        if let Some(path) = name.strip_prefix("@sample_vif:") {
+            let (var, member) = path.split_once(':')?;
+            let instance = self.iface_alias_for(var)?;
+            return self.get_signal_value_by_name(&format!("{instance}.{member}"));
+        }
         if !name.ends_with(']')
             && let Some((cls, prop)) = name.rsplit_once("::")
         {
@@ -6844,7 +6897,15 @@ impl Simulator {
         h: &HierarchicalIdentifier,
         span: Span,
     ) -> Option<Expression> {
+        // §8.23, §14.13: a qualified property or clockvar cannot
+        // be replaced by a module signal with the same last component.
+        if h.path.iter().any(|s| s.scoped) {
+            return None;
+        }
         let name = self.resolve_hier_name(h).into_owned();
+        if h.path.len() > 1 && !name.contains('.') {
+            return None;
+        }
         let &id = self.signal_name_to_id.get(name.as_str())?;
         if self.has_array_entry(&name)
             || self.has_array_2d_or_nd(&name)

@@ -3401,6 +3401,13 @@ impl Simulator {
                             })
                             .cloned();
                         let su = su.or_else(|| ret_bound_su.clone());
+                        // §13.4.1: the implicit result also needs the packed
+                        // layout for reads and writes through member names.
+                        if su.is_none() && self.packed_struct_formal_width(&f.return_type).is_some() {
+                            self.register_method_formal_type_metadata(
+                                handle, cname, rn, &f.return_type, true,
+                            );
+                        }
                         if let Some(su) = su {
                             // §13.4.1: and the return variable is a variable
                             // of that type, so a whole-struct assignment to
@@ -4285,6 +4292,21 @@ impl Simulator {
                             || super::elaborate::is_type_signed(&f.return_type),
                             |r| r.signed,
                         );
+                    }
+                }
+                // §13.4.1: a typedef of an integer has the same signing
+                // as the underlying type. Unresolved handle types pass through.
+                if !ret.is_real && !ret_is_string && dyn_ret_type.is_none()
+                    && let ClassMethodKind::Function(f) = &method.kind
+                    && let DataType::TypeReference { name, dimensions, .. } = &f.return_type
+                    && dimensions.is_empty()
+                {
+                    let base = if name.has_scope() { None } else {
+                        self.class_local_typedef(&cname, &name.name.name)
+                    }.unwrap_or(&f.return_type);
+                    let ty = super::elaborate::resolve_typedef_chain(base, self.method_typedef_types());
+                    if matches!(ty, DataType::IntegerVector { .. } | DataType::IntegerAtom { .. }) {
+                        ret.is_signed = super::elaborate::is_type_signed(ty);
                     }
                 }
                 ret = Self::ret_two_state(ret, ret_conv);

@@ -515,3 +515,5 @@ mod vif_arrays_and_nonblocking;
 mod struct_member_read_deps;
 mod sampled_own_clock;
 mod default_disable_nested;
+
+mod declaration_and_selects;

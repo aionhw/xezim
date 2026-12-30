@@ -579,7 +579,22 @@ impl Simulator {
                     .and_then(|name| def.ports.iter().position(|p| p.name.name == name))
                     .and_then(|i| args.get(i))
                     .unwrap_or(set);
-                let values = self.unpacked_item_values(actual).unwrap_or_default();
+                let values = if let Some((array, method, filter, iterator)) = self.locator_call(actual) {
+                    // §19.5.1.2: snapshot an array locator result when
+                    // constructing the group, including a bare q.unique.
+                    let picks = self.locator_indices_named(
+                        &array, &method, filter.as_ref(), iterator.as_deref(),
+                    );
+                    let tmp = self.materialize_locator_temp(&array, &method, &picks);
+                    let values = (0..picks.len())
+                        .filter_map(|i| self.get_signal_value_by_name(&format!("{tmp}[{i}]")))
+                        .collect();
+                    self.cleanup_dyn_storage(&tmp);
+                    self.cleanup_chained_locator_temps();
+                    values
+                } else {
+                    self.unpacked_item_values(actual).unwrap_or_default()
+                };
                 for value in values {
                     let mut value = value.resize_for_assign(width);
                     value.is_signed = signed;
