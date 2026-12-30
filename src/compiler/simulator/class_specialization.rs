@@ -4191,7 +4191,8 @@ impl Simulator {
             return None;
         }
         let k = self.spec_static_coll_key_in_class(name, ctx);
-        k.contains('#').then_some(k)
+        // §23.9: a struct the method declares hides the collection.
+        (k.contains('#') && !self.frame_struct_hides(name)).then_some(k)
     }
 
     /// Resolve a bare static-collection member `name` to its storage key,

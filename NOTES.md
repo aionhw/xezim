@@ -16,6 +16,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   queue, a dynamic or an associative array (`typedef int row_t [3];`) keeps
   its elements in every call (§6.18, §13.5). They read zero once the method
   had been compiled, after some 30 calls.
+- **Correctness** — A struct local or formal of a class method hides a
+  collection of its class with the same name (§23.9). In a parameterized
+  class, and when another class or the module had a collection of that name
+  too, writes to its members were lost and they read 0.
 - **Performance** — Method compilation shares class hierarchy and string return
   information, borrows package enum constants and resolves static receivers on
   demand. Names that cannot match an interface alias bypass its lookup cache.
