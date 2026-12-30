@@ -2264,19 +2264,23 @@ impl Simulator {
     ) {
         fn declared_once(sim: &Simulator, obj_class: &str, member: &str) -> bool {
             let mut count = 0;
-            let mut cur = Some(obj_class.to_string());
-            while let Some(cn) = cur {
-                let Some(cd) = sim.module.classes.get(&cn) else {
-                    break;
-                };
+            let mut cur = Some(obj_class);
+            // A derived-only property is not a legal super reference.
+            // Bound the walk even for a malformed inheritance cycle.
+            for depth in 0..=sim.module.classes.len() {
+                let Some(cn) = cur else { break };
+                let Some(cd) = sim.module.classes.get(cn) else { return false };
                 if cd.properties.contains_key(member)
                     || cd.properties.contains_key(&format!("{}::{}", cd.name, member))
                 {
+                    if depth == 0 || count != 0 {
+                        return false;
+                    }
                     count += 1;
                 }
-                cur = cd.extends.clone();
+                cur = cd.extends.as_deref();
             }
-            count == 1
+            cur.is_none() && count == 1
         }
         fn norm_expr(sim: &Simulator, obj_class: &str, e: &mut Expression) {
             // `super.member...` as a hierarchical identifier path.
