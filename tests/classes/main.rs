@@ -861,6 +861,7 @@ mod static_member_access;
 mod typed_new_legality;
 mod ch8_legality_checks;
 mod ch8_method_specifiers;
+mod ch8_C3_scoping;
 mod lrm_ch8_inheritance_ctor_cast;
 mod super_new_in_begin_block;
 mod lrm_ch8_encap_virtual_scope;

@@ -3924,6 +3924,17 @@ impl Simulator {
                         return v;
                     }
                 }
+                // §8.23: a nested class has direct access to static methods of
+                // its enclosing lexical class chain.
+                let mut enc = self.module.classes.get(&ctx).and_then(|cd| cd.enclosing.clone());
+                while let Some(outer) = enc {
+                    if self.is_static_method(&outer, name)
+                        && let Some(v) = self.exec_static_method(&outer, name, args)
+                    {
+                        return v;
+                    }
+                    enc = self.module.classes.get(&outer).and_then(|cd| cd.enclosing.clone());
+                }
             }
             // §26.3: `pkg::f(...)` — the parser flattens the scope chain, so it
             // arrives here as Ident([pkg, f]) and used to be resolved by the

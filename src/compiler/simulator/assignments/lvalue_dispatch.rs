@@ -1192,15 +1192,23 @@ impl Simulator {
                             return true;
                         }
                         // §8.25/§6.18: `alias_t::prop` through a typedef of a
-                        // specialization writes THAT specialization's cell,
-                        // the one its reads (and `C#(args)::prop`) name.
+                        // class or specialization writes THAT class or
+                        // specialization's cell, the one its reads (and
+                        // `C#(args)::prop`) name.
                         if !self.module.classes.contains_key(&cls)
+                            && !self
+                                .local_stack
+                                .last()
+                                .is_some_and(|m| m.contains_key(&cls))
                             && !self.signal_name_to_id.contains_key(cls.as_str())
-                            && let Some((base, sig)) = self.scope_prefix_spec(&cls)
+                            && self.class_member_names().scope_prefixes.contains(&cls)
+                            && let Some((base, sig)) = self.resolve_class_scope_prefix(&cls)
                         {
-                            let saved = self.current_spec.replace((base.clone(), sig));
+                            let saved = sig.map(|s| self.current_spec.replace((base.clone(), s)));
                             let ok = self.class_static_set(&base, &prop, val.clone());
-                            self.current_spec = saved;
+                            if let Some(prev) = saved {
+                                self.current_spec = prev;
+                            }
                             if ok {
                                 return true;
                             }
@@ -3514,7 +3522,8 @@ impl Simulator {
                         {
                             return true;
                         }
-                        // §8.25/§6.18: through a typedef of a specialization.
+                        // §8.25/§6.18: through a typedef of a class or
+                        // specialization.
                         if !self.module.classes.contains_key(&cls)
                             && !self
                                 .local_stack
@@ -3522,11 +3531,14 @@ impl Simulator {
                                 .is_some_and(|m| m.contains_key(&cls))
                             && !self.signal_name_to_id.contains_key(cls.as_str())
                             && !self.sig_contains_key(&cls)
-                            && let Some((base, sig)) = self.scope_prefix_spec(&cls)
+                            && self.class_member_names().scope_prefixes.contains(&cls)
+                            && let Some((base, sig)) = self.resolve_class_scope_prefix(&cls)
                         {
-                            let saved = self.current_spec.replace((base.clone(), sig));
+                            let saved = sig.map(|s| self.current_spec.replace((base.clone(), s)));
                             let ok = self.class_static_set(&base, &member.name, val.clone());
-                            self.current_spec = saved;
+                            if let Some(prev) = saved {
+                                self.current_spec = prev;
+                            }
                             if ok {
                                 return true;
                             }
