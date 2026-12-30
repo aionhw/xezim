@@ -127,3 +127,39 @@ endmodule
         "{out:?}"
     );
 }
+
+// #3071: a bare local name does not identify an array across activations.
+// Exercise both range directions, a shifted lower bound and hot calls.
+#[test]
+fn automatic_array_part_selects_use_current_bounds() {
+    let out = msgs(
+        r#"
+module top;
+  function automatic int small_array(int n);
+    logic [7:0] v [0:1];
+    v[1][4 +: 1] = 1;
+    return v[1][4] + n;
+  endfunction
+  function automatic int large_array(int n);
+    logic [4:0] v [3:0];
+    v[3][4:2] = n;
+    return v[3][4:2];
+  endfunction
+  function automatic int shifted_array(int n);
+    logic [7:0] v [4:7];
+    v[7][6 -: 3] = n;
+    return v[7][6:4];
+  endfunction
+  initial begin
+    for (int i = 0; i < 40; i++) begin
+      if (small_array(i) !== i + 1) $fatal(1, "small %0d", i);
+      if (large_array(i) !== (i & 7)) $fatal(1, "large %0d", i);
+      if (shifted_array(i) !== (i & 7)) $fatal(1, "shifted %0d", i);
+    end
+    $display("PASS");
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["PASS"]);
+}
