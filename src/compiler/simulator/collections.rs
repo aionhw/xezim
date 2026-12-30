@@ -2440,16 +2440,7 @@ impl Simulator {
             if !type_args.is_empty() {
                 return None;
             }
-            let synth = crate::ast::types::TypeName {
-                scopes: Vec::new(),
-                name: crate::ast::Identifier {
-                    name: tn.name.name.clone(),
-                    span: crate::ast::Span::dummy(),
-                },
-                span: crate::ast::Span::dummy(),
-                bound: Default::default(),
-            };
-            return self.resolve_typeref_class_name(&synth);
+            return self.resolve_typeref_class_name(tn);
         }
         None
     }
