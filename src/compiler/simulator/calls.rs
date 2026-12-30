@@ -1289,8 +1289,7 @@ impl Simulator {
                 };
                 let is_class_with_name_method = type_hint
                     .as_deref()
-                    .and_then(|tn| self.module.classes.get(tn))
-                    .is_some_and(|cd| cd.methods.contains_key("name"));
+                    .is_some_and(|tn| self.class_has_method(tn, "name"));
                 if !is_class_with_name_method {
                     let val = self.eval_expr(expr).to_u64().unwrap_or(0);
                     let keys = self.enum_receiver_keys(expr);
@@ -2633,8 +2632,7 @@ impl Simulator {
                     let hint = self.get_expr_type_name(&base_expr);
                     let is_class_name = hint
                         .as_deref()
-                        .and_then(|tn| self.module.classes.get(tn))
-                        .is_some_and(|cd| cd.methods.contains_key("name"));
+                        .is_some_and(|tn| self.class_has_method(tn, "name"));
                     if !is_class_name {
                         let val = self.eval_expr(&base_expr).to_u64().unwrap_or(0);
                         let keys = self.enum_receiver_keys(&base_expr);
