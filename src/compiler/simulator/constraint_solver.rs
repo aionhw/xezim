@@ -3770,6 +3770,26 @@ impl Simulator {
                 return !guard
                     || self.rand_item_accept(handle, constraint, rand_colls, fe_failed);
             }
+            // `cond -> consequent` inside a constraint block is one
+            // LogImplies expression, not an Implication item; its guard
+            // follows the same §18.5.13 ERROR rule.
+            ConstraintItem::Expr(e)
+                if matches!(
+                    &Self::unparen(e).kind,
+                    ExprKind::Binary {
+                        op: BinaryOp::LogImplies,
+                        ..
+                    }
+                ) =>
+            {
+                let ExprKind::Binary { left, .. } = &Self::unparen(e).kind else {
+                    unreachable!()
+                };
+                let Some(guard) = self.eval_constraint_guard(left) else {
+                    return false;
+                };
+                return !guard || self.check_constraint_item(handle, item);
+            }
             _ => {}
         }
         // Constraints over a rand COLLECTION (its `.size()`, its
