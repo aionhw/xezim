@@ -849,16 +849,21 @@ impl Simulator {
                 let _ = self.fseek_args_impl(args, name == "$rewind");
             }
             "$ungetc" => {
-                let ch = args
+                // §21.3.4.1 task form: same pushback as the function form,
+                // discarding its 0/EOF result.
+                let raw = args
                     .first()
-                    .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as u8)
+                    .map(|a| self.eval_expr(a).to_i64().unwrap_or(0))
                     .unwrap_or(0);
                 let fd = args
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                self.ungetc_buf.entry(fd).or_default().push(ch);
-                self.clear_file_error(fd);
+                if raw != -1 && self.file_handles.contains_key(&fd) {
+                    self.ungetc_buf.entry(fd).or_default().push(raw as u8);
+                    self.file_eof.remove(&fd);
+                    self.clear_file_error(fd);
+                }
             }
             // §21.3.4.3 task form: scan and assign, discarding the count.
             // Previously this form had no arm at all and silently did

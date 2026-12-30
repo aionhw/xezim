@@ -6197,18 +6197,25 @@ impl Simulator {
                 v
             }
             "$ungetc" => {
-                let ch = args
+                // IEEE 1800-2023 §21.3.4.1: $ungetc returns 0 on success
+                // and EOF (-1) on failure; unlike C ungetc it does not
+                // return the pushed-back character.
+                let raw = args
                     .first()
-                    .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as u8)
+                    .map(|a| self.eval_expr(a).to_i64().unwrap_or(0))
                     .unwrap_or(0);
                 let fd = args
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                self.ungetc_buf.entry(fd).or_default().push(ch);
-                self.file_eof.remove(&fd);
-                self.clear_file_error(fd);
-                Value::from_u64(ch as u64, 32)
+                if raw == -1 || !self.file_handles.contains_key(&fd) {
+                    Value::from_u64(u32::MAX as u64, 32)
+                } else {
+                    self.ungetc_buf.entry(fd).or_default().push(raw as u8);
+                    self.file_eof.remove(&fd);
+                    self.clear_file_error(fd);
+                    Value::zero(32)
+                }
             }
             "$fgets" => {
                 let fd = args

@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — `$ungetc` returns 0 on success and EOF (-1) on
+  failure (§21.3.4.1). It returned the pushed-back character, as C
+  `ungetc` does.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
