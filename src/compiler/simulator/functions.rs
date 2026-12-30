@@ -1659,7 +1659,7 @@ impl Simulator {
     }
 
     /// §6.18: the unpacked dimensions of the typedef `dt` names.
-    fn named_type_unpacked_dims(
+    pub(super) fn named_type_unpacked_dims(
         &self,
         dt: &DataType,
     ) -> Option<Vec<crate::ast::types::UnpackedDimension>> {

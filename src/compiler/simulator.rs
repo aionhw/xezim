@@ -386,7 +386,8 @@ thread_local! {}
 // (§23.3.3, §7.2.1), not a same-named declaration of the child.
 // 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
 // 5f8a: lexical clocks, member events, queue concatenation and scoped ref calls.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8a;
+// 5f8b: a method with a formal of a typedef'd unpacked array type is not compiled (§6.18, §13.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8b;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
