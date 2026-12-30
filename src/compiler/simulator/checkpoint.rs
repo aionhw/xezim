@@ -131,6 +131,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21: the names of the static block variables.
 // §21.3.2: fmonitors (the active $fmonitor tasks, §21.3.2).
 // §19.9: saved coverage rows pending instance construction.
+// §9.7: SuspendedProc carries the event waiter it re-arms on resume.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
 const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbf";
 
@@ -2069,6 +2070,8 @@ checkpoint_state!(
     struct_root_names,
     struct_root_names_built,
     stuck_clock_aborted,
+    suspended_pids,
+    suspended_proc_info,
     sva_preponed,
     sva_preponed_names,
     sva_preponed_slot,
