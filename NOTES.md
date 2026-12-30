@@ -8,6 +8,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — A `typedef` in a method body that names the type it named
+  the last time leaves the design's type tables alone, and with them the plans
+  of method calls, structure layouts and names of collection members that are
+  kept from them (§6.18). Each run of the typedef dropped all of that, and
+  building it again takes time in proportion to the number of classes. An
+  enum, a structure, an array typedef and a type that names a type parameter,
+  a parameterized class or another typedef are still entered each time.
+- **Performance** — The receiver of a member access (`peer.v`) is looked for
+  among the typedefs of every class only when some class declares one of that
+  name (§8.23). Each class asked every other class once for each such name.
+
 - **Correctness** — Part-select writes to local arrays in automatic functions
   use the current array bounds, even when another function uses the same
   name for a smaller array (#3071). Regenerate checkpoints from older builds.

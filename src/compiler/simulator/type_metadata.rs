@@ -2101,6 +2101,23 @@ impl Simulator {
         self.type_clone_rows_count.get()
     }
 
+    /// How often a procedural declaration changed the design's type tables
+    /// (§6.18). Every change drops what is kept from them.
+    pub fn type_table_edits(&self) -> u64 {
+        self.type_tables_gen
+    }
+
+    /// Count of the lookups of a member or typedef name that asked every
+    /// class of the design (§8.23), which grow with the number of classes.
+    pub fn class_table_scans(&self) -> u64 {
+        self.class_table_scan_count.get()
+    }
+
+    pub(super) fn record_class_table_scan(&self) {
+        self.class_table_scan_count
+            .set(self.class_table_scan_count.get().saturating_add(1));
+    }
+
     pub(super) fn record_type_clone(&self, dt: &DataType) {
         let rows = match dt {
             DataType::Struct(su) => su.members.len() as u64,

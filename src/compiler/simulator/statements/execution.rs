@@ -2750,6 +2750,11 @@ impl Simulator {
                 if matches!(self.class_context_stack.last(), Some(Some(_))) {
                     self.record_local_typedef_type(&td.name.name, &td.name.name);
                 }
+                // The same type again changes no table, so the caches built
+                // from the tables still hold.
+                if self.local_typedef_unchanged(td, w, &data_type) {
+                    return;
+                }
                 self.type_tables_gen += 1;
                 self.declaration_typedefs.get_or_insert_with(|| {
                     (

@@ -1333,6 +1333,81 @@ impl Simulator {
         kinds.get(name.name.name.as_str()).copied()
     }
 
+    /// §6.18: whether the design's type tables already hold the procedural
+    /// typedef `td` as it now resolves, `width` bits of `dt`. `false` when in
+    /// doubt: for an array typedef, and for a type that
+    /// `fixed_type_spelling` does not settle.
+    pub(super) fn local_typedef_unchanged(
+        &self,
+        td: &crate::ast::decl::TypedefDeclaration,
+        width: u32,
+        dt: &DataType,
+    ) -> bool {
+        let name = td.name.name.as_str();
+        td.dimensions.is_empty()
+            && self.module.typedefs.get(name) == Some(&width)
+            && self.fixed_type_spelling(dt).is_some_and(|new| {
+                let held = self.module.typedef_types.get(name);
+                held.and_then(|dt| self.fixed_type_spelling(dt)) == Some(new)
+            })
+    }
+
+    /// A spelling of `dt` that two types share only when they are the same
+    /// type, wherever each of them is written: that of a built-in type with
+    /// literal packed bounds, or of a class without parameters. `None` for
+    /// an enum, whose declaration also declares its constants, for a struct,
+    /// and for a type whose text can name different types in different classes
+    /// or specializations (§8.25): a type parameter, a parameterized class, a
+    /// typedef, or a bound that is no plain number.
+    fn fixed_type_spelling(&self, dt: &DataType) -> Option<String> {
+        use crate::ast::types::PackedDimension;
+        // The digits of a plain decimal number, which is also what
+        // `fold_packed_dims_with_params` leaves of a bound that it folds.
+        let number = |e: &Expression| match &e.kind {
+            ExprKind::Number(n) => match &**n {
+                NumberLiteral::Integer {
+                    size: None,
+                    base: NumberBase::Decimal,
+                    value,
+                    ..
+                } => Some(value.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match dt {
+            DataType::IntegerVector {
+                kind,
+                signing,
+                dimensions,
+                ..
+            } => {
+                let mut spelling = format!("{kind:?} {signing:?}");
+                for d in dimensions {
+                    let PackedDimension::Range { left, right, .. } = d else {
+                        return None;
+                    };
+                    spelling += &format!(" [{}:{}]", number(left)?, number(right)?);
+                }
+                Some(spelling)
+            }
+            DataType::IntegerAtom { kind, signing, .. } => Some(format!("{kind:?} {signing:?}")),
+            DataType::Real { kind, .. } => Some(format!("{kind:?}")),
+            DataType::Simple { kind, .. } => Some(format!("{kind:?}")),
+            // §26.3: a class name that two packages declare is spelled with
+            // its package here, so the name settles which class it is.
+            DataType::TypeReference { name, .. } => {
+                self.plain_class_ref(dt)?;
+                let class = self.module.classes.get(&name.name.name)?;
+                class
+                    .param_order
+                    .is_empty()
+                    .then(|| format!("class {}", name.name.name))
+            }
+            _ => None,
+        }
+    }
+
     /// The `k`-th name whose metadata a class-method call saves (ports in
     /// order, then the return variable), or `None` when it repeats an
     /// earlier one or `k` is past the end.
