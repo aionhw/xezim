@@ -18,14 +18,11 @@ impl Simulator {
             .or_else(|| resolve_nd_array_elem_id(name, &self.array_nd_first_id))
     }
 
-    /// Look up flat signal_id for array element `name[idx]`. With the
-    /// compact `array_first_id` resolver, 1D arrays compute the id directly
-    /// as `first_id + (idx - lo)` — no per-element HashMap entry is needed.
-    /// 2D/ND arrays still fall through to the legacy `array_elem_ids` cache
-    /// path which iterates signal_name_to_id; those arrays are small in
-    /// practice on real designs.
+    /// Resolve one array element. Only elaborated arrays have a stable
+    /// contiguous ID range. Automatic declarations can reuse a bare name
+    /// with different bounds and storage on each call (§6.21, #3071).
     pub(in crate::compiler::simulator) fn get_array_elem_id(
-        &mut self,
+        &self,
         name: &str,
         idx: i64,
     ) -> Option<usize> {
@@ -36,29 +33,11 @@ impl Simulator {
             }
             return None;
         }
-        let (arr_lo, arr_hi) = match self.array_bounds_opt(name) {
-            Some((lo, hi, _)) => (lo, hi),
-            None => return None,
-        };
-        if idx < arr_lo || idx > arr_hi {
+        let (lo, hi, _) = self.array_bounds_opt(name)?;
+        if !(lo..=hi).contains(&idx) {
             return None;
         }
-        let offset = (idx - arr_lo) as usize;
-        if !self.array_elem_ids.contains_key(name) {
-            let size = (arr_hi - arr_lo + 1) as usize;
-            let mut v = vec![-1i64; size];
-            for i in 0..size {
-                let elem_idx = arr_lo + i as i64;
-                let elem_name = format!("{}[{}]", name, elem_idx);
-                if let Some(&id) = self.signal_name_to_id.get(elem_name.as_str()) {
-                    v[i] = id as i64;
-                }
-            }
-            self.array_elem_ids.insert(name.to_string(), v);
-        }
-        let v = self.array_elem_ids.get(name).unwrap();
-        let id = v[offset];
-        if id < 0 { None } else { Some(id as usize) }
+        self.signal_name_to_id.get(&format!("{name}[{idx}]")).copied()
     }
 
     /// `format!("{}#{}::{}", class, sig, member)` (with a sig) or

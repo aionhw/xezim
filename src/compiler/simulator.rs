@@ -1479,12 +1479,6 @@ pub struct Simulator {
     /// declare that leaf. Avoids rescanning the complete flattened namespace
     /// for every continuous assignment and combinational block.
     scope_parents_by_leaf: HashMap<Arc<str>, Vec<Arc<str>>>,
-    /// Lazy per-array element-ID cache: array_name → Vec where index is the
-    /// element index and the value is the flat signal_id (None if missing).
-    /// Populated on first miss in the hot write/read path; avoids per-access
-    /// `format!("{}[{}]", name, i)` + HashMap lookup on tight loops like
-    /// memory wipe/load in testbenches.
-    array_elem_ids: HashMap<String, Vec<i64>>,
     /// Compact resolver for 1D unpacked-array elements: `base_name` →
     /// (`first_id`, `lo`, `hi`). The N elements of a 1D array occupy
     /// contiguous signal_ids `first_id..=first_id + (hi-lo)`, so name-style

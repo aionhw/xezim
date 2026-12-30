@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Part-select writes to local arrays in automatic functions
+  use the current array bounds, even when another function uses the same
+  name for a smaller array (#3071). Regenerate checkpoints from older builds.
+
 - **Performance** — Method compilation shares class hierarchy and string return
   information, borrows package enum constants and resolves static receivers on
   demand. Names that cannot match an interface alias bypass its lookup cache.

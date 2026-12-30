@@ -843,9 +843,6 @@ impl Simulator {
                 }
                 Insn::LoadArrayElem(b_load_array_elem) => {
     let (dest, array_name, idx_reg) = (&b_load_array_elem.dest, &b_load_array_elem.array, &b_load_array_elem.index_reg);
-                    // Direct compute via array_first_id — no format!() / no
-                    // HashMap miss on cell access. Parallel-path equivalent
-                    // of the sequential array_elem_ids cache.
                     // §7.4.6 / §11.5.1: an UNKNOWN index reads x, NOT element 0.
                     // `to_u64()` returns None for an x/z value, and the old
                     // `unwrap_or(0)` silently read arr[0] — an AES S-box
@@ -5613,13 +5610,6 @@ impl Simulator {
                     }
                 }
                 Insn::LoadArrayElem(b_load_array_elem2) => {let (dest, array_name, idx_reg) = (&b_load_array_elem2.dest, &b_load_array_elem2.array, &b_load_array_elem2.index_reg);
-                    // Use the dense array_elem_ids Vec cache — eliminates
-                    // the per-call `format!("{}[{}]", name, idx)` allocation
-                    // and HashMap lookup, which alone cost ~500ns/call and
-                    // dominated c910's per-cycle bytecode execution
-                    // (thousands of array reads per clock). The cache is
-                    // populated lazily by `get_array_elem_id` on first
-                    // miss; subsequent calls are a Vec index away.
                     // §7.4.6 / §11.5.1: an UNKNOWN index reads x, NOT element 0.
                     // `to_u64()` returns None for an x/z value, and the old
                     // `unwrap_or(0)` silently read arr[0] — an AES S-box

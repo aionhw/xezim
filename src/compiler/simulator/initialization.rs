@@ -5808,7 +5808,6 @@ impl Simulator {
             packed: packed_mem_arena,
             signal_name_to_id,
             scope_parents_by_leaf,
-            array_elem_ids: HashMap::default(),
             array_first_id,
             large_array_threshold,
             array_nd_first_id,

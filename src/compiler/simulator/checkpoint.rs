@@ -125,7 +125,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.4, §13.5.2: PreboundCompiledMethod::frame_leaves may hold class-handle leaves.
 // §10.4.2: NbaSlow::struct_pattern.
 // §14.3, §4.4.2: clocking blocks tick again in the late passes of a slot.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb7";
+// §6.21 (#3071): element IDs for transient arrays are no longer cached.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb8";
 
 #[derive(Default)]
 struct Session {
@@ -1554,7 +1555,6 @@ checkpoint_state!(
     armed_output_bitmap,
     armed_output_blocks,
     armed_output_ranges,
-    array_elem_ids,
     array_local_packed_dims,
     assert_ctl,
     assert_ctl_on,
