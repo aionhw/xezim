@@ -1011,6 +1011,7 @@ mod constraint_and_bin_sets;
 mod struct_member_nested_collections;
 mod struct_property_copy;
 mod struct_nonblocking_collections;
+mod static_collection_struct_nonblocking;
 mod struct_argument_collections;
 mod struct_argument_waiting_tasks;
 mod struct_member_struct_arrays;

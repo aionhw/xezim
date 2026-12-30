@@ -2070,7 +2070,8 @@ impl Simulator {
             && let ExprKind::Ident(h) = &expr.kind
             && let name = self.resolve_hier_name(h)
             && let key = self.dyn_name_lookup(&name).unwrap_or(&name)
-            && self.is_queue_store(key)
+            && (self.is_queue_store(key)
+                || (self.has_dynamic_array(key) && self.is_static_collection_store(key)))
             && self.queue_elem_struct_cow(key).is_some()
         {
             let key = key.to_owned();
@@ -2106,8 +2107,10 @@ impl Simulator {
             Some(index)
         } else if self.is_associative_array(base) || assoc_row.is_some() {
             None
-        } else if base.contains('#') && self.has_dynamic_array(base) {
-            // §7.5: an object's dynamic array; a write outside it is ignored.
+        } else if self.has_dynamic_array(base)
+            && (base.contains('#') || self.is_static_collection_store(base))
+        {
+            // §7.5: a class's dynamic array; a write outside it is ignored.
             let index = target[base.len()..].strip_prefix('[')
                 .and_then(|s| s.strip_suffix(']')).and_then(|s| s.parse::<u64>().ok());
             if index.is_none_or(|i| i >= self.get_queue_size(base)) {
