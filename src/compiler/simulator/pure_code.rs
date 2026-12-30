@@ -20,20 +20,22 @@
 //! compiler can still fill the operand beside it), a select with a constant
 //! index out of the range, with an index wider than 32 bits, of a variable
 //! whose declared range is not on file, or one whose declared width or sign
-//! the compiler does not find, or a name that does not denote the same
-//! variable in the flat namespace as in the assertion's scope leaves the
-//! boolean to the interpreter (`[PROF] pure_refused` counts the booleans and
-//! their evaluations by reason). The index of any other select is looked at
-//! before each run (`SelectCheck`): when it has x or z bits or is out of the
-//! range (§11.5.1), the interpreter evaluates the boolean at this tick, which
-//! counts under `index_value`. The copy of a boolean that a property with a
-//! future sampled-value function makes for one tick (`sva_fold_edge`) is
-//! evaluated once, so it is not compiled; its evaluations count under
-//! `folded`. The first `COND_AUDIT_EVALS` runs of a program also run the
-//! interpreter. A disagreement leaves that boolean to the interpreter for
-//! good, prints `[PURE-DIVERGE]` and counts in `audit_off` of
-//! `[PROF] pure_exprs`, so a wrong program shows although the run goes on
-//! with the interpreter's value.
+//! the compiler does not find, a name that does not denote the same
+//! variable in the flat namespace as in the assertion's scope, or a name of
+//! several parts that is not the path of a variable (`cb.d` of a clocking
+//! block, `S::d` of a class, `vif.d` of a virtual interface, an enum method,
+//! `sva_leaf_path`) leaves the boolean to the interpreter (`[PROF]
+//! pure_refused` counts the booleans and their evaluations by reason). The
+//! index of any other select is looked at before each run (`SelectCheck`):
+//! when it has x or z bits or is out of the range (§11.5.1), the interpreter
+//! evaluates the boolean at this tick, which counts under `index_value`. The
+//! copy of a boolean that a property with a future sampled-value function
+//! makes for one tick (`sva_fold_edge`) is evaluated once, so it is not
+//! compiled; its evaluations count under `folded`. The first
+//! `COND_AUDIT_EVALS` runs of a program also run the interpreter. A
+//! disagreement leaves that boolean to the interpreter for good, prints
+//! `[PURE-DIVERGE]` and counts in `audit_off` of `[PROF] pure_exprs`, so a
+//! wrong program shows although the run goes on with the interpreter's value.
 //! `XEZIM_PURE_VERIFY=1` checks every evaluation; `XEZIM_PURE_EXPRS=0`
 //! compiles none of them; `XEZIM_PURE_SITES=1` names each refused boolean
 //! and why.
@@ -49,6 +51,7 @@ use super::*;
 use crate::ast::Span;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use xezim_core::elaborate::interface_ports::resolve as resolve_interface_port;
 
 /// One compiled expression: its instructions, how many registers they use
 /// and the register that holds the value.
@@ -814,6 +817,7 @@ impl Simulator {
         }
         let name = self.resolve_hier_name(h);
         let name = name.as_ref();
+        self.sva_leaf_path(h, name)?;
         if self.string_signals.contains(name) {
             return Err("string");
         }
@@ -872,6 +876,66 @@ impl Simulator {
         } else {
             Ok(Some(super::vpi_model::ident_expr(name)))
         }
+    }
+
+    /// Err when the interpreter does not read the name `h` from the variable
+    /// `name`, which `resolve_hier_name` gives for it. That search drops the
+    /// first parts of a name it does not find, so where the module has a
+    /// variable `d` of its own, `cb.d`, `vif.d` and `S::d` come out as `d`;
+    /// the interpreter tries those meanings before the search. Err
+    /// `clocking_variable` when the first parts name a clocking block, whose
+    /// last sample is read (§14.4). Err `other_name` when `name` is not the
+    /// path that `h` writes, as the scopes around the assertion see it
+    /// (§23.8). A package or the top module in front of a path, a modport in
+    /// it (§25.5) and the instance an interface port stands for (§25.3) make
+    /// no other variable of it. A signal behind a virtual interface (§25.9)
+    /// is another variable even while the interface has the binding of its
+    /// declaration, since an assignment can change that.
+    fn sva_leaf_path(&self, h: &HierarchicalIdentifier, name: &str) -> Result<(), &'static str> {
+        if h.path.len() < 2 {
+            return Ok(());
+        }
+        if !self.clocking_meta.is_empty() {
+            let scoped = self.clocking_scoped_read_segs(h);
+            let segs = Self::clocking_segs(h, &scoped);
+            if (1..segs.len()).any(|n| self.resolve_clocking_key(&segs[..n]).is_some()) {
+                return Err("clocking_variable");
+            }
+        }
+        let path = Self::resolve_hier_name_static(h, &self.module);
+        if path == name {
+            return Ok(());
+        }
+        let path = self.strip_modport_segments(&path).unwrap_or(path);
+        let scope = self.activation_scope.borrow();
+        let hint = self.name_resolve_hint.borrow();
+        let scopes = [scope.as_deref(), hint.as_deref()];
+        // `path` in one of the scopes around the assertion.
+        let seen =
+            name.strip_suffix(path.as_str())
+                .is_some_and(|front| match front.strip_suffix('.') {
+                    Some(outer) => scopes.iter().flatten().any(|s| {
+                        s.strip_prefix(outer)
+                            .is_some_and(|inner| inner.is_empty() || inner.starts_with('.'))
+                    }),
+                    None => front.is_empty(),
+                });
+        let port = |path: &str| {
+            let aliases = &self.module.interface_port_aliases;
+            resolve_interface_port(path, aliases, &self.module.name) == name
+        };
+        let same = seen
+            || port(&path)
+            || scopes
+                .iter()
+                .flatten()
+                .any(|s| port(&format!("{s}.{path}")))
+            || path.split_once('.').is_some_and(|(head, rest)| {
+                (head == self.module.name && (name == rest || port(rest)))
+                    || (self.module.packages.contains(head)
+                        && (name == rest || name == format!("{head}::{rest}")))
+            });
+        same.then_some(()).ok_or("other_name")
     }
 
     /// Err when `insn` reads something the module comment keeps with the

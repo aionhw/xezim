@@ -76,6 +76,7 @@ mod sva_clock_cell_scan;
 mod sva_rooted_guards;
 mod sva_preponed_writes;
 mod sva_leaf_code;
+mod sva_leaf_names;
 mod class_spec_caching;
 mod struct_operand_type_probe;
 mod struct_member_read_copies;

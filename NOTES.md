@@ -13,15 +13,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   program (§16.7). The interpreter looked up every name and worked out every
   width again at each clock tick. A boolean stays with the interpreter when it
   uses a sequence's local variable, a sampled-value function, a function that
-  isn't inlined, a name through `$root`, a class member, an automatic variable,
-  a string, a real, or a dynamic, associative or queue array, and in some cases
-  of `===`, fill literals and selects. At a tick where the index of a select
-  has x or z bits or is out of the range (§11.5.1), the interpreter evaluates
-  the boolean. The first four runs of a program also run the interpreter; if
-  they disagree, the boolean stays with the interpreter and `[PURE-DIVERGE]` is
-  printed. `XEZIM_PURE_EXPRS=0` compiles none, `XEZIM_PURE_VERIFY=1` checks
-  every evaluation, `XEZIM_PURE_SITES=1` names each boolean that isn't compiled
-  and why, and `XEZIM_PROFILE_TIMING=1` prints the counts.
+  isn't inlined, a name through `$root`, a clocking block, a class or a virtual
+  interface (`cb.d`, `S::d`, `vif.d`), an automatic variable, a string, a real,
+  or a dynamic, associative or queue array, and in some cases of `===`, fill
+  literals and selects. At a tick where the index of a select has x or z bits
+  or is out of the range (§11.5.1), the interpreter evaluates the boolean. The
+  first four runs of a program also run the interpreter; if they disagree, the
+  boolean stays with the interpreter and `[PURE-DIVERGE]` is printed.
+  `XEZIM_PURE_EXPRS=0` compiles none, `XEZIM_PURE_VERIFY=1` checks every
+  evaluation, `XEZIM_PURE_SITES=1` names each boolean that isn't compiled and
+  why, and `XEZIM_PROFILE_TIMING=1` prints the counts.
 - **Correctness** — A signed signal, local variable or `$past`/`$sampled` value
   in an assertion's boolean is extended by its sign next to a wider operand, as
   in `(-a) > u` (§11.8.1, §16.5.1). `$rose`, `$fell`, `$stable`, `$changed`,

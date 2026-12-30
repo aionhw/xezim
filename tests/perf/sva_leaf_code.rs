@@ -132,7 +132,7 @@ endmodule
 "#;
 
 /// The modes every expected value holds in.
-const MODES: [&[(&str, &str)]; 5] = [
+pub(super) const MODES: [&[(&str, &str)]; 5] = [
     &[("XEZIM_PROFILE_TIMING", "1")],
     &[("XEZIM_COMPILE_METHODS", "0")],
     &[("XEZIM_TWO_STATE", "0")],
@@ -815,7 +815,7 @@ const INDEX_VALUES_REFUSED: [(&str, u64, u64); 4] = [
 ];
 
 /// A fresh directory holding `design.sv`.
-fn design_dir(tag: &str, design: &str) -> PathBuf {
+pub(super) fn design_dir(tag: &str, design: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("xezim_sva_leaf_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temporary directory");
@@ -825,7 +825,7 @@ fn design_dir(tag: &str, design: &str) -> PathBuf {
 
 /// Simulate `design.sv` in `dir` with `env` set and `args` added; its stdout
 /// and stderr.
-fn run_in(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> String {
+pub(super) fn run_in(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> String {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_xezim"));
     cmd.current_dir(dir)
         .args([
@@ -849,12 +849,12 @@ fn run_in(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> String {
 }
 
 /// The `T` lines of `text`.
-fn t_lines(text: &str) -> Vec<&str> {
+pub(super) fn t_lines(text: &str) -> Vec<&str> {
     text.lines().filter(|l| l.starts_with("T ")).collect()
 }
 
 /// The counter `key` of the `[PROF] pure_exprs sva_leaf` line.
-fn counter(text: &str, key: &str) -> u64 {
+pub(super) fn counter(text: &str, key: &str) -> u64 {
     let l = text
         .lines()
         .find(|l| l.starts_with("[PROF] pure_exprs sva_leaf "))
@@ -867,7 +867,7 @@ fn counter(text: &str, key: &str) -> u64 {
 
 /// The booleans left to the interpreter and their evaluations, by reason,
 /// from the `[PROF] pure_refused sva_leaf <why>=<booleans> evals=<n>` lines.
-fn refused(text: &str) -> Vec<(String, u64, u64)> {
+pub(super) fn refused(text: &str) -> Vec<(String, u64, u64)> {
     let mut out: Vec<(String, u64, u64)> = text
         .lines()
         .filter_map(|l| l.strip_prefix("[PROF] pure_refused sva_leaf "))
@@ -882,13 +882,13 @@ fn refused(text: &str) -> Vec<(String, u64, u64)> {
 }
 
 /// The reasons' evaluations add up to `evals_interpreted`.
-fn assert_evals_add_up(text: &str, what: &str) {
+pub(super) fn assert_evals_add_up(text: &str, what: &str) {
     let sum: u64 = refused(text).iter().map(|r| r.2).sum();
     assert_eq!(sum, counter(text, "evals_interpreted="), "{what}:\n{text}");
 }
 
 /// No compiled boolean disagreed with the interpreter.
-fn assert_no_divergence(text: &str, what: &str) {
+pub(super) fn assert_no_divergence(text: &str, what: &str) {
     assert!(!text.contains("[PURE-DIVERGE]"), "{what}:\n{text}");
     assert_eq!(counter(text, "audit_off="), 0, "{what}:\n{text}");
 }
