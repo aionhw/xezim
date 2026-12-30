@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — In a design with a clocking block, a concurrent assertion
+  reads a member of a packed structure that arrives through a port
+  (§23.3.3, §16.5.1). It read the whole structure.
 - **Performance** — Method compilation shares class hierarchy and string return
   information, borrows package enum constants and resolves static receivers on
   demand. Names that cannot match an interface alias bypass its lookup cache.

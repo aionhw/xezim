@@ -2912,7 +2912,12 @@ impl Simulator {
                 let ExprKind::Ident(h) = &port.actual().kind else {
                     return None;
                 };
-                let id = self.resolve_read_name(&self.resolve_hier_name(h), &top)?;
+                // Resolve a copy. The node is shared with the port map, whose
+                // actuals `p.member` of a later expanded body is built from:
+                // a name memoized here would stay on `p.member`, and an
+                // assertion would read the whole struct (§23.3.3).
+                let h = h.clone();
+                let id = self.resolve_read_name(&self.resolve_hier_name(&h), &top)?;
                 let real = self.signal_real.get(id).copied().unwrap_or(false);
                 let kind = if real || self.port_starts_at_zero(port) { 2 } else { 1 };
                 let inst = Self::port_formal_inst(port.formal());
