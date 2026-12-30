@@ -427,6 +427,184 @@ fn vm_operand_xz(xz: u64, w_self: u32, signed_expr: bool, w: u32) -> u64 {
     out & vm_mask(w)
 }
 
+//
+// ── Shared "vm_exec_*" ALU kernels ──────────────────────────────────────
+//
+// One source of truth for a register-to-register ALU arm across every VM
+// loop (`exec_insns`, `exec_insns_isolated`, `exec_comb_block_isolated`).
+// Each runs the inline `vm_*` fast path when the operands are eligible, and
+// falls back to the exact `Value` method otherwise — identical to what the
+// main loop previously inlined at each arm, but now shared instead of
+// copy-pasted into the isolated loops. The fast path
+// is proven equivalent to the method on inline values
+// (`binary_ops_match_value_methods`), so aligning the isolated loops onto it
+// is behavior-preserving (it only removes a whole-block 4-state fallback).
+
+/// `Add` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_add(a: &Value, b: &Value) -> Value {
+    match vm_add_sub(a, b, false) {
+        Some((v, x, w, s)) => vm_store_new(v, x, w, s),
+        None => a.add(b),
+    }
+}
+
+/// `Sub` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_sub(a: &Value, b: &Value) -> Value {
+    match vm_add_sub(a, b, true) {
+        Some((v, x, w, s)) => vm_store_new(v, x, w, s),
+        None => a.sub(b),
+    }
+}
+
+/// `BitAnd` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_bitand(a: &Value, b: &Value) -> Value {
+    match vm_bitand(a, b) {
+        Some((v, x, w, s)) => vm_store_new(v, x, w, s),
+        None => a.bitwise_and(b),
+    }
+}
+
+/// `BitOr` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_bitor(a: &Value, b: &Value) -> Value {
+    match vm_bitor(a, b) {
+        Some((v, x, w, s)) => vm_store_new(v, x, w, s),
+        None => a.bitwise_or(b),
+    }
+}
+
+/// `BitXor` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_bitxor(a: &Value, b: &Value) -> Value {
+    match vm_bitxor(a, b) {
+        Some((v, x, w, s)) => vm_store_new(v, x, w, s),
+        None => a.bitwise_xor(b),
+    }
+}
+
+/// `BitXnor` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_bitxnor(a: &Value, b: &Value) -> Value {
+    match vm_bitxnor(a, b) {
+        Some((v, x, w, s)) => vm_store_new(v, x, w, s),
+        None => a.bitwise_xor(b).bitwise_not(),
+    }
+}
+
+/// `LogAnd` (`&&`) for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_logic_and(a: &Value, b: &Value) -> Value {
+    match vm_logic2(a, b, false) {
+        Some((v, x)) => vm_store_new(v, x, 1, false),
+        None => a.logic_and(b),
+    }
+}
+
+/// `LogOr` (`||`) for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_logic_or(a: &Value, b: &Value) -> Value {
+    match vm_logic2(a, b, true) {
+        Some((v, x)) => vm_store_new(v, x, 1, false),
+        None => a.logic_or(b),
+    }
+}
+
+/// `==` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_eq(a: &Value, b: &Value) -> Value {
+    match vm_is_equal(a, b) {
+        Some(e) => vm_store_new(e as u64, 0, 1, false),
+        None => a.is_equal(b),
+    }
+}
+
+/// `!=` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_neq(a: &Value, b: &Value) -> Value {
+    match vm_is_equal(a, b) {
+        Some(e) => vm_store_new(!e as u64, 0, 1, false),
+        None => a.is_not_equal(b),
+    }
+}
+
+/// `===` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_case_eq(a: &Value, b: &Value) -> Value {
+    match vm_case_eq(a, b) {
+        Some(e) => vm_store_new(e as u64, 0, 1, false),
+        None => a.case_eq(b),
+    }
+}
+
+/// `<` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_lt(a: &Value, b: &Value) -> Value {
+    match vm_less(a, b, false) {
+        Some((v, x)) => vm_store_new(v, x, 1, false),
+        None => a.less_than(b),
+    }
+}
+
+/// `<=` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_leq(a: &Value, b: &Value) -> Value {
+    match vm_less(a, b, true) {
+        Some((v, x)) => vm_store_new(v, x, 1, false),
+        None => a.less_equal(b),
+    }
+}
+
+/// `>` for a register-to-register real `Value` ALU arm. `>` is `other < self`.
+#[inline(always)]
+pub(super) fn vm_exec_gt(a: &Value, b: &Value) -> Value {
+    match vm_less(b, a, false) {
+        Some((v, x)) => vm_store_new(v, x, 1, false),
+        None => a.greater_than(b),
+    }
+}
+
+/// `>=` for a register-to-register real `Value` ALU arm. `>=` is
+/// `other <= self`.
+#[inline(always)]
+pub(super) fn vm_exec_geq(a: &Value, b: &Value) -> Value {
+    match vm_less(b, a, true) {
+        Some((v, x)) => vm_store_new(v, x, 1, false),
+        None => a.greater_equal(b),
+    }
+}
+
+/// `~` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_bitnot(src: &Value) -> Value {
+    match vm_bitnot(src) {
+        Some((v, x, w, s)) => vm_store_new(v, x, w, s),
+        None => src.bitwise_not(),
+    }
+}
+
+/// `!` for a register-to-register real `Value` ALU arm.
+#[inline(always)]
+pub(super) fn vm_exec_logic_not(src: &Value) -> Value {
+    match vm_logic_not(src) {
+        Some((v, x)) => vm_store_new(v, x, 1, false),
+        None => src.logic_not(),
+    }
+}
+
+/// Build an inline-frequency result `Value` from a fast-path tuple. Always a
+/// fresh inline/storage-appropriate allocation; callers assign it into a
+/// register (dropping any old `Wide` buffer), which is equivalent to the
+/// old in-place `vm_store` overwrite for the inline fast path.
+#[inline(always)]
+fn vm_store_new(val: u64, xz: u64, width: u32, signed: bool) -> Value {
+    let mut v = Value::from_inline(val, xz, width);
+    v.is_signed = signed;
+    v
+}
+
 /// `Value::bitwise_and` (keeps `is_signed` when both operands are signed and
 /// sign-extends a narrower signed operand to the wider width, §11.8.1).
 #[inline(always)]

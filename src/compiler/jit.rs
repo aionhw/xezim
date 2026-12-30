@@ -837,6 +837,40 @@ mod enabled {
         }
     }
 
+    /// The long-lived codegen state shared across the JIT per-instruction
+    /// emitters.
+    ///
+    /// `emit_insn` and the group emitters take a `&mut JitCtx` so the ~20
+    /// shared builder/register/ref arguments aren't threaded by hand. The one
+    /// exclusive borrow (`builder`) is deliberately left as a parameter
+    /// rather than a field: a `&mut` carried inside a context whose lifetime
+    /// also covers the shared reg slices forces the borrow to the same long
+    /// region, so the per-instruction emitter would hold `builder` for the
+    /// whole block. Keeping it as an explicit `&mut FunctionBuilder` argument
+    /// scopes each reborrow to its call.
+    #[derive(Clone, Copy)]
+    struct JitCtx<'a> {
+        sim_ptr: Value,
+        regs: &'a [Variable],
+        xz: &'a [Variable],
+        reg_w: &'a [u32],
+        reg_s: &'a [bool],
+        sig_w: &'a [u32],
+        inline_storage: Option<(u64, u32)>,
+        load_ref: FuncRef,
+        load_xz_ref: FuncRef,
+        load2_ref: FuncRef,
+        load_slice_ref: FuncRef,
+        load_slice_xz_ref: FuncRef,
+        store_4s_ref: FuncRef,
+        nba_4s_ref: FuncRef,
+        nba_range_ref: FuncRef,
+        nba_bit_ref: FuncRef,
+        blk_range_ref: FuncRef,
+        pointer_type: Type,
+        tpl: Tpl<'a>,
+    }
+
     impl JitModule {
         pub fn new() -> Option<Self> {
             let isa_builder = cranelift_native::builder().ok()?;
@@ -1580,10 +1614,10 @@ mod enabled {
             let nba_4s_ref = self
                 .module
                 .declare_func_in_func(nba_4s_id, &mut builder.func);
-            let store_ref = self
+            let _store_ref = self
                 .module
                 .declare_func_in_func(store_id, &mut builder.func);
-            let nba_ref = self.module.declare_func_in_func(nba_id, &mut builder.func);
+            let _nba_ref = self.module.declare_func_in_func(nba_id, &mut builder.func);
             let nba_fast_ref = self
                 .module
                 .declare_func_in_func(nba_fast_id, &mut builder.func);
@@ -1596,7 +1630,7 @@ mod enabled {
             let blk_range_ref = self
                 .module
                 .declare_func_in_func(blk_range_id, &mut builder.func);
-            let load_array_ref = self
+            let _load_array_ref = self
                 .module
                 .declare_func_in_func(load_array_id, &mut builder.func);
             let xz_check_ref = self
@@ -2114,32 +2148,30 @@ mod enabled {
                             return Err(());
                         }
                         let cmp = Insn::BinOpConst(crate::compiler::bytecode::BinOpConstData::boxed(*tmp, *src, k.clone(), *kind));
-                        emit_insn(
-                            &mut builder,
-                            &cmp,
-                            sim_ptr,
-                            &reg_slots,
-                            &xz_slots,
-                            &reg_widths,
-                            &reg_signed,
-                            signal_widths,
-                            inline_storage,
-                            load_ref,
-                            load_xz_ref,
-                            load2_ref,
-                            load_slice_ref,
-                            load_slice_xz_ref,
-                            store_4s_ref,
-                            nba_4s_ref,
-                            store_ref,
-                            nba_ref,
-                            nba_range_ref,
-                            nba_bit_ref,
-                            blk_range_ref,
-                            load_array_ref,
-                            pointer_type,
-                            tpl,
-                        )?;
+                        {
+                            let mut ec = JitCtx {
+                                sim_ptr,
+                                regs: &reg_slots,
+                                xz: &xz_slots,
+                                reg_w: &reg_widths,
+                                reg_s: &reg_signed,
+                                sig_w: signal_widths,
+                                inline_storage,
+                                load_ref,
+                                load_xz_ref,
+                                load2_ref,
+                                load_slice_ref,
+                                load_slice_xz_ref,
+                                store_4s_ref,
+                                nba_4s_ref,
+                                nba_range_ref,
+                                nba_bit_ref,
+                                blk_range_ref,
+                                pointer_type,
+                                tpl,
+                            };
+                            emit_insn(&mut builder, &mut ec, &cmp)?;
+                        }
                         }
                         let (tv, tx) = ld2(&mut builder, pointer_type, &reg_slots, &xz_slots, *tmp);
                         let ntx = builder.ins().bnot(tx);
@@ -2464,32 +2496,30 @@ mod enabled {
                         builder.ins().call(nba_4s_ref, &[sim_ptr, id, vc, xc, wc]);
                     }
                     other => {
-                        let emitted = emit_insn(
-                            &mut builder,
-                            other,
-                            sim_ptr,
-                            &reg_slots,
-                            &xz_slots,
-                            &reg_widths,
-                            &reg_signed,
-                            signal_widths,
-                            inline_storage,
-                            load_ref,
-                            load_xz_ref,
-                            load2_ref,
-                            load_slice_ref,
-                            load_slice_xz_ref,
-                            store_4s_ref,
-                            nba_4s_ref,
-                            store_ref,
-                            nba_ref,
-                            nba_range_ref,
-                            nba_bit_ref,
-                            blk_range_ref,
-                            load_array_ref,
-                            pointer_type,
-                            tpl,
-                        );
+                        let emitted = {
+                            let mut ec = JitCtx {
+                                sim_ptr,
+                                regs: &reg_slots,
+                                xz: &xz_slots,
+                                reg_w: &reg_widths,
+                                reg_s: &reg_signed,
+                                sig_w: signal_widths,
+                                inline_storage,
+                                load_ref,
+                                load_xz_ref,
+                                load2_ref,
+                                load_slice_ref,
+                                load_slice_xz_ref,
+                                store_4s_ref,
+                                nba_4s_ref,
+                                nba_range_ref,
+                                nba_bit_ref,
+                                blk_range_ref,
+                                pointer_type,
+                                tpl,
+                            };
+                            emit_insn(&mut builder, &mut ec, other)
+                        };
                         if emitted.is_err() {
                             if std::env::var("XEZIM_JIT_BAIL_TRACE").is_ok() {
                                 eprintln!(
@@ -2675,32 +2705,20 @@ mod enabled {
         true
     }
 
-    fn emit_insn(
-        builder: &mut FunctionBuilder,
-        insn: &Insn,
-        sim_ptr: Value,
-        regs: &[Variable],
-        xz: &[Variable],
-        reg_w: &[u32],
-        reg_s: &[bool],
-        sig_w: &[u32],
-        inline_storage: Option<(u64, u32)>,
-        load_ref: FuncRef,
-        load_xz_ref: FuncRef,
-        load2_ref: FuncRef,
-        load_slice_ref: FuncRef,
-        load_slice_xz_ref: FuncRef,
-        store_4s_ref: FuncRef,
-        nba_4s_ref: FuncRef,
-        _store_ref: FuncRef,
-        _nba_ref: FuncRef,
-        nba_range_ref: FuncRef,
-        nba_bit_ref: FuncRef,
-        blk_range_ref: FuncRef,
-        _load_array_ref: FuncRef,
-        pointer_type: Type,
-        tpl: Tpl,
-    ) -> Result<(), ()> {
+    fn emit_insn<'a>(builder: &mut FunctionBuilder, ctx: &mut JitCtx<'a>, insn: &Insn) -> Result<(), ()> {
+        // Bind the shared codegen state back to the locals the arm bodies
+        // (below) expect: this emitter handles the ALU/CaseLut/BinOpConst
+        // arms (the store and load-select groups live in emit_mem and
+        // emit_load_select). Every field is Copy, so this is a cheap re-read.
+        let sim_ptr = ctx.sim_ptr;
+        let regs = ctx.regs;
+        let xz = ctx.xz;
+        let reg_w = ctx.reg_w;
+        let reg_s = ctx.reg_s;
+        let inline_storage = ctx.inline_storage;
+        let load2_ref = ctx.load2_ref;
+        let pointer_type = ctx.pointer_type;
+        let tpl = ctx.tpl;
         use Insn::*;
         match insn {
             Nop => {}
@@ -3316,6 +3334,68 @@ mod enabled {
                 let zero = builder.ins().iconst(types::I64, 0);
                 st2(builder, pointer_type, regs, xz, *reg, nv, zero);
             }
+            // Store and NBA assign arms, kept together as the memory
+            // group (see emit_mem).
+            BlockingAssign(..)
+            | BlockingAssignBitDyn(..)
+            | NbaAssign(..)
+            | NbaAssignBitDyn(..)
+            | Insn::BlockingAssignRangeDyn(..)
+            | Insn::BlockingAssignRange(..)
+            | Insn::NbaAssignConst(..)
+            | Insn::NbaAssignArray(..)
+            | Insn::NbaAssignArrayRead(..)
+            | Insn::NbaAssignRange(..)
+            | Insn::NbaAssignRangeDyn(..) => emit_mem(builder, ctx, insn)?,
+            // Fused load+select forms: two bridge calls then shift/mask on
+            // both planes. The block-level width filter guarantees the source
+            // signal fits u64, so the extraction is pure register math.
+            // Load and bit/range-select arms, forwarded to the
+            // load-select group emitter.
+            LoadSignalBit(..)
+            | Insn::LoadSignalRange(..)
+            | Insn::Select(..)
+            | MoveResize(..)
+            | Resize(..)
+            | BitSelect(..)
+            | BitSelectConst(..)
+            | Insn::RangeSelect(..)
+            | Insn::RangeSelectConst(..)
+            | Insn::LoadArrayElem(..)
+            | Insn::BlockingAssignArray(..) => emit_load_select(builder, ctx, insn)?,
+            _ => return Err(()),
+        }
+        Ok(())
+    }
+
+    /// The store / non-blocking-assign arms, split out of `emit_insn`
+    /// so the per-instruction emitter stays a flat map onto per-purpose
+    /// group emitters.
+    fn emit_mem<'a>(
+        builder: &mut FunctionBuilder,
+        ctx: &mut JitCtx<'a>,
+        insn: &Insn,
+    ) -> Result<(), ()> {
+        // Same field pulls as emit_insn; every field is Copy so these are
+        // cheap re-reads, not re-borrows.
+        let sim_ptr = ctx.sim_ptr;
+        let regs = ctx.regs;
+        let xz = ctx.xz;
+        let reg_w = ctx.reg_w;
+        let reg_s = ctx.reg_s;
+        let sig_w = ctx.sig_w;
+        let inline_storage = ctx.inline_storage;
+        let store_4s_ref = ctx.store_4s_ref;
+        let nba_4s_ref = ctx.nba_4s_ref;
+        let nba_range_ref = ctx.nba_range_ref;
+        let nba_bit_ref = ctx.nba_bit_ref;
+        let blk_range_ref = ctx.blk_range_ref;
+        let load_ref = ctx.load_ref;
+        let load_xz_ref = ctx.load_xz_ref;
+        let pointer_type = ctx.pointer_type;
+        let tpl = ctx.tpl;
+        use Insn::*;
+        match insn {
             BlockingAssign(sig_id, val_reg, width) => {
                 let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
                 let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
@@ -3552,12 +3632,38 @@ mod enabled {
                 let idx = dyn_bit_index_or_oob(builder, pointer_type, regs, xz, *idx_reg);
                 builder.ins().call(nba_bit_ref, &[sim_ptr, id, idx, v, x]);
             }
-            // NbaAssignRangeDyn / NbaAssignBitDyn still left out — they
-            // need dynamic hi/lo from VM regs, requiring extra value
-            // shuffling. Tractable next step but not in this slice.
-            // Fused load+select forms: two bridge calls then shift/mask on
-            // both planes. The block-level width filter guarantees the source
-            // signal fits u64, so the extraction is pure register math.
+            _ => return Err(()),
+        }
+        Ok(())
+    }
+
+    /// The load, bit/range-select and array-read arms, split out of
+    /// `emit_insn` so the per-instruction emitter stays a flat map onto
+    /// per-purpose group emitters (the bit select forms also handle the
+    /// `Resize`/`MoveResize` width rules they share).
+    fn emit_load_select<'a>(
+        builder: &mut FunctionBuilder,
+        ctx: &mut JitCtx<'a>,
+        insn: &Insn,
+    ) -> Result<(), ()> {
+        // Same field pulls as emit_insn; every field is Copy so these are
+        // cheap re-reads, not re-borrows.
+        let sim_ptr = ctx.sim_ptr;
+        let regs = ctx.regs;
+        let xz = ctx.xz;
+        let reg_w = ctx.reg_w;
+        let reg_s = ctx.reg_s;
+        let sig_w = ctx.sig_w;
+        let inline_storage = ctx.inline_storage;
+        let load_ref = ctx.load_ref;
+        let load_xz_ref = ctx.load_xz_ref;
+        let load_slice_ref = ctx.load_slice_ref;
+        let load_slice_xz_ref = ctx.load_slice_xz_ref;
+        let store_4s_ref = ctx.store_4s_ref;
+        let pointer_type = ctx.pointer_type;
+        let tpl = ctx.tpl;
+        use Insn::*;
+        match insn {
             LoadSignalBit(dest, sig_id, bit) => {
                 // §11.5.1: a bit index beyond the signal's width reads x —
                 // known at compile time here, so it becomes a constant.

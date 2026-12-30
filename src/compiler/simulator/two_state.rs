@@ -4,6 +4,103 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+// Shared pure-register-to-register narrow (`u64`) ALU kernels reached from
+// all three two-state execution loops (`exec_two_state_wide_inner`,
+// `exec_two_state_line_inner`, `exec_two_state_ctrl_inner`). Each loop
+// resolves a register index to a `u64` the same way — `*rp.add(i)` over its
+// `regs` slice — so the arithmetic lives here once and the loops cannot drift
+// on a narrow-op fix. Each kernel is `#[inline]` so the per-loop dispatch
+// arm inlines to the same code the former inline arm produced; the extra call
+// is optimized away, keeping the hot loop unboxed while reducing the
+// duplicated `TsInsn` arm bodies from three copies to one.
+#[inline(always)]
+fn ts_r(rp: *mut u64, i: u16) -> u64 {
+    unsafe { *rp.add(i as usize) }
+}
+#[allow(clippy::neg_multiply)]
+#[inline(always)]
+fn ts_rw(rp: *mut u64, i: u16, v: u64) {
+    unsafe { *rp.add(i as usize) = v }
+}
+
+#[inline(always)]
+fn ts_exec_xor(rp: *mut u64, d: u16, a: u16, b: u16) {
+    ts_rw(rp, d, ts_r(rp, a) ^ ts_r(rp, b));
+}
+#[inline(always)]
+fn ts_exec_and(rp: *mut u64, d: u16, a: u16, b: u16) {
+    ts_rw(rp, d, ts_r(rp, a) & ts_r(rp, b));
+}
+#[inline(always)]
+fn ts_exec_or(rp: *mut u64, d: u16, a: u16, b: u16) {
+    ts_rw(rp, d, ts_r(rp, a) | ts_r(rp, b));
+}
+#[inline(always)]
+fn ts_exec_sel(rp: *mut u64, d: u16, c: u16, a: u16, b: u16) {
+    let v = if ts_r(rp, c) != 0 { ts_r(rp, a) } else { ts_r(rp, b) };
+    ts_rw(rp, d, v);
+}
+#[inline(always)]
+fn ts_exec_not(rp: *mut u64, d: u16, s: u16, mask: u64) {
+    ts_rw(rp, d, !ts_r(rp, s) & mask);
+}
+#[inline(always)]
+fn ts_exec_xorc(rp: *mut u64, d: u16, s: u16, k: u64) {
+    ts_rw(rp, d, ts_r(rp, s) ^ k);
+}
+#[inline(always)]
+fn ts_exec_maskeq(rp: *mut u64, d: u16, s: u16, mask: u64, v: u64) {
+    ts_rw(rp, d, ((ts_r(rp, s) & mask) == v) as u64);
+}
+#[inline(always)]
+fn ts_exec_eqc(rp: *mut u64, d: u16, s: u16, k: u64) {
+    ts_rw(rp, d, (ts_r(rp, s) == k) as u64);
+}
+#[inline(always)]
+fn ts_exec_add(rp: *mut u64, d: u16, a: u16, b: u16, mask: u64) {
+    ts_rw(rp, d, ts_r(rp, a).wrapping_add(ts_r(rp, b)) & mask);
+}
+#[inline(always)]
+fn ts_exec_addc(rp: *mut u64, d: u16, s: u16, k: u64, mask: u64) {
+    ts_rw(rp, d, ts_r(rp, s).wrapping_add(k) & mask);
+}
+#[inline(always)]
+fn ts_exec_shl(rp: *mut u64, d: u16, a: u16, b: u16, w: u32, mask: u64) {
+    let amt = ts_r(rp, b);
+    let v = if amt >= w as u64 { 0 } else { (ts_r(rp, a) << amt) & mask };
+    ts_rw(rp, d, v);
+}
+#[inline(always)]
+fn ts_exec_shr(rp: *mut u64, d: u16, a: u16, b: u16, w: u32) {
+    let amt = ts_r(rp, b);
+    let v = if amt >= w as u64 { 0 } else { ts_r(rp, a) >> amt };
+    ts_rw(rp, d, v);
+}
+#[inline(always)]
+fn ts_exec_sub(rp: *mut u64, d: u16, a: u16, b: u16, mask: u64) {
+    ts_rw(rp, d, ts_r(rp, a).wrapping_sub(ts_r(rp, b)) & mask);
+}
+#[inline(always)]
+fn ts_exec_eq(rp: *mut u64, d: u16, a: u16, b: u16) {
+    ts_rw(rp, d, (ts_r(rp, a) == ts_r(rp, b)) as u64);
+}
+#[inline(always)]
+fn ts_exec_neq(rp: *mut u64, d: u16, a: u16, b: u16) {
+    ts_rw(rp, d, (ts_r(rp, a) != ts_r(rp, b)) as u64);
+}
+#[inline(always)]
+fn ts_exec_cmps(rp: *mut u64, d: u16, a: u16, b: u16, kind: u8, sa: u8, sb: u8) {
+    let x = ((ts_r(rp, a) << sa) as i64) >> sa;
+    let y = ((ts_r(rp, b) << sb) as i64) >> sb;
+    let v = match kind {
+        0 => x < y,
+        1 => x <= y,
+        2 => x > y,
+        _ => x >= y,
+    } as u64;
+    ts_rw(rp, d, v);
+}
+
 impl Simulator {
     /// Allow the guarded executor to handle eligible blocks without paying for
     /// a second compilation. Its usual four-state fallback handles guard bails.
@@ -2517,6 +2614,9 @@ impl Simulator {
         let insns_ptr = insns.as_ptr();
         let insns_len = insns.len();
         let mut pc = 0usize;
+        // Raw pointer over `regs` for the shared `ts_exec_*` ALU kernels;
+        // mirrors how the line/ctrl loops walk their register slice.
+        let rp: *mut u64 = regs.as_mut_ptr();
         // Signal (value, x) planes for a load. The plane mirror exists only
         // under XEZIM_INLINE_BITS / JIT runs; test for it once per block
         // instead of per load (a load through `self` cannot be hoisted past
@@ -2620,65 +2720,21 @@ impl Simulator {
                 TsInsn::Range { d, s, lo, mask } => {
                     regs[*d as usize] = (regs[*s as usize] >> lo) & mask;
                 }
-                TsInsn::Xor { d, a, b } => {
-                    regs[*d as usize] = regs[*a as usize] ^ regs[*b as usize];
-                }
-                TsInsn::And { d, a, b } => {
-                    regs[*d as usize] = regs[*a as usize] & regs[*b as usize];
-                }
-                TsInsn::Or { d, a, b } => {
-                    regs[*d as usize] = regs[*a as usize] | regs[*b as usize];
-                }
-                TsInsn::Sel { d, c, a, b, .. } => {
-                    regs[*d as usize] = if regs[*c as usize] != 0 {
-                        regs[*a as usize]
-                    } else {
-                        regs[*b as usize]
-                    };
-                }
-                TsInsn::Not { d, s, mask } => {
-                    regs[*d as usize] = !regs[*s as usize] & mask;
-                }
-                TsInsn::XorC { d, s, k } => {
-                    regs[*d as usize] = regs[*s as usize] ^ k;
-                }
-                TsInsn::MaskEq { d, s, mask, v } => {
-                    regs[*d as usize] = ((regs[*s as usize] & mask) == *v) as u64;
-                }
-                TsInsn::EqC { d, s, k } => {
-                    regs[*d as usize] = (regs[*s as usize] == *k) as u64;
-                }
-                TsInsn::Add { d, a, b, mask } => {
-                    regs[*d as usize] = regs[*a as usize].wrapping_add(regs[*b as usize]) & mask;
-                }
-                TsInsn::AddC { d, s: sr, k, mask } => {
-                    regs[*d as usize] = regs[*sr as usize].wrapping_add(*k) & mask;
-                }
-                TsInsn::Shl { d, a, b, w, mask } => {
-                    let amt = regs[*b as usize];
-                    regs[*d as usize] = if amt >= *w as u64 {
-                        0
-                    } else {
-                        (regs[*a as usize] << amt) & mask
-                    };
-                }
-                TsInsn::Shr { d, a, b, w } => {
-                    let amt = regs[*b as usize];
-                    regs[*d as usize] = if amt >= *w as u64 {
-                        0
-                    } else {
-                        regs[*a as usize] >> amt
-                    };
-                }
-                TsInsn::Sub { d, a, b, mask } => {
-                    regs[*d as usize] = regs[*a as usize].wrapping_sub(regs[*b as usize]) & mask;
-                }
-                TsInsn::Eq { d, a, b } => {
-                    regs[*d as usize] = (regs[*a as usize] == regs[*b as usize]) as u64;
-                }
-                TsInsn::Neq { d, a, b } => {
-                    regs[*d as usize] = (regs[*a as usize] != regs[*b as usize]) as u64;
-                }
+                TsInsn::Xor { d, a, b } => ts_exec_xor(rp, *d, *a, *b),
+                TsInsn::And { d, a, b } => ts_exec_and(rp, *d, *a, *b),
+                TsInsn::Or { d, a, b } => ts_exec_or(rp, *d, *a, *b),
+                TsInsn::Sel { d, c, a, b, .. } => ts_exec_sel(rp, *d, *c, *a, *b),
+                TsInsn::Not { d, s, mask } => ts_exec_not(rp, *d, *s, *mask),
+                TsInsn::XorC { d, s, k } => ts_exec_xorc(rp, *d, *s, *k),
+                TsInsn::MaskEq { d, s, mask, v } => ts_exec_maskeq(rp, *d, *s, *mask, *v),
+                TsInsn::EqC { d, s, k } => ts_exec_eqc(rp, *d, *s, *k),
+                TsInsn::Add { d, a, b, mask } => ts_exec_add(rp, *d, *a, *b, *mask),
+                TsInsn::AddC { d, s: sr, k, mask } => ts_exec_addc(rp, *d, *sr, *k, *mask),
+                TsInsn::Shl { d, a, b, w, mask } => ts_exec_shl(rp, *d, *a, *b, *w, *mask),
+                TsInsn::Shr { d, a, b, w } => ts_exec_shr(rp, *d, *a, *b, *w),
+                TsInsn::Sub { d, a, b, mask } => ts_exec_sub(rp, *d, *a, *b, *mask),
+                TsInsn::Eq { d, a, b } => ts_exec_eq(rp, *d, *a, *b),
+                TsInsn::Neq { d, a, b } => ts_exec_neq(rp, *d, *a, *b),
                 TsInsn::CmpS {
                     d,
                     a,
@@ -2686,16 +2742,7 @@ impl Simulator {
                     kind,
                     sa,
                     sb,
-                } => {
-                    let x = ((regs[*a as usize] << *sa) as i64) >> *sa;
-                    let y = ((regs[*b as usize] << *sb) as i64) >> *sb;
-                    regs[*d as usize] = match *kind {
-                        0 => x < y,
-                        1 => x <= y,
-                        2 => x > y,
-                        _ => x >= y,
-                    } as u64;
-                }
+                } => ts_exec_cmps(rp, *d, *a, *b, *kind, *sa, *sb),
                 TsInsn::BitStoreNbaDyn { sig, i, s, w } => {
                     let idx = regs[*i as usize];
                     if idx < *w as u64 {
@@ -3843,57 +3890,21 @@ impl Simulator {
                     TsInsn::Range { d, s, lo, mask } => {
                         r!(*d) = (r!(*s) >> lo) & mask;
                     }
-                    TsInsn::Xor { d, a, b } => {
-                        r!(*d) = r!(*a) ^ r!(*b);
-                    }
-                    TsInsn::And { d, a, b } => {
-                        r!(*d) = r!(*a) & r!(*b);
-                    }
-                    TsInsn::Or { d, a, b } => {
-                        r!(*d) = r!(*a) | r!(*b);
-                    }
-                    TsInsn::Sel { d, c, a, b, .. } => {
-                        r!(*d) = if r!(*c) != 0 { r!(*a) } else { r!(*b) };
-                    }
-                    TsInsn::Not { d, s, mask } => {
-                        r!(*d) = !r!(*s) & mask;
-                    }
-                    TsInsn::XorC { d, s, k } => {
-                        r!(*d) = r!(*s) ^ k;
-                    }
-                    TsInsn::MaskEq { d, s, mask, v } => {
-                        r!(*d) = ((r!(*s) & mask) == *v) as u64;
-                    }
-                    TsInsn::EqC { d, s, k } => {
-                        r!(*d) = (r!(*s) == *k) as u64;
-                    }
-                    TsInsn::Add { d, a, b, mask } => {
-                        r!(*d) = r!(*a).wrapping_add(r!(*b)) & mask;
-                    }
-                    TsInsn::AddC { d, s: sr, k, mask } => {
-                        r!(*d) = r!(*sr).wrapping_add(*k) & mask;
-                    }
-                    TsInsn::Shl { d, a, b, w, mask } => {
-                        let amt = r!(*b);
-                        r!(*d) = if amt >= *w as u64 {
-                            0
-                        } else {
-                            (r!(*a) << amt) & mask
-                        };
-                    }
-                    TsInsn::Shr { d, a, b, w } => {
-                        let amt = r!(*b);
-                        r!(*d) = if amt >= *w as u64 { 0 } else { r!(*a) >> amt };
-                    }
-                    TsInsn::Sub { d, a, b, mask } => {
-                        r!(*d) = r!(*a).wrapping_sub(r!(*b)) & mask;
-                    }
-                    TsInsn::Eq { d, a, b } => {
-                        r!(*d) = (r!(*a) == r!(*b)) as u64;
-                    }
-                    TsInsn::Neq { d, a, b } => {
-                        r!(*d) = (r!(*a) != r!(*b)) as u64;
-                    }
+                    TsInsn::Xor { d, a, b } => ts_exec_xor(rp, *d, *a, *b),
+                    TsInsn::And { d, a, b } => ts_exec_and(rp, *d, *a, *b),
+                    TsInsn::Or { d, a, b } => ts_exec_or(rp, *d, *a, *b),
+                    TsInsn::Sel { d, c, a, b, .. } => ts_exec_sel(rp, *d, *c, *a, *b),
+                    TsInsn::Not { d, s, mask } => ts_exec_not(rp, *d, *s, *mask),
+                    TsInsn::XorC { d, s, k } => ts_exec_xorc(rp, *d, *s, *k),
+                    TsInsn::MaskEq { d, s, mask, v } => ts_exec_maskeq(rp, *d, *s, *mask, *v),
+                    TsInsn::EqC { d, s, k } => ts_exec_eqc(rp, *d, *s, *k),
+                    TsInsn::Add { d, a, b, mask } => ts_exec_add(rp, *d, *a, *b, *mask),
+                    TsInsn::AddC { d, s: sr, k, mask } => ts_exec_addc(rp, *d, *sr, *k, *mask),
+                    TsInsn::Shl { d, a, b, w, mask } => ts_exec_shl(rp, *d, *a, *b, *w, *mask),
+                    TsInsn::Shr { d, a, b, w } => ts_exec_shr(rp, *d, *a, *b, *w),
+                    TsInsn::Sub { d, a, b, mask } => ts_exec_sub(rp, *d, *a, *b, *mask),
+                    TsInsn::Eq { d, a, b } => ts_exec_eq(rp, *d, *a, *b),
+                    TsInsn::Neq { d, a, b } => ts_exec_neq(rp, *d, *a, *b),
                     TsInsn::CmpS {
                         d,
                         a,
@@ -3901,16 +3912,7 @@ impl Simulator {
                         kind,
                         sa,
                         sb,
-                    } => {
-                        let x = ((r!(*a) << *sa) as i64) >> *sa;
-                        let y = ((r!(*b) << *sb) as i64) >> *sb;
-                        r!(*d) = match *kind {
-                            0 => x < y,
-                            1 => x <= y,
-                            2 => x > y,
-                            _ => x >= y,
-                        } as u64;
-                    }
+                    } => ts_exec_cmps(rp, *d, *a, *b, *kind, *sa, *sb),
                     TsInsn::BitStoreNbaDyn { sig, i, s, w } => {
                         let idx = r!(*i);
                         if idx < *w as u64 {
@@ -5779,69 +5781,21 @@ impl Simulator {
                     TsInsn::Range { d, s, lo, mask } => {
                         (*rp.add(*d as usize)) = ((*rp.add(*s as usize)) >> lo) & mask;
                     }
-                    TsInsn::Xor { d, a, b } => {
-                        (*rp.add(*d as usize)) = (*rp.add(*a as usize)) ^ (*rp.add(*b as usize));
-                    }
-                    TsInsn::And { d, a, b } => {
-                        (*rp.add(*d as usize)) = (*rp.add(*a as usize)) & (*rp.add(*b as usize));
-                    }
-                    TsInsn::Or { d, a, b } => {
-                        (*rp.add(*d as usize)) = (*rp.add(*a as usize)) | (*rp.add(*b as usize));
-                    }
-                    TsInsn::Sel { d, c, a, b, .. } => {
-                        (*rp.add(*d as usize)) = if (*rp.add(*c as usize)) != 0 {
-                            *rp.add(*a as usize)
-                        } else {
-                            *rp.add(*b as usize)
-                        };
-                    }
-                    TsInsn::Not { d, s, mask } => {
-                        (*rp.add(*d as usize)) = !(*rp.add(*s as usize)) & mask;
-                    }
-                    TsInsn::XorC { d, s, k } => {
-                        (*rp.add(*d as usize)) = (*rp.add(*s as usize)) ^ k;
-                    }
-                    TsInsn::MaskEq { d, s, mask, v } => {
-                        (*rp.add(*d as usize)) = (((*rp.add(*s as usize)) & mask) == *v) as u64;
-                    }
-                    TsInsn::EqC { d, s, k } => {
-                        (*rp.add(*d as usize)) = ((*rp.add(*s as usize)) == *k) as u64;
-                    }
-                    TsInsn::Add { d, a, b, mask } => {
-                        (*rp.add(*d as usize)) =
-                            (*rp.add(*a as usize)).wrapping_add(*rp.add(*b as usize)) & mask;
-                    }
-                    TsInsn::AddC { d, s: sr, k, mask } => {
-                        (*rp.add(*d as usize)) = (*rp.add(*sr as usize)).wrapping_add(*k) & mask;
-                    }
-                    TsInsn::Shl { d, a, b, w, mask } => {
-                        let amt = *rp.add(*b as usize);
-                        (*rp.add(*d as usize)) = if amt >= *w as u64 {
-                            0
-                        } else {
-                            ((*rp.add(*a as usize)) << amt) & mask
-                        };
-                    }
-                    TsInsn::Shr { d, a, b, w } => {
-                        let amt = *rp.add(*b as usize);
-                        (*rp.add(*d as usize)) = if amt >= *w as u64 {
-                            0
-                        } else {
-                            (*rp.add(*a as usize)) >> amt
-                        };
-                    }
-                    TsInsn::Sub { d, a, b, mask } => {
-                        (*rp.add(*d as usize)) =
-                            (*rp.add(*a as usize)).wrapping_sub(*rp.add(*b as usize)) & mask;
-                    }
-                    TsInsn::Eq { d, a, b } => {
-                        (*rp.add(*d as usize)) =
-                            ((*rp.add(*a as usize)) == (*rp.add(*b as usize))) as u64;
-                    }
-                    TsInsn::Neq { d, a, b } => {
-                        (*rp.add(*d as usize)) =
-                            ((*rp.add(*a as usize)) != (*rp.add(*b as usize))) as u64;
-                    }
+                    TsInsn::Xor { d, a, b } => ts_exec_xor(rp, *d, *a, *b),
+                    TsInsn::And { d, a, b } => ts_exec_and(rp, *d, *a, *b),
+                    TsInsn::Or { d, a, b } => ts_exec_or(rp, *d, *a, *b),
+                    TsInsn::Sel { d, c, a, b, .. } => ts_exec_sel(rp, *d, *c, *a, *b),
+                    TsInsn::Not { d, s, mask } => ts_exec_not(rp, *d, *s, *mask),
+                    TsInsn::XorC { d, s, k } => ts_exec_xorc(rp, *d, *s, *k),
+                    TsInsn::MaskEq { d, s, mask, v } => ts_exec_maskeq(rp, *d, *s, *mask, *v),
+                    TsInsn::EqC { d, s, k } => ts_exec_eqc(rp, *d, *s, *k),
+                    TsInsn::Add { d, a, b, mask } => ts_exec_add(rp, *d, *a, *b, *mask),
+                    TsInsn::AddC { d, s: sr, k, mask } => ts_exec_addc(rp, *d, *sr, *k, *mask),
+                    TsInsn::Shl { d, a, b, w, mask } => ts_exec_shl(rp, *d, *a, *b, *w, *mask),
+                    TsInsn::Shr { d, a, b, w } => ts_exec_shr(rp, *d, *a, *b, *w),
+                    TsInsn::Sub { d, a, b, mask } => ts_exec_sub(rp, *d, *a, *b, *mask),
+                    TsInsn::Eq { d, a, b } => ts_exec_eq(rp, *d, *a, *b),
+                    TsInsn::Neq { d, a, b } => ts_exec_neq(rp, *d, *a, *b),
                     TsInsn::CmpS {
                         d,
                         a,
@@ -5849,16 +5803,7 @@ impl Simulator {
                         kind,
                         sa,
                         sb,
-                    } => {
-                        let x = (((*rp.add(*a as usize)) << *sa) as i64) >> *sa;
-                        let y = (((*rp.add(*b as usize)) << *sb) as i64) >> *sb;
-                        (*rp.add(*d as usize)) = match *kind {
-                            0 => x < y,
-                            1 => x <= y,
-                            2 => x > y,
-                            _ => x >= y,
-                        } as u64;
-                    }
+                    } => ts_exec_cmps(rp, *d, *a, *b, *kind, *sa, *sb),
                     TsInsn::BitStoreNbaDyn { sig, i, s, w } => {
                         let idx = *rp.add(*i as usize);
                         if idx < *w as u64 {
