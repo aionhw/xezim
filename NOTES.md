@@ -8,6 +8,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — An assertion written before the `default disable iff` of
+  its own block, in a module whose default guards a different signal, follows
+  its block's guard alone. It kept the last result while the signal of the
+  module's guard held, so it could stay disabled after its own guard had
+  ended (§16.12, §16.15).
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
