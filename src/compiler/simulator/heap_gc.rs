@@ -524,6 +524,7 @@ impl Simulator {
             block_scope_saves,
             return_value,
             queue_frame_saves,
+            parked_members,
             task_cleanup,
             ref_binding_stack,
             ref_alias_stack,

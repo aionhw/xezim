@@ -242,6 +242,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   the values they had when the statement ran (§7.2.1, §10.4.2).
 - A struct argument or local named like a module variable leaves that variable's
   queue and dynamic array members unchanged after the call (§13.5, §23.9).
+- A struct argument or local of a waiting task keeps its queue, dynamic and
+  associative array members apart from other processes. A module variable of its
+  name showed them, and two running calls of a task mixed them (§6.21, §13.3.1).
 - A struct argument of a class method, and an object's struct passed to any
   subroutine, carries its queue, dynamic and associative array members in and
   out. They arrived empty and were not copied back (§7.2.1, §13.5).

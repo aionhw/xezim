@@ -2728,6 +2728,13 @@ pub struct Simulator {
     /// (re)declared, we snapshot the caller's `name.*`/`name[*]` signals into
     /// the top frame; on exit we restore them.
     queue_frame_saves: Vec<Vec<(String, QueueLocalSave)>>,
+    /// §6.21: the struct members of activations whose process does not run, by
+    /// `QueueLocalSave::owner` (`park_struct_members`).
+    parked_members: HashMap<String, QueueLocalSave>,
+    /// An activation had struct members to park.
+    has_member_owners: bool,
+    /// The process switch only evaluates a condition, which changes nothing.
+    quiet_member_switch: bool,
     /// Per-call-frame rename map for local dynamic arrays/queues/assoc
     /// locals (bare name -> process-unique storage key). See
     /// `ProcessContext::local_dyn`.

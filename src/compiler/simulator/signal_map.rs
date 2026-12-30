@@ -883,6 +883,34 @@ impl SignalMap {
         }
     }
 
+    /// Move the dense elements of `name` out whole: the index of the first
+    /// and the elements. The size and any other key of it stay.
+    pub(super) fn take_elem_run(&mut self, name: &str) -> Option<(u64, VecDeque<Value>)> {
+        let run = self.runs.get_mut(name).filter(|run| !run.items.is_empty())?;
+        let items = std::mem::take(&mut run.items);
+        let start = run.start;
+        self.run_keys -= items.len();
+        self.stamp_base(Self::outer_of(name));
+        Some((start, items))
+    }
+
+    /// Put back what `take_elem_run` moved out.
+    pub(super) fn put_elem_run(&mut self, name: &str, start: u64, items: VecDeque<Value>) {
+        match self.runs.get_mut(name) {
+            Some(run) if run.items.is_empty() && run.strays == 0 => {
+                self.run_keys += items.len();
+                run.start = start;
+                run.items = items;
+                self.stamp_base(Self::outer_of(name));
+            }
+            _ => {
+                for (i, v) in items.into_iter().enumerate() {
+                    self.insert(format!("{name}[{}]", start + i as u64), v);
+                }
+            }
+        }
+    }
+
     /// Discard the dense suffix starting at `keep` without spelling its keys.
     pub(super) fn truncate_elem_run(&mut self, name: &str, keep: u64) {
         let Some(run) = self.runs.get_mut(name) else {

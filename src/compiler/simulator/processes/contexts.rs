@@ -121,6 +121,7 @@ impl Simulator {
         if self.static_frame_copies {
             self.sync_static_frames(true);
         }
+        self.park_struct_members(!self.quiet_member_switch);
         // The ref stacks leave with the context; nothing can redirect until
         // a context is restored or a new ref frame is pushed.
         self.ref_redirect_hot = false;
@@ -156,6 +157,8 @@ impl Simulator {
     }
 
     pub(in crate::compiler::simulator) fn restore_process_context(&mut self, ctx: ProcessContext) {
+        // A context replaced where it stands was not taken first.
+        self.park_struct_members(!self.quiet_member_switch);
         self.this_stack = ctx.this_stack;
         self.local_stack = ctx.local_stack;
         self.block_scope_saves = ctx.block_scope_saves;
@@ -178,6 +181,7 @@ impl Simulator {
         self.task_cleanup = ctx.task_cleanup;
         self.local_dyn = ctx.local_dyn;
         self.formal_dyn = ctx.formal_dyn;
+        self.unpark_struct_members();
         self.static_local_syncs = ctx.static_local_syncs;
         self.method_local_base = ctx.method_local_base;
         self.current_static_task = ctx.current_static_task;
@@ -363,6 +367,7 @@ impl Simulator {
             .chain(ctx.formal_dyn.iter())
             .flat_map(|frame| frame.iter().map(|(_, key)| key))
             .filter(|key| key.starts_with('@'))
+            .chain(ctx.queue_frame_saves.iter().flatten().filter_map(|(_, s)| s.owner.as_ref()))
             .cloned()
             .collect();
         // Index the child under every activation it holds, for the sibling

@@ -127,7 +127,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §14.3, §4.4.2: clocking blocks tick again in the late passes of a slot.
 // §6.21 (#3071): element IDs for transient arrays are no longer cached.
 // §13.5: QueueLocalSave::cells.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb8";
+// §6.21: parked_members.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb9";
 
 #[derive(Default)]
 struct Session {
@@ -1781,6 +1782,7 @@ checkpoint_state!(
     gate_obs,
     gate_off_delay_by_id,
     growth_trace_next,
+    has_member_owners,
     has_method_cache,
     has_coll_rows,
     has_static_class_arrays,
@@ -1889,6 +1891,7 @@ checkpoint_state!(
     par_cal_ticks,
     partial_forces,
     force_active_ids,
+    parked_members,
     pattern_scratch_free,
     pattern_scratch_seq,
     pending_local_shape,
@@ -1960,6 +1963,7 @@ checkpoint_state!(
     queue_save_pool,
     queues,
     quiet_bits,
+    quiet_member_switch,
     quiet_valid,
     rand_elem_ranges,
     rand_fail_hinted,

@@ -23,12 +23,14 @@ impl Simulator {
             // The caller's context is moved aside, not cloned: the waiter's
             // context replaces it wholesale and the original comes back
             // untouched afterwards.
+            self.quiet_member_switch = true;
             let saved = self.take_process_context();
             self.restore_process_context(ctx);
             let val = self.wait_condition_true(cond);
             let ctx = self.take_process_context();
             self.process_contexts.insert(waiter_pid, ctx);
             self.restore_process_context(saved);
+            self.quiet_member_switch = false;
             val
         } else if self.process_context_is_default() {
             self.wait_condition_true(cond)
