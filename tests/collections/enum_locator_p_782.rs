@@ -2,18 +2,7 @@
 //! the `_index` result of an enum-keyed associative array is a queue of
 //! the index type, and `find` on an enum array returns enum elements. Both
 //! printed the encodings (#782).
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn locator_results_print_enum_labels() {

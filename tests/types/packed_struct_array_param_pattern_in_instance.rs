@@ -6,12 +6,7 @@
 //! struct, so the nested form read 0, the positional form folded both items
 //! into one element (16'h4422) and `$bits` was 16 (#817). A header-parameter
 //! override with the same pattern shapes packed the same way.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn assert_line(msgs: &[String], want: &str) {
     assert!(

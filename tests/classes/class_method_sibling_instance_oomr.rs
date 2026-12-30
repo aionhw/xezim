@@ -8,12 +8,7 @@
 //! (`u_w.p.peek()`) parses as one identifier path, matched no subroutine and
 //! fell through to 0; and a module-scope class recorded no declaring module,
 //! so an object built elsewhere had no scope at all. Reference-verified.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn expect(msgs: &[String], wants: &[&str]) {
     for want in wants {

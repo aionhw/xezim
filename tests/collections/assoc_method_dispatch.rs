@@ -15,10 +15,7 @@
 //!       iteration through methods.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 // ── User method named `num()` must dispatch to the method, not atoi ────
 // A class defining `function int num()` that internally calls `arr.num()`

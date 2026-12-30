@@ -5,10 +5,7 @@
 //! arrays stay distinct, and collections (queue/assoc) are NOT intercepted.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 #[test]
 fn fill_then_read_back_matches() {

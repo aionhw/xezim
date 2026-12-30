@@ -3,14 +3,7 @@
 //! that lets another process run and that process makes the condition false
 //! again.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// A mailbox put, a `try_put` and a get that frees a slot.
 #[test]

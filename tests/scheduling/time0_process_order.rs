@@ -15,16 +15,7 @@
 //! time-0 banner messages. Every expectation below was cross-checked against
 //! the reference simulator.
 
-use xezim::simulate;
-
-fn lines(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as lines;
 
 /// Nested instances: every `initial` runs where its instance is instantiated,
 /// depth first — not the children after (or before) the parent.

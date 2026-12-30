@@ -1,14 +1,7 @@
 //! IEEE 1800-2023 §8.23: the name before `::` is a class, not a variable of
 //! that name or a null object. The values are the reference simulator's.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// §8.25: a static method named like a built-in one runs in the
 /// specialization of a package's class that the call names.

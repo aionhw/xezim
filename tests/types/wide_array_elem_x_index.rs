@@ -5,10 +5,7 @@
 //! (CVA6's 140-bit store-buffer entry indexed by an uninitialized pointer).
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn wide_element_through_x_index_reads_x() {

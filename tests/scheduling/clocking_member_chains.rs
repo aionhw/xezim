@@ -2,14 +2,7 @@
 //! depth below a clockvar is read from the sample, driven at the clocking
 //! event and waited on, and a clockvar may be bound to such a member.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// Read, drive and wait, through the instance, a virtual interface and a
 /// method.

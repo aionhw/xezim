@@ -6,10 +6,7 @@
 //! immediates in a CVA6 instruction scanner were truncated to 2 bits.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn function_return_and_formal_sized_by_struct_param_member() {

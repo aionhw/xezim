@@ -61,3 +61,6 @@ mod compiled_local_part_select_incdec;
 mod review_declarations_and_assignments;
 
 mod sva_signed_operands;
+
+#[path = "../fixtures/sim_output.rs"]
+mod sim_output;

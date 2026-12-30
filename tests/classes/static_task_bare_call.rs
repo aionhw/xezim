@@ -6,19 +6,7 @@
 //! parameterized statics, static-to-instance calls and a `$unit` task the
 //! class method shadows. Expected values are the reference simulator's.
 
-use xezim::simulate;
-
-fn t_lines(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    let mut v: Vec<String> = sim
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .filter(|m| m.starts_with("T|"))
-        .collect();
-    v.sort();
-    v
-}
+use crate::sim_output::sorted_tagged as t_lines;
 
 const SRC: &str = r#"// #313 neighbours: bare calls between static/non-static tasks that block.
 task automatic dup_t(output int r); #1 r = 111; endtask   // $unit task, shadowed in class

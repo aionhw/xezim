@@ -4,17 +4,7 @@
 //! class method used to key its statics by the CALLING class, so each class
 //! got its own copy.
 
-use xezim::simulate;
-
-fn t_lines(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .filter(|m| m.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged as t_lines;
 
 /// Package and module tasks and a package function with a `static` counter,
 /// called from two classes and from module code: one counter each.

@@ -8,10 +8,7 @@
 //! member writes/reads through the layout silently vanished.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 const PKG: &str = r#"
 package cfg;

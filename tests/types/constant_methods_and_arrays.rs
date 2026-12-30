@@ -2,14 +2,7 @@
 //! call a built-in method of a parameter and a constant function with array
 //! and string arguments.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// In the localparams of an instantiated module, for package and overridden
 /// parameters.

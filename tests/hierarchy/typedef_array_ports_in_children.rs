@@ -6,10 +6,7 @@
 //! Reference-validated end to end.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 #[test]
 fn typedef_array_port_passes_data_through_child() {

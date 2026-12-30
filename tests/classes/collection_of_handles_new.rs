@@ -6,10 +6,7 @@
 //! UVM `seed_map` corruption via `uvm_create_random_seed`.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 /// The issue's own reproduction: package-scope assoc array of handles, with
 /// the retrieved handle's own assoc member written through.

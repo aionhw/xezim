@@ -15,10 +15,7 @@
 //! fully-qualified name is resolved here before the terms are collected.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 const SRC: &str = r#"
 module leaf (input logic clk, output logic q);

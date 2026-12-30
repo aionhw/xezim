@@ -14,16 +14,7 @@
 //! exposed: `mem[addr][i*8 +: 8] <= ...` passed (base, WIDTH) through as
 //! (hi, lo) and corrupted the neighbouring lane — ibex's prim_ram_2p shape.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 const FSM: &str = r#"
 module top;

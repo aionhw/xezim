@@ -18,10 +18,7 @@
 //!    must return the underlying class, not the bare name `this_type`.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 /// Bug 1: a `function C::new(...)` written at unit scope must run when `C`
 /// is constructed. Pre-fix the body was never linked, so `x` stayed 0.

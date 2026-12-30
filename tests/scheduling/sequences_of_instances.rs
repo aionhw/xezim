@@ -1,14 +1,7 @@
 //! IEEE 1800-2023 §9.4.2.4, §16.8, §16.13.6: a sequence can be waited on and
 //! its `triggered` read wherever it is declared, with and without arguments.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// A sequence of the same instance, another instance, an interface, a
 /// generate block, a generate array, a clocking block and a package.

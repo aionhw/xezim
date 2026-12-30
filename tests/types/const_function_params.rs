@@ -7,10 +7,7 @@
 //! request buses (elaborated as 1-bit) and the memory-read flow with them.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 #[test]
 fn log2_style_param_resolves_at_elaboration() {

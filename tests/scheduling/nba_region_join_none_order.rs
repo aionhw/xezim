@@ -15,10 +15,7 @@
 //! regressions). Reference-validated ordering.
 
 use xezim::simulate;
-
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 /// The `uvm_wait_for_nba_region` implementation (`nba <= next_nba; @(nba)`)
 /// with a forked join_none child whose first statement is the "objection

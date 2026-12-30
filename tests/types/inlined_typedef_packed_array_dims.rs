@@ -9,10 +9,7 @@
 //! not be dropped by the one-step typedef resolution.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn inlined_typedef_packed_array_keeps_element_stride() {

@@ -4,12 +4,7 @@
 //! unevaluable, so a child-scope `localparam` from it read 0 and a typedef
 //! sized by it collapsed to one bit. Expected values from the reference
 //! simulator. Both `$unit`-scope and module-scope typedefs are covered.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn struct_pattern_elements_of_array_parameter() {

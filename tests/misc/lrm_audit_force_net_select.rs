@@ -4,14 +4,7 @@
 //! bits back to the drivers. Such a force used to degrade to a plain write.
 //! Expected values come from the reference simulator.
 use xezim::simulate;
-
-fn t_lines(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output
-        .iter()
-        .map(|o| o.message.trim_end().to_string())
-        .filter(|l| l.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged_messages as t_lines;
 
 /// The audit repro.
 #[test]

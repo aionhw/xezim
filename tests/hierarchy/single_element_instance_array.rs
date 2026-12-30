@@ -8,16 +8,7 @@
 //!
 //! Expected output cross-checked against the reference simulator.
 
-use xezim::simulate;
-
-fn lines(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as lines;
 
 #[test]
 fn one_element_interface_array_element_binds() {

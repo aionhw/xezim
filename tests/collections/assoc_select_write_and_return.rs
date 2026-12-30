@@ -10,8 +10,6 @@
 
 use std::path::Path;
 use std::process::Command;
-use xezim::simulate;
-
 fn run(file: &str, top: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
     let output = Command::new(env!("CARGO_BIN_EXE_xezim"))
@@ -49,10 +47,7 @@ fn reported_method_return_testbench() {
     assert!(text.contains("TEST_PASS"), "{text}");
 }
 
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn assert_line(msgs: &[String], want: &str) {
     assert!(

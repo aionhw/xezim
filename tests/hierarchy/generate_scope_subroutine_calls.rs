@@ -61,13 +61,7 @@ endmodule"#;
     );
 }
 
-fn t_lines(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output
-        .iter()
-        .map(|o| o.message.trim_end().to_string())
-        .filter(|l| l.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged_messages as t_lines;
 
 /// A selector rejected by speculative probes still receives unknown-index
 /// handling after its one real evaluation, at the array element's full width.

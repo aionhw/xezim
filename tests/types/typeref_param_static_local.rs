@@ -22,10 +22,7 @@
 //! registering a type-parameter-typed local, so static methods are covered.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 // `T t; t = new(x); return t;` inside a STATIC method — the bare `new()`
 // must resolve T and the return value must reach the caller.

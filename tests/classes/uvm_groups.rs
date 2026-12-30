@@ -1,4 +1,4 @@
-//! The 67 original UVM cases, registered as eight logical libtest groups.
+//! The 68 UVM cases, registered as eight logical libtest groups.
 //! Case implementations remain in their original modules. Every case gets a
 //! fresh thread; failures are collected so later cases still run.
 
@@ -13,18 +13,30 @@ struct Group {
     cases: &'static [Case],
 }
 
-macro_rules! cases {
-    ($($module:ident::$case:ident),+ $(,)?) => {
-        &[$(Case {
-            name: concat!(stringify!($module), "::", stringify!($case)),
-            run: crate::$module::$case,
-        }),+]
+// Derive test names, subprocess selectors and case filters from one list.
+macro_rules! groups {
+    ($($group:ident => [$($module:ident::$case:ident),+ $(,)?]),+ $(,)?) => {
+        const CASE_NAMES: &[&str] = &[
+            $($(concat!(stringify!($module), "::", stringify!($case)),)+)+
+        ];
+
+        $(
+            #[test]
+            fn $group() {
+                run_group(Group {
+                    selector: concat!("uvm_groups::", stringify!($group)),
+                    cases: &[$(Case {
+                        name: concat!(stringify!($module), "::", stringify!($case)),
+                        run: crate::$module::$case,
+                    }),+],
+                });
+            }
+        )+
     };
 }
 
-const FOUNDATION_CONFIG_FACTORY: Group = Group {
-    selector: "uvm_groups::uvm_foundation_config_factory",
-    cases: cases![
+groups! {
+    uvm_foundation_config_factory => [
         uvm_config_db_tests::test_config_db_inst_name,
         uvm_config_db_tests::test_config_db_wildcard,
         uvm_config_db_tests::test_config_db_hit_wildcard_and_miss,
@@ -37,11 +49,7 @@ const FOUNDATION_CONFIG_FACTORY: Group = Group {
         uvm_integration_tests::uvm_factory_overrides_and_by_name,
         uvm_resource_db_raw_type_roundtrip::uvm_resource_db_raw_type_roundtrip,
     ],
-};
-
-const PHASING_VERSIONS: Group = Group {
-    selector: "uvm_groups::uvm_phasing_versions",
-    cases: cases![
+    uvm_phasing_versions => [
         uvm_feature_coverage::uvm_phases_run_in_hierarchy_order,
         uvm_feature_coverage::uvm_objection_drain_time_extends_the_phase,
         uvm_feature_coverage::uvm_global_timeout_ends_a_hung_run_phase,
@@ -53,11 +61,7 @@ const PHASING_VERSIONS: Group = Group {
         uvm_objection_bridge::raise_then_drop_idiom_blocks_until_drop_not_t0,
         uvm_objection_bridge::wait_idiom_works_with_a_variable_threshold,
     ],
-};
-
-const SEQUENCES_TRAFFIC: Group = Group {
-    selector: "uvm_groups::uvm_sequences_traffic",
-    cases: cases![
+    uvm_sequences_traffic => [
         uvm_feature_coverage::uvm_virtual_sequence_drives_two_agents,
         uvm_feature_coverage::uvm_sequence_receives_matching_responses,
         uvm_feature_coverage::uvm_locked_sequence_items_are_contiguous,
@@ -68,11 +72,7 @@ const SEQUENCES_TRAFFIC: Group = Group {
         uvm_integration_tests::uvm_2020_sequence_field_get_type_resolves_declared_type,
         uvm_integration_tests::stress_bench_items_flow_end_to_end_1_2,
     ],
-};
-
-const TLM: Group = Group {
-    selector: "uvm_groups::uvm_tlm",
-    cases: cases![
+    uvm_tlm => [
         uvm_integration_tests::uvm_2020_analysis_imp_decl_routes_to_suffixed_write,
         uvm_integration_tests::uvm_tlm1_blocking_ports_fifo_analysis,
         uvm_integration_tests::uvm_tlm1_nonblocking_family_analysis_fifo,
@@ -82,11 +82,7 @@ const TLM: Group = Group {
         uvm_tlm_coverage::uvm_tlm1_connection_errors,
         uvm_tlm_coverage::uvm_tlm2_passthrough_and_nonblocking_sockets,
     ],
-};
-
-const RAL: Group = Group {
-    selector: "uvm_groups::uvm_ral",
-    cases: cases![
+    uvm_ral => [
         uvm_integration_tests::uvm_1_2_ral_frontdoor_read_write,
         uvm_integration_tests::uvm_1_2_ral_backdoor_peek_poke,
         uvm_ral_coverage::uvm_ral_field_access_policies,
@@ -98,11 +94,7 @@ const RAL: Group = Group {
         uvm_ral_coverage::uvm_ral_explicit_predictor,
         uvm_ral_coverage::uvm_ral_mem_access,
     ],
-};
-
-const DPI: Group = Group {
-    selector: "uvm_groups::uvm_dpi",
-    cases: cases![
+    uvm_dpi => [
         uvm_dpi_library::uvm_1_2_dpi_regex_config_factory_cmdline,
         uvm_dpi_library::uvm_1_2_dpi_regex_diagnostics,
         uvm_dpi_library::uvm_1800_2_2017_dpi_empty_glob_and_wildcard_config,
@@ -110,11 +102,7 @@ const DPI: Group = Group {
         uvm_integration_tests::uvm_2020_concurrent_assertions_sample_with_dpi,
         uvm_integration_tests::uvm_1800_2_2017_config_db_trace_plusarg_with_dpi,
     ],
-};
-
-const PRINTING_REPORTING: Group = Group {
-    selector: "uvm_groups::uvm_printing_reporting",
-    cases: cases![
+    uvm_printing_reporting => [
         uvm_feature_coverage::uvm_report_verbosity_actions_and_overrides,
         uvm_feature_coverage::uvm_cmdline_testname_and_verbosity,
         uvm_integration_tests::uvm_resource_db_report_catcher,
@@ -126,28 +114,13 @@ const PRINTING_REPORTING: Group = Group {
         uvm_printer_fixes::pkg_qualified_static_call,
         uvm_printer_fixes::pkg_qualified_static_factory_create,
     ],
-};
-
-const OBJECTS_FEATURES: Group = Group {
-    selector: "uvm_groups::uvm_objects_features",
-    cases: cases![
+    uvm_objects_features => [
         uvm_feature_coverage::uvm_callbacks_add_and_delete,
         uvm_integration_tests::test_uvm_hello_world,
         uvm_integration_tests::uvm_events_barriers_pools,
         uvm_integration_tests::uvm_field_automation_clone_pack,
     ],
-};
-
-const GROUPS: &[Group] = &[
-    FOUNDATION_CONFIG_FACTORY,
-    PHASING_VERSIONS,
-    SEQUENCES_TRAFFIC,
-    TLM,
-    RAL,
-    DPI,
-    PRINTING_REPORTING,
-    OBJECTS_FEATURES,
-];
+}
 
 fn run_group(group: Group) {
     // Policy subprocesses select one original case inside the registered
@@ -155,9 +128,7 @@ fn run_group(group: Group) {
     let filter = std::env::var("XEZIM_UVM_CASE").ok();
     if let Some(name) = &filter {
         assert!(
-            GROUPS
-                .iter()
-                .any(|g| g.cases.iter().any(|case| case.name == name)),
+            CASE_NAMES.contains(&name.as_str()),
             "unknown XEZIM_UVM_CASE={name:?}; see the case manifest in tests/classes/uvm_groups.rs"
         );
     }
@@ -179,44 +150,4 @@ fn run_group(group: Group) {
         failures.len(),
         group.selector
     );
-}
-
-#[test]
-fn uvm_foundation_config_factory() {
-    run_group(FOUNDATION_CONFIG_FACTORY);
-}
-
-#[test]
-fn uvm_phasing_versions() {
-    run_group(PHASING_VERSIONS);
-}
-
-#[test]
-fn uvm_sequences_traffic() {
-    run_group(SEQUENCES_TRAFFIC);
-}
-
-#[test]
-fn uvm_tlm() {
-    run_group(TLM);
-}
-
-#[test]
-fn uvm_ral() {
-    run_group(RAL);
-}
-
-#[test]
-fn uvm_dpi() {
-    run_group(DPI);
-}
-
-#[test]
-fn uvm_printing_reporting() {
-    run_group(PRINTING_REPORTING);
-}
-
-#[test]
-fn uvm_objects_features() {
-    run_group(OBJECTS_FEATURES);
 }

@@ -1,16 +1,7 @@
 //! Delayed continuous and UDP drivers use inertial semantics. Procedural
 //! nonblocking assignments schedule each captured update (§4.9.4).
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn delayed_ca_indexed_part_select_lands_and_slices_merge() {

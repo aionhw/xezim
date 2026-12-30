@@ -10,16 +10,7 @@
 //! rebuilds mstatus_d/mcause_d this way every cycle — 11% of the 3M-cycle
 //! bench ran interpreted for this alone. All four forms reference-verified.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 const SRC: &str = r#"
 module top;

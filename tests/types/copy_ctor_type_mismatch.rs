@@ -20,10 +20,7 @@
 //! type `cn` before entering the copy-constructor path.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 /// The core regression: `factory f = new(b)` where `b` is an unrelated
 /// `base_cls` must call `factory::new(b)`, not copy-construct `b`.

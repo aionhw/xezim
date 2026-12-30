@@ -2,14 +2,7 @@
 //! whole event expression, with `or`, a comma-free list and `iff`, as its
 //! actual or its default.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// Of a property and a sequence.
 #[test]
