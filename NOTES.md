@@ -11,6 +11,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A handle of `C#(myint)`, with `typedef int myint`, can be assigned to one of
   `C#(int)`: type arguments are compared by the type that a typedef names, and
   `int` matches `bit signed [31:0]` (§6.22.1, §8.25).
+- A handle of `C#(H#(4))` can no longer be assigned to one of `C#(H#(5))`: the
+  arguments of a nested specialization are compared too (§6.22.1, §8.25).
 
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 

@@ -2034,10 +2034,13 @@ impl<'a> Ck<'a> {
         match &e.kind {
             ExprKind::Paren(x) => self.type_arg_sig(x),
             ExprKind::TypeLiteral(dt) => self.datatype_sig(dt),
-            // Only the text of its arguments is kept.
             ExprKind::Specialization(x) => {
-                let class = self.type_arg_sig(&x.base);
-                format!("{}{SPEC_TAG}?>", class_base(&class))
+                let mut names = Vec::new();
+                if !type_path(&x.base, &mut names) {
+                    return "?".into();
+                }
+                let args = parse_spec_args(&x.type_args_text);
+                self.specialized_sig(&names, args.as_deref())
             }
             _ => {
                 let mut names = Vec::new();
@@ -2079,12 +2082,7 @@ impl<'a> Ck<'a> {
                 if type_args.is_empty() {
                     return self.named_type_sig(&names);
                 }
-                match self.named_type(&names) {
-                    Some(Ty::Class(c)) if !is_tagged_class(&c) => {
-                        format!("{}{SPEC_TAG}{}>", self.class_leaf(&c), self.class_spec_sig(&c, type_args))
-                    }
-                    _ => "?".into(),
-                }
+                self.specialized_sig(&names, Some(type_args))
             }
             DataType::Struct(_) => "struct [?]".into(),
             DataType::Enum(_) => "enum [?]".into(),
@@ -2092,6 +2090,17 @@ impl<'a> Ck<'a> {
                 Some(m) => format!("handle [{}.{}]", name.name, m.name),
                 None => format!("handle [{}]", name.name),
             },
+            _ => "?".into(),
+        }
+    }
+
+    /// The class `names` with the arguments `args`, if they are known.
+    fn specialized_sig(&self, names: &[String], args: Option<&[Expression]>) -> String {
+        match self.named_type(names) {
+            Some(Ty::Class(c)) if !is_tagged_class(&c) => {
+                let sig = args.map_or_else(|| "?".into(), |a| self.class_spec_sig(&c, a));
+                format!("{}{SPEC_TAG}{sig}>", self.class_leaf(&c))
+            }
             _ => "?".into(),
         }
     }
@@ -6833,6 +6842,24 @@ fn type_path(e: &Expression, out: &mut Vec<String>) -> bool {
             false
         }
         _ => false,
+    }
+}
+
+/// The arguments of a specialization in an expression, of which the parser
+/// keeps the text.
+fn parse_spec_args(text: &str) -> Option<Vec<Expression>> {
+    let src = format!("typedef c #({text}) t;");
+    let mut parser = sv_parser::parse::Parser::new(crate::lexer::Lexer::new(&src).tokenize());
+    let parsed = parser.parse_source_text();
+    if parser.has_errors() {
+        return None;
+    }
+    match parsed.descriptions.into_iter().next()? {
+        crate::ast::Description::TypedefDecl(td) => match td.data_type {
+            DataType::TypeReference { type_args, .. } => Some(type_args),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
