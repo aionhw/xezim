@@ -4438,7 +4438,7 @@ impl Simulator {
         use crate::ast::types::UnpackedDimension as UD;
         let mut m: HashMap<String, Value> = HashMap::default();
         for c in chain {
-            for (pn, _) in &c.param_defaults {
+            for (pn, _) in c.param_defaults.iter() {
                 if let Some(v) = instance.get_unslotted_prop(pn) {
                     m.entry(pn.clone()).or_insert_with(|| v.clone());
                 }
@@ -4484,7 +4484,7 @@ impl Simulator {
         let mut overrides: HashMap<String, Value> = HashMap::default();
         let mut bound: HashSet<&str> = HashSet::default();
         for c in chain {
-            for (pn, _) in &c.param_defaults {
+            for (pn, _) in c.param_defaults.iter() {
                 if let Some(v) = instance.get_unslotted_prop(pn)
                     && bound.insert(pn.as_str())
                 {
@@ -4629,7 +4629,7 @@ impl Simulator {
             }
             // §8.25: the default specialization and an explicit binding can
             // have equal widths but different state domains (int/integer).
-            for (prop, sig) in &cdef.properties {
+            for (prop, sig) in cdef.properties.iter() {
                 let agg = Self::agg_names_type_param(cdef, prop);
                 if !(agg
                     || sig
@@ -4694,7 +4694,7 @@ impl Simulator {
                     self.seed_class_struct_cells(handle, prop, &su);
                 }
             }
-            for (prop, &(lo, hi, _)) in &cdef.array_properties {
+            for (prop, &(lo, hi, _)) in cdef.array_properties.iter() {
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden) {
                     continue;
                 }
@@ -4735,7 +4735,7 @@ impl Simulator {
                     }
                 }
             }
-            for (prop, (shape, _)) in &cdef.array_nd_properties {
+            for (prop, (shape, _)) in cdef.array_nd_properties.iter() {
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden) {
                     continue;
                 }
@@ -4806,7 +4806,7 @@ impl Simulator {
                     }
                 }
             }
-            for (prop, &(width, _)) in &cdef.queue_properties {
+            for (prop, &(width, _)) in cdef.queue_properties.iter() {
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden) {
                     continue;
                 }
@@ -4938,7 +4938,7 @@ impl Simulator {
         // Value parameters in declaration order: the signature's argument,
         // else the default evaluated against the parameters before it.
         let mut params: HashMap<String, Value> = HashMap::default();
-        for (pname, pdefault) in &cd.param_defaults {
+        for (pname, pdefault) in cd.param_defaults.iter() {
             let v = match arg_of(pname).and_then(|a| self.spec_number_i64(&a)) {
                 Some(n) => Some(n),
                 None => pdefault

@@ -114,7 +114,7 @@ impl Simulator {
                 let Some(class) = self.module.classes.get(scope) else {
                     continue;
                 };
-                for (name, _) in &class.param_defaults {
+                for (name, _) in class.param_defaults.iter() {
                     if visible.insert(name.as_str())
                         && let Some(value) = values.get(&format!("{scope}::{name}"))
                     {
@@ -204,7 +204,7 @@ impl Simulator {
                     let Some(c) = self.module.classes.get(cn) else {
                         break;
                     };
-                    for (pname, _) in &c.param_defaults {
+                    for (pname, _) in c.param_defaults.iter() {
                         if let Some(v) = instance.get_unslotted_prop(pname) {
                             params.entry(pname.clone()).or_insert_with(|| v.clone());
                         }
@@ -214,7 +214,7 @@ impl Simulator {
                     // whose width is that of the concrete type this
                     // specialization selects, so the range folds against
                     // the instance actually being built.
-                    for tp in &c.type_param_names {
+                    for tp in c.type_param_names.iter() {
                         if params.contains_key(tp) {
                             continue;
                         }
@@ -307,7 +307,7 @@ impl Simulator {
             // §8.12 item 2: "The object handle of an embedded covergroup shall
             // be set to null in the new object."
             let base = cd.name.split('#').next().unwrap_or(&cd.name);
-            for (prop, sig) in &cd.properties {
+            for (prop, sig) in cd.properties.iter() {
                 let is_first = seen_props.insert(prop.clone());
                 if sig.type_name.as_deref() == Some(prop)
                     && self
@@ -327,7 +327,7 @@ impl Simulator {
                     }
                 }
             }
-            for (prop, &(w, max)) in &cd.queue_properties {
+            for (prop, &(w, max)) in cd.queue_properties.iter() {
                 if !Self::coll_decl_live(&cd.name, prop, &hidden) {
                     continue;
                 }
@@ -457,7 +457,7 @@ impl Simulator {
                     }
                 }
             }
-            for (prop, &is_str) in &cd.assoc_properties {
+            for (prop, &is_str) in cd.assoc_properties.iter() {
                 if !Self::coll_decl_live(&cd.name, prop, &hidden) {
                     continue;
                 }
@@ -3400,7 +3400,7 @@ impl Simulator {
             let Some(cd) = cn.and_then(|c| self.module.classes.get(c)) else {
                 break;
             };
-            for (n, _) in &cd.param_defaults {
+            for (n, _) in cd.param_defaults.iter() {
                 if cd.type_param_names.iter().any(|t| t == n) {
                     continue;
                 }
@@ -3448,7 +3448,7 @@ impl Simulator {
         // shadowing its ancestors'.
         let mut frame = self.take_pooled_frame();
         for c in chain {
-            for (pn, _) in &c.param_defaults {
+            for (pn, _) in c.param_defaults.iter() {
                 if let Some(v) = instance.get_unslotted_prop(pn) {
                     frame.entry(pn.clone()).or_insert_with(|| v.clone());
                 }
@@ -3506,7 +3506,7 @@ impl Simulator {
         }
         let span = crate::ast::Span::dummy();
         let mut out = Vec::new();
-        for p in &nested.param_order {
+        for p in nested.param_order.iter() {
             if !enc_cd.param_order.contains(p) {
                 break;
             }
@@ -4775,7 +4775,7 @@ impl Simulator {
             // `StructCollKind::Fixed` with a per-level `tail_levels` descriptor;
             // element rows materialize lazily in `extra` on first write so zero
             // owned `{h}#...` keys land in `ClassMetadataKeys`.
-            for (prop, &(_, arr_w, _)) in &cdef.array_of_coll_properties {
+            for (prop, &(_, arr_w, _)) in cdef.array_of_coll_properties.iter() {
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections) {
                     continue;
                 }
@@ -4829,7 +4829,7 @@ impl Simulator {
                 Self::apply_extra_tail_levels(ec, tail_levels);
                 self.has_extra_class_colls = true;
             }
-            for (prop, &is_str) in &cdef.assoc_properties {
+            for (prop, &is_str) in cdef.assoc_properties.iter() {
                 let root = prop.split('[').next().unwrap_or(prop);
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(root).is_some_and(|ec| {
@@ -4907,7 +4907,7 @@ impl Simulator {
             }
             // §8.25: a key sized by a class parameter takes this object's
             // specialization, not the default `assoc_index_props` holds.
-            for (prop, kdt) in &cdef.assoc_key_decl_types {
+            for (prop, kdt) in cdef.assoc_key_decl_types.iter() {
                 let root = prop.split('[').next().unwrap_or(prop);
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(root).is_some_and(|ec| {
@@ -4936,7 +4936,7 @@ impl Simulator {
             // scoped name `<handle>#<member>` in the array tables (mirroring the
             // package/module array path) so push_back/size/index/foreach resolve
             // to independent storage with size starting at 0.
-            for (prop, &(width, max)) in &cdef.queue_properties {
+            for (prop, &(width, max)) in cdef.queue_properties.iter() {
                 let root = prop.split('[').next().unwrap_or(prop);
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(root).is_some_and(|ec| {
@@ -4974,7 +4974,7 @@ impl Simulator {
                 // resolves against this specialization's value parameters.
                 let cap_of = |bound: &crate::ast::expr::Expression| {
                     let mut bindings: HashMap<String, Value> = HashMap::default();
-                    for (name, _) in &cdef.param_defaults {
+                    for (name, _) in cdef.param_defaults.iter() {
                         if let Some(value) = ancestor_value_args
                             .get(&cdef.name)
                             .and_then(|args| args.get(name))
@@ -5039,7 +5039,7 @@ impl Simulator {
                     // The object is not on the heap yet: its value parameters
                     // are read from the instance being built.
                     let mut overrides: HashMap<String, Value> = HashMap::default();
-                    for (pn, _) in &cdef.param_defaults {
+                    for (pn, _) in cdef.param_defaults.iter() {
                         if let Some(v) = instance.get_unslotted_prop(pn) {
                             overrides.insert(pn.clone(), v.clone());
                         }
@@ -5129,7 +5129,7 @@ impl Simulator {
             // Per-instance fixed-size array members (`reg_t gpr[4]`): register
             // the instance-scoped name as a real fixed array and default every
             // element to 0 so index reads / foreach see a populated range.
-            for (prop, &(lo, hi, width)) in &cdef.array_properties {
+            for (prop, &(lo, hi, width)) in cdef.array_properties.iter() {
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(prop).is_some_and(|ec| {
                         matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
@@ -5222,7 +5222,7 @@ impl Simulator {
             // register the full shape so nested index access and multi-var
             // foreach resolve, and default every element to 0 (a class-handle
             // element's default is null). Oversized shapes stay lazy.
-            for (prop, (shape, width)) in &cdef.array_nd_properties {
+            for (prop, (shape, width)) in cdef.array_nd_properties.iter() {
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(prop).is_some_and(|ec| {
                         matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
@@ -5539,7 +5539,7 @@ impl Simulator {
             None => {
                 let mut v = Vec::new();
                 for (ci, cdef) in classes_to_init.iter().enumerate() {
-                    for (prop, sig) in &cdef.properties {
+                    for (prop, sig) in cdef.properties.iter() {
                         if !(cdef.queue_properties.contains_key(prop)
                             || cdef.assoc_properties.contains_key(prop)
                             || cdef.array_properties.contains_key(prop)

@@ -698,7 +698,7 @@ impl Simulator {
             .values()
             .fold(std::collections::HashMap::new(), |mut acc, cd| {
                 let mut seen: Vec<&str> = Vec::new();
-                for (nm, _, _) in &cd.static_collections {
+                for (nm, _, _) in cd.static_collections.iter() {
                     if !seen.contains(&nm.as_str()) {
                         acc.entry(nm.clone()).or_default().push(cd.name.clone());
                         seen.push(nm.as_str());
@@ -759,7 +759,7 @@ impl Simulator {
         self.colliding_static_colls_ready = true;
         let mut static_cols = Vec::new();
         for cd in self.module.classes.values() {
-            for (name, is_assoc, width) in &cd.static_collections {
+            for (name, is_assoc, width) in cd.static_collections.iter() {
                 let is_str = cd
                     .static_assoc_key_types
                     .get(name)

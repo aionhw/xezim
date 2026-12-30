@@ -3404,7 +3404,7 @@ impl Simulator {
         self.struct_capable_prop_names.get_or_init(|| {
             let mut set: HashSet<String> = HashSet::default();
             for cd in self.module.classes.values() {
-                for (name, dt) in &cd.property_types {
+                for (name, dt) in cd.property_types.iter() {
                     // A static of a class-local struct typedef (`typedef
                     // struct {..} e_t; static e_t one;` in a parameterized
                     // class) through the class chain first.
@@ -3418,7 +3418,7 @@ impl Simulator {
                         set.insert(name.clone());
                     }
                 }
-                for (name, sig) in &cd.properties {
+                for (name, sig) in cd.properties.iter() {
                     let Some(tn) = sig.type_name.as_ref() else {
                         continue;
                     };

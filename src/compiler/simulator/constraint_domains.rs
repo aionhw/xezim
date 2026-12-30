@@ -367,7 +367,7 @@ impl Simulator {
                 let Some(cd) = self.module.classes.get(&cn) else {
                     break;
                 };
-                for tp in &cd.type_param_names {
+                for tp in cd.type_param_names.iter() {
                     if type_param_widths.contains_key(tp) {
                         continue;
                     }
@@ -409,7 +409,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
             };
-            for (pname, pdefault) in &cd.param_defaults {
+            for (pname, pdefault) in cd.param_defaults.iter() {
                 if top.contains_key(pname) || self.module.parameters.contains_key(pname) {
                     continue;
                 }
@@ -5969,13 +5969,13 @@ impl Simulator {
                     arrays.insert(prop.clone());
                 }
             }
-            for (prop, &(lo, hi, _)) in &def.array_properties {
+            for (prop, &(lo, hi, _)) in def.array_properties.iter() {
                 if !seen_members.contains(prop) {
                     let (lo, hi) = self.inst_fixed_bounds(def, handle, prop, (lo, hi));
                     shapes.entry(prop.clone()).or_insert_with(|| vec![(lo, hi)]);
                 }
             }
-            for (prop, (dims, _)) in &def.array_nd_properties {
+            for (prop, (dims, _)) in def.array_nd_properties.iter() {
                 if !seen_members.contains(prop) {
                     let dims = self
                         .inst_nd_shape(def, handle, prop)

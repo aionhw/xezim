@@ -281,7 +281,7 @@ impl Simulator {
                         })
                         .map(|(n, _)| n.clone()),
                 );
-                for (n, dt) in &cd.property_types {
+                for (n, dt) in cd.property_types.iter() {
                     // §7.4.1 / §6.18: an alias-typed or enum-typed property
                     // (`byte_t tx;`, `e_t [1:0] penum;`) is a packed vector
                     // too. Its dimensions live behind the typedef, so the
@@ -459,7 +459,7 @@ impl Simulator {
             ident_slow.extend(vif_props.iter().cloned());
             ident_slow.extend(self.struct_capable_names().iter().cloned());
             for (cn, cd) in self.module.classes.iter() {
-                for (p, dt) in &cd.property_types {
+                for (p, dt) in cd.property_types.iter() {
                     if self.class_dt_is_event(cn, dt) {
                         ident_slow.insert(p.clone());
                     }
@@ -665,7 +665,7 @@ impl Simulator {
         }
         let mut coll_candidates = Vec::new();
         for (ci, cdef) in chain.iter().enumerate() {
-            for (prop, sig) in &cdef.properties {
+            for (prop, sig) in cdef.properties.iter() {
                 if cdef.queue_properties.contains_key(prop)
                     || cdef.assoc_properties.contains_key(prop)
                     || cdef.array_properties.contains_key(prop)
@@ -681,7 +681,7 @@ impl Simulator {
         }
         let mut struct_defaults = Vec::new();
         for cdef in chain.iter().rev() {
-            for (prop, dt) in &cdef.property_types {
+            for (prop, dt) in cdef.property_types.iter() {
                 if cdef.static_properties.contains(prop)
                     || cdef.property_inits.contains_key(prop)
                     || !cdef.properties.contains_key(prop)
@@ -704,7 +704,7 @@ impl Simulator {
         // at its type's default; an absent cell read back 0.
         let mut struct_cells = Vec::new();
         for cdef in chain.iter().rev() {
-            for (prop, dt) in &cdef.property_types {
+            for (prop, dt) in cdef.property_types.iter() {
                 if cdef.static_properties.contains(prop)
                     || cdef.property_inits.contains_key(prop)
                     || !cdef.properties.contains_key(prop)
@@ -2318,7 +2318,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(cn) else {
                 break;
             };
-            for p in &cd.string_properties {
+            for p in cd.string_properties.iter() {
                 if seen.insert(p.clone()) {
                     props.push(p.clone());
                 }

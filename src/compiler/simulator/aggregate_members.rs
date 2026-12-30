@@ -6404,7 +6404,7 @@ impl Simulator {
             {
                 return None;
             }
-            for (pname, _) in &cd.param_defaults {
+            for (pname, _) in cd.param_defaults.iter() {
                 if let Some(v) = inst.get_unslotted_prop(pname) {
                     param_overrides.push((pname.clone(), v.clone()));
                 }
@@ -6509,7 +6509,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(cn) else {
                 break;
             };
-            for (name, _) in &cd.param_defaults {
+            for (name, _) in cd.param_defaults.iter() {
                 if !names.contains(name) {
                     names.push(name.clone());
                 }
@@ -6560,7 +6560,7 @@ impl Simulator {
             let Some(c) = self.module.classes.get(cn) else {
                 break;
             };
-            for tp in &c.type_param_names {
+            for tp in c.type_param_names.iter() {
                 if out.iter().any(|(n, _)| n == tp) {
                     continue;
                 }
@@ -6633,7 +6633,7 @@ impl Simulator {
         let set = self.unpacked_struct_prop_names.get_or_init(|| {
             let mut set: HashSet<String> = HashSet::default();
             for cd in self.module.classes.values() {
-                for (name, dt) in &cd.property_types {
+                for (name, dt) in cd.property_types.iter() {
                     let dt = Self::resolve_type_ref(dt, &self.module.typedef_types);
                     if let DataType::Struct(su) = &dt {
                         if Self::spreads_member_wise(su) {

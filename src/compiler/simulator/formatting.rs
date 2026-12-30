@@ -1226,7 +1226,7 @@ impl Simulator {
             let Some(c) = self.module.classes.get(cn) else {
                 break;
             };
-            for (pname, _) in &c.param_defaults {
+            for (pname, _) in c.param_defaults.iter() {
                 if seen_params.contains(&pname.as_str()) {
                     continue;
                 }
@@ -1238,7 +1238,7 @@ impl Simulator {
                     fingerprint.push(';');
                 }
             }
-            for tp in &c.type_param_names {
+            for tp in c.type_param_names.iter() {
                 if seen_params.contains(&tp.as_str())
                     || type_param_widths.iter().any(|(n, _)| *n == tp.as_str())
                 {
@@ -1912,7 +1912,7 @@ impl Simulator {
     pub(super) fn collect_class_real_props(module: &ElaboratedModule) -> HashSet<String> {
         let mut out = HashSet::default();
         for cd in module.classes.values() {
-            for (name, dt) in &cd.property_types {
+            for (name, dt) in cd.property_types.iter() {
                 let real = match dt {
                     DataType::TypeReference { name: tn, .. } => {
                         cd.type_param_names.iter().any(|t| *t == tn.name.name)
