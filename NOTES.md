@@ -85,6 +85,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   containing module instance (§33.7) instead of the literal text, and
   `vpi_get_str` answers `vpiLibrary`/`vpiCell`/`vpiConfig` for a module
   (the defines are in `vpi_user.h` now).
+- **Correctness** — `$past` of an automatic variable in a procedural
+  concurrent assertion is its current value, and `$past(b[i])` with an
+  automatic index reads the past value of `b` at that index (§16.5.1).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
