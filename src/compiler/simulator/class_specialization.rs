@@ -3635,6 +3635,17 @@ impl Simulator {
         let order = &cd.param_order;
         let pname = order.get(i)?;
         let earlier = &order[..i.min(bound.len())];
+        // The default sees the converted value of an earlier parameter.
+        let mut cut: Vec<String> = Vec::new();
+        for (j, b) in bound.iter().enumerate() {
+            if let Some(v) = self.cut_value_param_frag(&cd.name, cd, j, &bound[..j], b) {
+                if cut.is_empty() {
+                    cut = bound.to_vec();
+                }
+                cut[j] = v;
+            }
+        }
+        let bound = if cut.is_empty() { bound } else { &cut };
         let bound_of = |nm: &str| {
             earlier
                 .iter()
@@ -4040,14 +4051,19 @@ impl Simulator {
         }
         // Fold/canonicalize a slot fragment so dependent defaults in later
         // slots see the folded integer value (`cdep#($clog2(8))` -> `"3,6"`).
-        let fold_slot = |i: usize, f: &str| -> String {
+        let fold_slot = |i: usize, f: &str, bound: &[String]| -> String {
             let typed = order.get(i).is_some_and(|p| {
                 self.value_param_integral_context(class_name, p).is_some()
             });
-            typed
+            let folded = typed
                 .then(|| self.fold_const_spec_frag(f.trim(), true))
                 .flatten()
-                .unwrap_or_else(|| self.canonicalize_spec_frag(f))
+                .unwrap_or_else(|| self.canonicalize_spec_frag(f));
+            if typed {
+                self.cut_value_param_frag(class_name, cd, i, bound, &folded).unwrap_or(folded)
+            } else {
+                folded
+            }
         };
         // Resolve each provided fragment: if it is the bare name of the
         // parameter at its own position and that param has a default,
@@ -4072,7 +4088,7 @@ impl Simulator {
                     frags[i] = d;
                 }
             }
-            frags[i] = fold_slot(i, &frags[i]);
+            frags[i] = fold_slot(i, &frags[i], &frags[..i]);
         }
         // Pad missing trailing positions with their defaults, each evaluated
         // in the scope of the parameters before it (§6.20.2). A default that
@@ -4090,13 +4106,100 @@ impl Simulator {
             match self.param_default_fragment(cd, frags.len(), &frags) {
                 Some(d) => {
                     let idx = frags.len();
-                    let folded = fold_slot(idx, &d);
+                    let folded = fold_slot(idx, &d, &frags);
                     frags.push(folded);
                 }
                 None => break, // no reducible default here — leave partial
             }
         }
         frags.join(",")
+    }
+
+    /// §6.20.2, §8.25: the decimal argument `frag` of the integral parameter
+    /// `param_order[i]` converted to the parameter's declared type: 20 for a
+    /// `bit [3:0]` parameter is 4, 200 for a `byte` is -56. `bound` holds the
+    /// arguments before it, which the declared range may name. None when the
+    /// value already fits or the width is not a constant here.
+    fn cut_value_param_frag(
+        &self,
+        class_name: &str,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+        i: usize,
+        bound: &[String],
+        frag: &str,
+    ) -> Option<String> {
+        use crate::ast::types::{DataType, PackedDimension};
+        // A literal above the range of `i64` is not folded to a decimal.
+        let decimal = frag.trim().parse::<i128>().ok();
+        let value = match decimal {
+            Some(v) => v,
+            None => {
+                let NumberLiteral::Integer { size, signed, base, value, .. } =
+                    Self::parse_spec_number(frag)?
+                else {
+                    return None;
+                };
+                let radix = match base {
+                    NumberBase::Binary => 2,
+                    NumberBase::Octal => 8,
+                    NumberBase::Decimal => 10,
+                    NumberBase::Hex => 16,
+                };
+                let v = i128::from(u64::from_str_radix(&value.replace('_', ""), radix).ok()?);
+                match size {
+                    Some(n @ 1..=64) => {
+                        let modulus = 1i128 << n;
+                        let v = v % modulus;
+                        if signed && v >= modulus / 2 { v - modulus } else { v }
+                    }
+                    _ if signed => return None,
+                    _ => v,
+                }
+            }
+        };
+        let pname = cd.param_order.get(i)?;
+        let dt = self.class_param_decl_type(class_name, pname)?;
+        if let DataType::TypeReference { name, .. } = &dt
+            && cd.type_param_names.contains(&name.name.name)
+        {
+            return None;
+        }
+        let resolved = self.resolve_dt(&dt);
+        let (mut width, signed) = self.value_param_integral_context(class_name, pname)?;
+        if let DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. } =
+            &resolved
+            && !dimensions.is_empty()
+        {
+            let mut top: HashMap<String, Value> = HashMap::default();
+            for (p, b) in cd.param_order.iter().zip(bound) {
+                // A parameter without a known value hides a design one.
+                let v = b.trim().parse::<i64>().map_or_else(|_| Value::new(32), Self::signed_i64_value);
+                top.insert(p.clone(), v);
+            }
+            let env = super::elaborate::ParamEnv::Overlay {
+                base: &self.module.parameters,
+                top: &top,
+            };
+            let mut w: u64 = 1;
+            for d in dimensions {
+                let PackedDimension::Range { left, right, .. } = d else {
+                    return None;
+                };
+                let l = super::elaborate::const_eval_i64_with_params_env(left, Some(&env))?;
+                let r = super::elaborate::const_eval_i64_with_params_env(right, Some(&env))?;
+                w = w.checked_mul(l.abs_diff(r).checked_add(1)?)?;
+            }
+            width = u32::try_from(w).ok()?;
+        }
+        if width == 0 || width > 64 {
+            return None;
+        }
+        let modulus = 1i128 << width;
+        let mut cut = value.rem_euclid(modulus);
+        if signed && cut >= modulus / 2 {
+            cut -= modulus;
+        }
+        (decimal != Some(cut)).then(|| cut.to_string())
     }
 
     /// The active method's lexical specialization, including an inherited
