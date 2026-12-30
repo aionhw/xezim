@@ -6048,7 +6048,7 @@ impl Simulator {
         // declared with (the `new` branch below), and the bare `C::new`
         // constructs too rather than reading a name.
         let typed_ctor = Self::typed_ctor_call(rvalue)
-            .and_then(|(prefix, args)| self.construct_typed_ctor(prefix, args));
+            .and_then(|(prefix, args)| self.construct_typed_ctor(&prefix, args));
         let val = if first_row.is_some() {
             Value::zero(w)
         } else if let Some(v) = typed_ctor {

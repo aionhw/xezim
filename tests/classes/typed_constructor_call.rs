@@ -83,6 +83,23 @@ fn a_typed_constructor_without_parentheses_constructs() {
 }
 
 #[test]
+fn bare_parameterized_constructor_uses_default_or_given_specialization() {
+    // IEEE 1800-2023 §8.8: a bare (paren-less) typed constructor of a
+    // PARAMETERIZED class, `P#()::new` / `P#(k)::new`, builds the default
+    // (or given) specialization. `class P #(int N = 1)` + `super.new(N)`
+    // records kind = 10+N, id = N.
+    let o = run(r#"
+  Base c0, c5;
+  initial begin
+    c0 = P#()::new;   // empty spec, bare -> default N=1
+    c5 = P#(5)::new;  // given spec, bare
+    $display("T|c0=%s c5=%s", show(c0), show(c5));
+  end
+"#);
+    expect(&o, "T|c0=11/1 c5=15/5");
+}
+
+#[test]
 fn typed_constructors_that_already_built_the_right_class_keep_working() {
     let o = run(r#"
   function automatic Base fmake(); Base t; t = Derived::new(); return t; endfunction

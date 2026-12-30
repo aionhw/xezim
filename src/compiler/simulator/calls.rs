@@ -22,7 +22,8 @@ impl Simulator {
             // §8.8/§13.5.1: constructor actuals precede the callee scope.
             if matches!(&func.kind, ExprKind::MemberAccess(__z) if __z.member.name == "new") {
                 let normalized = Self::strip_spec_shape(func);
-                if Self::typed_ctor_call(&normalized).is_some_and(|(prefix, _)| prefix == base)
+                if Self::typed_ctor_call(&normalized)
+                    .is_some_and(|(prefix, _)| prefix.as_str() == base.as_str())
                     && let Some(v) = self.construct_typed_ctor(&format!("{base}#({sig})"), args)
                 {
                     return v;

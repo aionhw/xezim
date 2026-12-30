@@ -627,6 +627,90 @@ impl Simulator {
         if let Some(disabled) = self.constraint_mode_disabled.get(&src_handle).cloned() {
             self.constraint_mode_disabled.insert(new_handle, disabled);
         }
+        // §8.12 / §18.4/§18.14: a shallow copy captures the source's RNG stream
+        // and randc / dist schedule state so the copy randomizes exactly like the
+        // source from its current position. As the reference simulator does, both
+        // the source and the copy then hold private per-object streams at the
+        // same position: the source leaves the caller/process stream and the copy
+        // starts from the same state, so later interleaved `randomize()` calls on
+        // the two objects stay in lockstep.
+        let src_stream = if let Some(&h) = self.obj_rng.get(&src_handle) {
+            h
+        } else {
+            // Replicate `cur_rng()` precedence: innermost object on the
+            // randomize stack that owns a stream, else the process stream.
+            match self
+                .obj_rng_stack
+                .iter()
+                .rev()
+                .copied()
+                .find(|h| self.obj_rng.contains_key(h))
+            {
+                Some(h) => self.obj_rng[&h],
+                None => *self.process_rng(self.current_pid),
+            }
+        };
+        self.obj_rng.insert(src_handle, src_stream);
+        self.obj_rng.insert(new_handle, src_stream);
+        // Clone (not move) each per-instance randc/dist schedule to the copy.
+        let src_keys: Vec<(usize, String)> = self
+            .randc_used
+            .keys()
+            .chain(self.randc_pending.keys())
+            .chain(self.dist_decks.keys())
+            .filter(|(h, _)| *h == src_handle)
+            .cloned()
+            .collect();
+        for (_, name) in src_keys {
+            let src_key = (src_handle, name.clone());
+            let dst_key = (new_handle, name);
+            if let Some(v) = self.randc_used.get_mut(&src_key).cloned() {
+                self.randc_used.insert(dst_key.clone(), v);
+            }
+            if let Some(v) = self.randc_pending.get_mut(&src_key).cloned() {
+                self.randc_pending.insert(dst_key.clone(), v);
+            }
+            if let Some(v) = self.dist_decks.get_mut(&src_key).cloned() {
+                self.dist_decks.insert(dst_key, v);
+            }
+        }
+        let wide_src: Vec<(usize, String)> = self
+            .randc_wide
+            .keys()
+            .filter(|(h, _)| *h == src_handle)
+            .cloned()
+            .collect();
+        for (_, name) in wide_src {
+            if let Some(v) = self.randc_wide.get(&(src_handle, name.clone())).copied() {
+                self.randc_wide.insert((new_handle, name), v);
+            }
+        }
+        let wide_pend: Vec<(usize, String)> = self
+            .randc_wide_pending
+            .keys()
+            .filter(|(h, _)| *h == src_handle)
+            .cloned()
+            .collect();
+        for (_, name) in wide_pend {
+            if let Some(v) =
+                self.randc_wide_pending
+                    .get(&(src_handle, name.clone()))
+                    .cloned()
+            {
+                self.randc_wide_pending.insert((new_handle, name), v);
+            }
+        }
+        let picked: Vec<String> = self
+            .dist_picked_once
+            .iter()
+            .filter(|(h, _)| *h == src_handle)
+            .map(|(_, n)| n.clone())
+            .collect();
+        for name in picked {
+            if self.dist_picked_once.contains(&(src_handle, name.clone())) {
+                self.dist_picked_once.insert((new_handle, name));
+            }
+        }
         // §8.12: instance handles are copied, so a live virtual-interface
         // binding of the source object is shared by the copy. A declared
         // `virtual I vi` property binds in `virtual_iface_bindings` keyed by

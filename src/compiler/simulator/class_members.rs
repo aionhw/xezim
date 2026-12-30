@@ -6682,30 +6682,44 @@ impl Simulator {
     /// A package-qualified `pkg::C::new` yields `C`, the name classes are
     /// kept under. `super.new` and `this.new` are not typed constructor
     /// calls.
-    pub(crate) fn typed_ctor_call(e: &Expression) -> Option<(&str, &[Expression])> {
+    pub(crate) fn typed_ctor_call(e: &Expression) -> Option<(String, &[Expression])> {
         let (callee, args): (&Expression, &[Expression]) = match &e.kind {
             ExprKind::Call(bx_call1) => { let (func, args) = (&bx_call1.func, &bx_call1.args); (func, args.as_slice()) },
             _ => (e, &[]),
         };
-        let prefix = match &callee.kind {
+        let prefix: String = match &callee.kind {
             ExprKind::Ident(h)
                 if h.root.is_none()
                     && (2..=3).contains(&h.path.len())
                     && h.path.last().is_some_and(|s| s.name.name == "new")
                     && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
-                h.path[h.path.len() - 2].name.name.as_str()
+                h.path[h.path.len() - 2].name.name.clone()
             }
             ExprKind::MemberAccess(bx_member_access26) if bx_member_access26.member.name == "new" => { let (expr, _member) = (&bx_member_access26.expr, &bx_member_access26.member); match &expr.kind {
                 ExprKind::Ident(h)
                     if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
                 {
-                    h.path[0].name.name.as_str()
+                    h.path[0].name.name.clone()
                 }
                 ExprKind::MemberAccess(bx_member_access27) if matches!(&bx_member_access27.expr.kind, ExprKind::Ident(p)
                         if p.root.is_none() && p.path.len() == 1 && p.path[0].selects.is_empty()) =>
                 {let (_pkg, cls) = (&bx_member_access27.expr, &bx_member_access27.member);
-                    cls.name.as_str()
+                    cls.name.clone()
+                }
+                // §8.8: a parameterized typed constructor `Ext#(..)::new`
+                // (`C#()::new` / `pkg::C#(w)::new`) parses with the
+                // specialization inside the constructor's member access.
+                // Render the canonical `Base#(args)` prefix so
+                // `resolve_class_scope_prefix` reconstructs the default
+                // (or given) specialization.
+                ExprKind::Specialization(bx_specialization) => {let (base, type_args_text) = (&bx_specialization.base, &bx_specialization.type_args_text);
+                    let bn = Self::leaf_ident_name(base)?;
+                    format!(
+                        "{}#({})",
+                        bn,
+                        Self::normalize_spec_ws(type_args_text)
+                    )
                 }
                 _ => return None,
             } },

@@ -159,7 +159,7 @@ impl<'a> BytecodeCompiler<'a> {
         // does, rather than reading a class-scope name.
         if !matches!(expr.kind, ExprKind::Call(_))
             && let Some((prefix, _)) = crate::compiler::simulator::Simulator::typed_ctor_call(expr)
-            && self.is_static_receiver(prefix)
+            && self.is_static_receiver(prefix.as_str())
         {
             let call = Expression::new(
                 ExprKind::Call(Box::new(CallData {
