@@ -16,6 +16,7 @@ form should cost no more than its workaround.
 | `n8` | package functions over an open-array formal `real tab[]`, called with a fixed-size module array and passing the formal on, reading `tab.size()` (§7.5, §7.12, §13.5) | the lookup over the module array with its length a constant |
 | `n9` | `return mk(...)` from a struct-returning function, its result assigned whole (§7.2, §10.6, §13.4.1) | the same arithmetic on plain reals |
 | `n10` | a while loop in a function over an open-array and a struct formal, passing the struct formal whole to another function (§7.2, §12.7.4, §13.5) | the same walk on plain reals with the current written out |
+| `n11` | `n9`'s calls in a module instance, their results assigned whole to the instance's struct variables (§7.2, §10.4, §23.3) | the same instance on plain reals |
 
 ```bash
 bench/rnm_natural/run.py                          # target/release/xezim

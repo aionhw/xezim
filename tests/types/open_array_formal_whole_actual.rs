@@ -5,7 +5,8 @@
 //! element count (§7.12). A write to the formal changes only the copy.
 //! §7.2, §13.5: a struct formal passed whole to another function is a copy
 //! too. Each result here is the one the leftmost-first copy gives; a
-//! reversed copy or a shared one gives another.
+//! reversed copy or a shared one gives another. A struct-returning call
+//! assigned whole in a module instance writes every member (§7.2, §10.4).
 
 use xezim::simulate;
 
@@ -92,4 +93,52 @@ fn formals_are_copies() {
     assert_eq!(i(&sim, "up0"), 1, "caller's array unchanged");
     assert_eq!(i(&sim, "r_whole"), 11, "callee's struct copy only");
     assert_eq!(i(&sim, "es_v"), 2, "caller's struct unchanged");
+}
+
+const INSTANCE_SRC: &str = r#"
+package q;
+  typedef struct { real V; real R; } e_t;
+  function automatic e_t mk(input real v, input real r);
+    return '{V: v, R: r};
+  endfunction
+  function automatic e_t twice(input e_t a);
+    return mk(2.0 * a.V, 2.0 * a.R);
+  endfunction
+endpackage
+module leaf_cell(input bit t);
+  import q::*;
+  e_t x, y, z;
+  int before_nba, after_nba;
+  always @(t) begin
+    x = mk(3.0, 5.0);
+    y = twice(x);
+    z <= twice(y);
+    before_nba = $rtoi(z.V);
+    #1 after_nba = $rtoi(z.V * 100.0 + z.R);
+  end
+endmodule
+module tb;
+  bit t = 0;
+  leaf_cell u0(.t(t));
+  int xv, yv, yr;
+  initial begin
+    #1 t = 1;
+    #5 xv = $rtoi(u0.x.V * 100.0 + u0.x.R);
+    yv = $rtoi(u0.y.V);
+    yr = $rtoi(u0.y.R);
+  end
+endmodule
+"#;
+
+/// §7.2, §10.4.1, §10.4.2: in a module instance, whose struct variables
+/// have member signals but no container, a struct-returning call assigned
+/// whole writes every member, blocking or nonblocking.
+#[test]
+fn instance_struct_assigned_from_call() {
+    let sim = simulate(INSTANCE_SRC, 20).expect("simulate failed");
+    assert_eq!(i(&sim, "xv"), 305, "x = mk(3, 5)");
+    assert_eq!(i(&sim, "yv"), 6, "y = twice(x): V");
+    assert_eq!(i(&sim, "yr"), 10, "y = twice(x): R");
+    assert_eq!(i(&sim, "u0.before_nba"), 0, "z <= ... lands after the block");
+    assert_eq!(i(&sim, "u0.after_nba"), 1220, "z = twice(y)");
 }

@@ -18,6 +18,7 @@
 //!   and passed on, and its `size()`.
 //! - §7.2, §10.6, §13.4.1: a struct result returned from another call.
 //! - §7.2, §12.7.4, §13.5: a struct formal passed whole from inside a loop.
+//! - §7.2, §10.4, §23.3: a struct result assigned whole in a module instance.
 
 fn run(files: &[&str]) -> String {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/rnm_natural");
@@ -134,4 +135,9 @@ fn struct_result_of_another_call_compiles() {
 #[test]
 fn struct_formal_passed_whole_in_loop_compiles() {
     compare(&["n10_natural.sv"], &["n10_workaround.sv"]);
+}
+
+#[test]
+fn instance_struct_result_assigned_whole_compiles() {
+    compare(&["n11_natural.sv"], &["n11_workaround.sv"]);
 }
