@@ -7,6 +7,8 @@ of options and environment variables is in the
 [coverage](coverage-guide.md), [power intent (UPF)](upf-guide.md) and
 [debugging](DEBUGGING.md).
 
+* [Upgrading to 0.12.0](#upgrading-to-0120)
+* [Input port defaults](#input-port-defaults)
 * [Running a simulation](#running-a-simulation)
   * [Checking and reusing a design](#checking-and-reusing-a-design)
 * [VHDL designs](#vhdl-designs)
@@ -27,6 +29,45 @@ of options and environment variables is in the
 * [Module-timescale extension](#module-timescale-extension)
 * [Sources written for other simulators](#sources-written-for-other-simulators)
 * [Non-standard extensions](#non-standard-extensions)
+
+## Upgrading to 0.12.0
+
+1. Check the installed version and revision with `xezim -V`. If building from
+   source, use the matching core and parser revisions pinned in `Cargo.toml`.
+2. Recompile saved designs from their sources. The automatic design cache
+   includes the version, so the first run rebuilds it.
+3. Regenerate [checkpoints](#checkpoints) with the new executable. Save and
+   restore with the same build. Older snapshots lack some of the state needed
+   to resume suspended processes and pending aggregate assignments.
+4. Existing Verilog and SystemVerilog commands work without a language flag.
+   Add `--ena-vhd` for [VHDL and mixed designs](#vhdl-designs), including
+   when loading a compiled design that contains VHDL.
+
+## Input port defaults
+
+An omitted connection and an explicitly open named connection have different
+meanings. For example, save this as `ports.sv` and run `xezim ports.sv`.
+
+```systemverilog
+module leaf(input wire rst = 1'b1);
+endmodule
+
+module top;
+  leaf omitted();
+  leaf fallback(.*);
+  leaf disconnected(.*, .rst());
+  initial #1 $display("%b %b %b", omitted.rst, fallback.rst, disconnected.rst);
+endmodule
+```
+
+The output is `1 1 z`. The omitted input uses its default. The wildcard finds
+no `rst` in the parent, so it also uses the default. The explicit `.rst()`
+leaves the wire undriven. If you declare `wire rst = 0;` in `top`, the
+wildcard connects that wire and the output becomes `1 0 z`.
+
+A blank ordered argument uses the input default when one exists. The shorthand
+`.rst` requires a same-named signal even when the input has a default.
+See IEEE 1800-2023 §§23.2.2.4 and 23.3.2.1–4.
 
 ## Running a simulation
 

@@ -4,9 +4,32 @@ Release notes, verified workloads and compliance results. The user guide is
 in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 [docs/building.md](docs/building.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-# What's new in 0.11
+# What's new in 0.12
 
-### Unreleased
+### Unreleased — 0.12.0
+
+#### Mixed-language simulation and SystemVerilog execution
+
+The standard build now supports VHDL-2008 and selected VHDL-2019 features
+behind `--ena-vhd`. Start with the [mixed-language examples](README.md#try-vhdl-and-mixed-language-simulation)
+or the [VHDL guide](docs/vhdl-guide.md). Verilog and SystemVerilog remain
+the default. The opt-in applies to both the simulator and the standalone parser.
+
+**Upgrade.** Recompile saved designs and regenerate checkpoints from source.
+Use the same simulator build to save and restore a checkpoint.
+See [upgrading to 0.12.0](docs/user-guide.md#upgrading-to-0120).
+
+- **Correctness** — An input without a matching `.*` connection takes its
+  declared default, evaluated with the instance's parameters. A blank
+  positional argument also uses the default. An explicit `.name()` leaves
+  the input open, even alongside `.*`. An implicit `.name` still requires
+  a matching signal (IEEE 1800-2023 §§23.2.2.4 and 23.3.2.1–4).
+- **Correctness** — A virtual method called by a base constructor dispatches
+  to the derived override before the derived property initializers run.
+  Nonvirtual calls keep the base implementation (§8.20).
+- **Correctness** — A final cycle-delay range in a blocking `expect` can
+  retry on subsequent clock events. Actions that use `break` or `continue`
+  retain their enclosing loop as the target (§16.17).
 
 - **Performance** — A `typedef` in a method body that names the type it named
   the last time leaves the design's type tables alone, and with them the plans
@@ -1486,6 +1509,8 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   fails to parse and needs `-sv`/`--sv` (every file as SystemVerilog);
   `--v2001`/`-v2001` forces the Verilog-2001 set for every file. An
   explicit `--keywords` choice wins over the extension and over `-sv`.
+
+# What's new in 0.11
 
 ### 0.11.8 — power-aware simulation, scheduling, and SystemVerilog conformance (December 2026)
 

@@ -109,38 +109,26 @@
 
 The [feature list](docs/features.md) has the details.
 
-## What's new in 0.11.8
+## What's new in 0.12.0 (unreleased)
 
-- UPF clears unretained queues, dynamic arrays and associative arrays on
-  every power-down. Power switches, input isolation and retention selections
-  cover more configurations. See the [UPF guide](docs/upf-guide.md).
-- Fixed unpacked class properties, including arrays of queues, use each
-  object's specialized bounds and declared index order. Interface tasks can
-  be defined by a connected module, including `extern forkjoin` tasks.
-- SDF annotations support more delay constructs, and `$sdf_annotate` applies
-  its scale and log arguments. VPI routines can use worker-thread calls
-  while the simulator waits for the routine to return.
-- Delayed-update processing skips work with no due events. Toggle coverage
-  records time at `1` and at `x` or `z` for SAIF statistics.
+- **Mixed-language simulation.** Use `--ena-vhd` to run VHDL or combine it with
+  SystemVerilog in the standard build. Idle VHDL processes and unchanged
+  boundary inputs now require less work. [Try the examples](#try-vhdl-and-mixed-language-simulation).
+- **SystemVerilog.** Parameterized classes retain property widths across
+  specializations. Struct copies and delayed assignments preserve collection
+  members. [Input port defaults](docs/user-guide.md#input-port-defaults) now
+  distinguish omitted connections, empty named connections and wildcard matches.
+- **Assertions and compiled execution.** Eligible concurrent assertion
+  expressions compile on first use. Signed operands keep their declared
+  behavior. Compiled methods handle more array arguments and struct returns.
+- **Debugging.** [Save a transcript](docs/user-guide.md#saving-a-transcript)
+  with `--tee` and [trace memory growth](docs/user-guide.md#diagnosing-memory-growth)
+  during elaboration. Checkpoints preserve pending struct assignments and
+  suspended event controls.
 
-Recompile previously saved compiled designs when upgrading. See the
-[release notes](NOTES.md) for library macro options and the complete changes.
-
-## Recent changes on main
-
-- The standard build can run [VHDL and mixed-language designs](#try-vhdl-and-mixed-language-simulation)
-  with `--ena-vhd`. A SystemVerilog testbench can read VHDL record arrays
-  as packed vectors. Verilog and SystemVerilog remain the default.
-- Associative arrays preserve struct keys in `foreach` loops. Writes into
-  struct elements create entries that `exists()` and `num()` can see.
-  See [associative arrays of structs](docs/user-guide.md#associative-arrays-of-structs).
-- Signed and wide selects use the correct bit labels. Partial net release
-  preserves the force on the remaining bits, and writes through a `ref`
-  argument can wake a waiting fork before the task returns.
-  See [selects and procedural timing](docs/user-guide.md#selects-and-procedural-timing).
-- `--tee` keeps the console streams visible, saves a transcript, and
-  preserves the exit status when a signal stops the run.
-  See [saving a transcript](docs/user-guide.md#saving-a-transcript).
+**Upgrading from 0.11.x?** Recompile saved designs and regenerate checkpoints.
+See the [upgrade guide](docs/user-guide.md#upgrading-to-0120) and
+[release notes](NOTES.md) for details.
 
 ## What Xezim does
 
@@ -290,7 +278,7 @@ a module whose class has 128 constraint expressions at 44 MiB instead of
 - **UVM:** the mbits-mirafra AVIP base tests for AXI4, APB, I3C, SPI and
   AXI4-Lite print the same UVM messages as a commercial reference simulator,
   and 32 of 35 UVM 1800.2-2017 example testbenches pass.
-- **Regression suite:** the 0.11.8 default suite passes 9,906 tests, with
+- **Regression suite:** the 0.12.0 default suite passes 11,921 tests, with
   three ignored. CI also runs two JIT smoke tests. Many expected results
   were checked against a reference simulator. See
   [CONTRIBUTING.md](CONTRIBUTING.md#test-suites).
