@@ -124,6 +124,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   compiled: a testbench creating objects under three type overrides runs
   18% fewer instructions. A member access through the handle, a write to it
   or passing it to a call still runs on the interpreter.
+- **Correctness** — A typed unpacked-array pattern item of an unpacked array
+  concatenation contributes every element, including when its declared bounds
+  do not start at zero (§10.10, §10.10.1).
 
 - **Correctness** — A dynamic array or queue assigned to a fixed-size
   subarray (`A[1] = B`) copies left-to-right, with a run-time error and no
