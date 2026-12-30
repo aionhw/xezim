@@ -329,7 +329,7 @@ verified against the language standard and against a commercial reference
 simulator. Longer term, the project looks at cloud-scale and distributed
 multi-CPU simulation.
 
-The project was previously developed under the name `sisSIM`.
+The project was previously developed under the name `sisvsim`.
 
 ## Contributors
 
