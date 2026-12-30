@@ -88,6 +88,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — `$past` of an automatic variable in a procedural
   concurrent assertion is its current value, and `$past(b[i])` with an
   automatic index reads the past value of `b` at that index (§16.5.1).
+- **Correctness** — A `default disable iff` extends to assertions in nested
+  module declarations, with its signals resolving in the declaring scope
+  (§16.15). Child instances keep their own defaults.
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
