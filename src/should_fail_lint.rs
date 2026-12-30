@@ -14,8 +14,8 @@
 use xezim_core::SourceDefinition;
 use xezim_core::Value;
 use xezim_core::ast::decl::{
-    ClassDeclaration, ClassItem, ClassMethodKind, ClassQualifier, ModuleItem, ParameterDeclaration,
-    ParameterKind, TypedefDeclaration,
+    ClassDeclaration, ClassItem, ClassMethodKind, ClassQualifier, MethodSpecifier, ModuleItem,
+    ParameterDeclaration, ParameterKind, TypedefDeclaration,
 };
 use xezim_core::ast::module::ModuleDeclaration;
 use xezim_core::ast::expr::{
@@ -2247,17 +2247,43 @@ fn check_class(
                 };
                 let is_virt = m.qualifiers.contains(&ClassQualifier::Virtual);
                 if let Some(spec) = specifier {
-                    if spec.is_initial() && !is_virt {
+                    // §8.20 / §8.20.5: `:final` never requires `virtual` nor
+                    // a base — a root class may declare a non-virtual :final
+                    // method. `:initial` never requires `virtual` either (it
+                    // defines a method for the first time). Only `:extends`
+                    // requires either, since it must override an ancestor's
+                    // virtual method (checked in class_checks.rs).
+                    if spec.is_extends() && !is_virt && !has_base {
                         errs.push(format!(
-                            "class '{}': ':initial' specifier on method '{}' requires \
-                             'virtual' (IEEE 1800-2023 §8.20.5)",
+                            "class '{}': ':extends' on method '{}' requires a base class \
+                             or 'virtual' (IEEE 1800-2023 §8.20.5)",
                             c.name.name, mname
                         ));
-                    } else if (spec.is_extends() || spec.is_final()) && !is_virt && !has_base {
+                    }
+                    // §8.20: `pure virtual function :final` is illegal — a
+                    // final method cannot later be overridden, so declaring it
+                    // pure virtual is contradictory.
+                    let pure = m.qualifiers.contains(&ClassQualifier::Pure)
+                        || matches!(m.kind, ClassMethodKind::PureVirtual(_));
+                    if spec.is_final() && pure {
                         errs.push(format!(
-                            "class '{}': method specifier on non-virtual method '{}' \
-                             requires a base class or 'virtual' (IEEE 1800-2023 §8.20.5)",
-                            c.name.name, mname
+                            "class '{}': 'pure virtual function :final' is illegal; a final \
+                             method cannot be pure virtual (IEEE 1800-2023 §8.20)",
+                            c.name.name
+                        ));
+                    }
+                    if c.is_interface {
+                        let label = match spec {
+                            MethodSpecifier::Final => ":final",
+                            MethodSpecifier::Extends => ":extends",
+                            MethodSpecifier::Initial => ":initial",
+                            MethodSpecifier::FinalExtends => ":final :extends",
+                            MethodSpecifier::FinalInitial => ":final :initial",
+                        };
+                        errs.push(format!(
+                            "class '{}': method override specifier '{}' on an interface \
+                             class method is illegal (IEEE 1800-2023 §8.26.2)",
+                            c.name.name, label
                         ));
                     }
                 }

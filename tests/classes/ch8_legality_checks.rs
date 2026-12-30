@@ -26,9 +26,10 @@ fn qualifier_exclusivity_and_duplicates_rejected() {
         ("static virtual function void sv(); endfunction", "both 'static' and 'virtual'"),
         ("rand function void rf(); endfunction", "cannot have 'rand' or 'randc'"),
         ("virtual virtual function void vv(); endfunction", "duplicate 'virtual'"),
-        ("function :initial void fi(); endfunction", "':initial' specifier"),
+        // §8.20 / §8.20.5: a root class may declare a NON-virtual
+        // `:initial` or `:final` method (they never require 'virtual').
+        // Only `:extends` requires a base or 'virtual' to override.
         ("function :extends void fe(); endfunction", "method specifier on non-virtual"),
-        ("function :final void ff(); endfunction", "method specifier on non-virtual"),
     ] {
         let src = format!(
             "class C;\n  {decl}\nendclass\nmodule t; C c; endmodule\n"
