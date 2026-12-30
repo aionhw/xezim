@@ -1819,6 +1819,31 @@ impl Simulator {
         ))
     }
 
+    /// §8.25: the width of a param-sized return type as bound at `handle` —
+    /// value parameters read from the object plus TYPE parameters bound to
+    /// their concrete widths, so `$bits(TD)` folds against the
+    /// specialization. `static_dyn_w` (already computed for a static,
+    /// no-object call) short-circuits. 0 when the range cannot fold.
+    fn instance_dyn_ret_width(
+        &self,
+        handle: usize,
+        rt: &DataType,
+        static_dyn_w: Option<u32>,
+    ) -> u32 {
+        if let Some(w) = static_dyn_w {
+            return w;
+        }
+        let mut values: HashMap<String, Value> =
+            self.instance_value_params(handle).into_iter().collect();
+        for (tp, tw) in self.instance_type_param_widths(handle) {
+            values
+                .entry(tp)
+                .or_insert_with(|| Value::from_u64(u64::from(tw), tw));
+        }
+        let scope = self.instance_param_env(&values);
+        super::elaborate::resolve_type_width_env(rt, Some(&scope), Some(&self.module.typedefs))
+    }
+
     pub(super) fn method_formal_param_width(
         &mut self,
         handle: usize,
@@ -3848,9 +3873,20 @@ impl Simulator {
                     // §11.6.1: `return a + b;` is sized by the type bound to
                     // `T`, not by its operands.
                     ClassMethodKind::Function(f) => tp_ret_fit.map_or_else(
-                        || {
-                            self.scalar_formal_integral(&f.return_type)
-                                .map_or(0, |(w, _)| w)
+                        || match &dyn_ret_type {
+                            // §8.25: a return range sized by a class
+                            // parameter — value or TYPE
+                            // (`logic [$bits(TD):0]`) — sizes the return
+                            // expression in the assignment-like context of
+                            // the return type; resolve it against this
+                            // object's bindings so the carry out of
+                            // `return a + b;` survives.
+                            Some(rt) => {
+                                self.instance_dyn_ret_width(handle, rt, static_dyn_w)
+                            }
+                            None => self
+                                .scalar_formal_integral(&f.return_type)
+                                .map_or(0, |(w, _)| w),
                         },
                         |(w, _)| w,
                     ),
@@ -4232,19 +4268,7 @@ impl Simulator {
                 // last assignment happened to carry.
                 if let Some(rt) = &dyn_ret_type {
                     if !ret.is_real {
-                        let w = match static_dyn_w {
-                            Some(w) => w,
-                            None => {
-                                let values: HashMap<String, Value> =
-                                    self.instance_value_params(handle).into_iter().collect();
-                                let scope = self.instance_param_env(&values);
-                                super::elaborate::resolve_type_width_env(
-                                    rt,
-                                    Some(&scope),
-                                    Some(&self.module.typedefs),
-                                )
-                            }
-                        };
+                        let w = self.instance_dyn_ret_width(handle, rt, static_dyn_w);
                         if w > 0 && (w != ret.width || ret.is_fill) {
                             ret = ret.resize_for_assign(w);
                         }
