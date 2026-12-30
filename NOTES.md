@@ -28,6 +28,31 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Performance** — A store to such a property copies no parameter value once
   the width of its specialization is known (§8.25). Each store wrote every
   value parameter of the class out as decimal text to look the width up.
+- **Performance** — The booleans of a concurrent assertion's sequences are
+  compiled the first time they are evaluated, and later evaluations run the
+  program (§16.7). The interpreter looked up every name and worked out every
+  width again at each clock tick. A boolean stays with the interpreter when it
+  uses a sequence's local variable, a sampled-value function, a function that
+  isn't inlined, a name through `$root`, a clocking block, a class or a virtual
+  interface (`cb.d`, `S::d`, `vif.d`), an automatic variable, a string, a real,
+  or a dynamic, associative or queue array, and in some cases of `===`, fill
+  literals and selects. At a tick where the index of a select has x or z bits
+  or is out of the range (§11.5.1), the interpreter evaluates the boolean. The
+  first four runs of a program also run the interpreter; if they disagree, the
+  boolean stays with the interpreter and `[PURE-DIVERGE]` is printed.
+  `XEZIM_PURE_EXPRS=0` compiles none, `XEZIM_PURE_VERIFY=1` checks every
+  evaluation, `XEZIM_PURE_SITES=1` names each boolean that isn't compiled and
+  why, and `XEZIM_PROFILE_TIMING=1` prints the counts.
+- **Correctness** — A signed signal, local variable or `$past`/`$sampled` value
+  in an assertion's boolean is extended by its sign next to a wider operand, as
+  in `(-a) > u` (§11.8.1, §16.5.1). `$rose`, `$fell`, `$stable`, `$changed`,
+  `$onehot`, `$onehot0` and `$isunknown` make the expression around them
+  unsigned, and `$countones` is signed (§16.9.3, §20.9). A size cast has the
+  sign of its operand, and a cast to an integral type or a typedef that type's
+  sign, also in interpreted code (§6.24.1).
+- **Correctness** — A cast to an unsigned type (`time'(u)`, `bit'(u)`) makes the
+  compiled expression around it unsigned (§6.24.1, §11.8.1). In
+  `sb + time'(u)`, a signed `sb` was extended by its sign.
 - VHDL simulation skips idle groups of signals and pending array or record
   updates during delta cycles. Processes watching slices of the same bus
   share an event check. Independent zero-delay drivers of disjoint array elements

@@ -390,7 +390,8 @@ thread_local! {}
 // 5f8d: method signal ranges and unpacked collection element types.
 // 5f8e: local increments and scalar functions on unpacked structures.
 // 5f8f: whole-array arguments and nested structure returns.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8f;
+// 5f90: a cast to an integral type has that type's sign (§6.24.1, §11.8.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f90;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -985,7 +986,8 @@ macro_rules! write_sig {
 // Scoped call receivers, scope formatting and local queue copies.
 // Class events, lexical clock reads and member queue concatenation.
 // §6.16, §7.4.2: an element of a 2-D array of strings keeps its own length.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TF";
+// §6.24.1, §11.8.1: a cast to an integral type has that type's sign.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TG";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1082,6 +1084,7 @@ mod process_control;
 mod process_scopes;
 mod processes;
 mod profiling;
+mod pure_code;
 mod self_latch;
 mod sens_check;
 mod seq_instances;
@@ -1812,6 +1815,10 @@ pub struct Simulator {
     /// edge-detect the clock signal each loop iteration; `pending`
     /// queues consequents deferred by `|=>` or `##N`.
     sva_sites: Vec<SvaClockedSite>,
+    /// `[PROF] pure_exprs`: the compiled booleans of concurrent
+    /// assertions (see `pure_code`).
+    #[serde(skip)]
+    pure_stats: pure_code::PureStats,
     /// §16.9.5 (#1717): for each sequence-monitor site (`kind == 3`), the
     /// canonical event name its match fires (`fire_named_event`), keyed by
     /// the site's `stat_key`. Not saved: monitors re-register on restore.

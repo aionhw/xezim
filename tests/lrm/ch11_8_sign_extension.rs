@@ -6,6 +6,8 @@
 //! extension fills with the same X/Z rather than a known zero. §11.8.1 keeps
 //! the both-signed flag on the arithmetic X result, and §6.24.1/§11.7 keeps
 //! the operand's signedness on a constant-sized cast `N'(v)` (issue #2028 #11).
+//! A cast to an integral type (`shortint'(v)`) has that type's width and sign
+//! in the expression around it (§6.24.1, §11.6.1).
 
 use crate::harness::{Order, check};
 
@@ -100,6 +102,66 @@ endmodule
         "top",
         Order::Exact,
         &["T|LT=1"],
+        &[],
+    );
+}
+
+/// §6.24.1, §11.6.1, §11.8.1: a cast to an integral type is as wide as that
+/// type, and has its sign, in the expression around it, in a clocked block,
+/// `always_comb` and a continuous assignment. Each bit of `f` compares the
+/// 9-bit `s` with `|` or `?:` over a wider cast, whose top bits (`8000`,
+/// `18000`, `ff80`) make it greater than `s` extended with zeros. `fs` shifts
+/// the cast's top byte down, and `time'(u)` is unsigned, so the signed `sb`
+/// is extended with zeros.
+#[test]
+fn c6_24_1_type_cast_sizes_the_expression_around_it() {
+    check(
+        "type_cast_sizes_its_context",
+        r#"
+module top;
+    logic clk = 0;
+    logic signed [8:0] s = -9'sd2;
+    logic signed [4:0] sb = -5'sd3;
+    logic [16:0] u = 17'h18000;
+    logic [16:0] v = 17'h00080;
+    logic c = 0;
+    logic [3:0] f, m;
+    logic [8:0] fs, ms;
+    logic [63:0] ft, mt;
+    wire [3:0] w;
+    wire [8:0] ws;
+    wire [63:0] wt;
+    always @(posedge clk) begin
+        f = {s > (1'b0 | shortint'(u)), s > (c ? 1'b0 : shortint'(u)),
+             s > (1'b0 | int'(u)), s > (c ? 1'b0 : shortint'(byte'(v)))};
+        fs = (1'b0 | shortint'(u)) >> 8;
+        ft = sb + time'(u);
+    end
+    always_comb begin
+        m = {s > (1'b0 | shortint'(u)), s > (c ? 1'b0 : shortint'(u)),
+             s > (1'b0 | int'(u)), s > (c ? 1'b0 : shortint'(byte'(v)))};
+        ms = (1'b0 | shortint'(u)) >> 8;
+        mt = sb + time'(u);
+    end
+    assign w = {s > (1'b0 | shortint'(u)), s > (c ? 1'b0 : shortint'(u)),
+                s > (1'b0 | int'(u)), s > (c ? 1'b0 : shortint'(byte'(v)))};
+    assign ws = (1'b0 | shortint'(u)) >> 8;
+    assign wt = sb + time'(u);
+    initial begin
+        #1 clk = 1;
+        #1 $display("T|f=%b fs=%h ft=%h", f, fs, ft);
+        $display("T|m=%b ms=%h mt=%h", m, ms, mt);
+        $display("T|w=%b ws=%h wt=%h", w, ws, wt);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|f=0000 fs=080 ft=000000000001801d",
+            "T|m=0000 ms=080 mt=000000000001801d",
+            "T|w=0000 ws=080 wt=000000000001801d",
+        ],
         &[],
     );
 }

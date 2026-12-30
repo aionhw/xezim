@@ -400,8 +400,9 @@ impl SvaNfa {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) enum SvaEdge {
     Eps(usize),
-    /// Follow when the boolean holds at this cycle.
-    Check(Expression, usize),
+    /// Follow when the boolean holds at this cycle; its program, built at
+    /// its first evaluation (see `pure_code`).
+    Check(Expression, usize, #[serde(skip)] super::pure_code::PureCode),
     /// Follow at the next cycle.
     Tick(usize),
     /// A compound sub-sequence: followed at every cycle it reports a match.
@@ -708,9 +709,9 @@ impl SvaNfaBuilder {
                 let s = self.state();
                 let x = self.state();
                 let e = self.state();
-                self.add(s, SvaEdge::Check(Self::not_of(cond), x));
+                self.add(s, SvaEdge::Check(Self::not_of(cond), x, Default::default()));
                 self.add(x, SvaEdge::Tick(s));
-                self.add(s, SvaEdge::Check((*cond).clone(), e));
+                self.add(s, SvaEdge::Check((*cond).clone(), e, Default::default()));
                 (s, e)
             }
         }
@@ -776,7 +777,7 @@ impl SvaNfaBuilder {
             SvaSeq::Bool(e) => {
                 let s = self.state();
                 let t = self.state();
-                self.add(s, SvaEdge::Check(e.clone(), t));
+                self.add(s, SvaEdge::Check(e.clone(), t, Default::default()));
                 (s, t)
             }
             SvaSeq::Delay(min, max) => {
@@ -911,7 +912,7 @@ impl SvaNfaBuilder {
                 let f = self.state();
                 self.add(e, SvaEdge::Eps(t));
                 self.add(e, SvaEdge::Tick(f));
-                self.add(f, SvaEdge::Check(Self::not_of(cond), e));
+                self.add(f, SvaEdge::Check(Self::not_of(cond), e, Default::default()));
                 (s, t)
             }
         }

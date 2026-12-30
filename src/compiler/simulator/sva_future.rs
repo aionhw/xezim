@@ -537,7 +537,11 @@ impl Simulator {
 
     fn sva_fold_edge(&mut self, edge: &SvaEdge, consts: &mut Vec<Value>) -> SvaEdge {
         match edge {
-            SvaEdge::Check(e, to) => SvaEdge::Check(self.sva_fold_leaf(e, consts), *to),
+            SvaEdge::Check(e, to, _) => SvaEdge::Check(
+                self.sva_fold_leaf(e, consts),
+                *to,
+                super::pure_code::PureCode::folded(),
+            ),
             SvaEdge::Assign(items, to) => SvaEdge::Assign(self.sva_fold_items(items, consts), *to),
             SvaEdge::Sub(c, to) => SvaEdge::Sub(Box::new(self.sva_fold_compound(c, consts)), *to),
             SvaEdge::Eps(_)

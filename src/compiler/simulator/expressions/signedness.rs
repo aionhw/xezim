@@ -255,6 +255,47 @@ impl Simulator {
     ) -> Option<bool> {
         super::elaborate::expression_signedness(expr, self)
     }
+
+    /// §6.24.1: the sign of the type cast `T'(v)` or the named cast `id'(v)`
+    /// (`name` and `args` of the call the parser lowers it to), as the
+    /// interpreter evaluates it: an integral keyword type or a typedef of the
+    /// design gives its own sign, a typedef known only by its width is
+    /// unsigned, and a parameter that sizes the cast gives the operand's.
+    /// None for any other target (a real, a string, a class type parameter),
+    /// and for a named cast in a class method, which resolves names through
+    /// its class.
+    fn cast_target_signed(&mut self, name: &str, args: &[Expression]) -> Option<bool> {
+        let target = args.first()?;
+        if name == "$__xz_type_cast" {
+            let ExprKind::TypeLiteral(dt) = &target.kind else {
+                return None;
+            };
+            return matches!(
+                **dt,
+                DataType::IntegerAtom { .. } | DataType::IntegerVector { .. }
+            )
+            .then(|| super::elaborate::is_type_signed(dt));
+        }
+        if matches!(self.class_context_stack.last(), Some(Some(_))) {
+            return None;
+        }
+        let key = self.named_cast_key(target)?;
+        if self.named_cast_is_string(&key) {
+            return None;
+        }
+        if let Some(dt) = self.module.typedef_types.get(&key) {
+            return (!self.dt_is_real(dt)).then(|| {
+                super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
+            });
+        }
+        if self.module.typedefs.contains_key(&key) {
+            return Some(false);
+        }
+        if self.module.parameters.contains_key(&key) {
+            return super::elaborate::expression_signedness(args.get(1)?, self);
+        }
+        None
+    }
 }
 
 impl super::elaborate::TypeEnv for Simulator {
@@ -384,6 +425,46 @@ impl super::elaborate::TypeEnv for Simulator {
                 self.module.var_decl_types.get(name.as_ref()).map(|dt| {
                     super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
                 })
+            }
+            // §11.8.1, §16.10: a signal, local variable or kept operand an
+            // assertion reads through its marker has the sign of what it reads.
+            ExprKind::SystemCall(call) if call.name == SVA_SIG_MARKER => {
+                self.sva_sig_signed(&call.args)
+            }
+            // §16.9.3: `$sampled` and `$past` return a value of the type of
+            // their first argument.
+            ExprKind::SystemCall(call) if matches!(call.name.as_str(), "$sampled" | "$past") => {
+                call.args
+                    .first()
+                    .and_then(|a| super::elaborate::expression_signedness(a, self))
+            }
+            // §16.9.3, §20.9: the value-change functions, `$onehot`,
+            // `$onehot0` and `$isunknown` return a 1-bit unsigned value, and
+            // `$countones` an `int`.
+            ExprKind::SystemCall(call)
+                if matches!(
+                    call.name.as_str(),
+                    "$rose"
+                        | "$fell"
+                        | "$stable"
+                        | "$changed"
+                        | "$onehot"
+                        | "$onehot0"
+                        | "$isunknown"
+                ) =>
+            {
+                Some(false)
+            }
+            ExprKind::SystemCall(call) if call.name == "$countones" => Some(true),
+            // §6.24.1: a size cast keeps the sign of its operand.
+            ExprKind::SystemCall(call) if call.name == "$__xz_size_cast" => call
+                .args
+                .get(1)
+                .and_then(|a| super::elaborate::expression_signedness(a, self)),
+            ExprKind::SystemCall(call)
+                if matches!(call.name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") =>
+            {
+                self.cast_target_signed(&call.name, &call.args)
             }
             ExprKind::Call(bx_call) => { let func = &bx_call.func; self.call_return_type(func).map(|dt| {
                 super::elaborate::is_type_signed_resolved(&dt, &self.module.typedef_types)
