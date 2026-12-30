@@ -500,6 +500,7 @@ mod soft_constraint_compatibility;
 mod soft_constraint_matrix;
 mod sqr_zero_time_loop;
 mod static_assoc_struct_pool;
+mod computed_base_argument;
 mod static_collection_qualified_access;
 mod class_scoped_static_queue_copy;
 mod static_instance_assoc_object;
