@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- A handle of `C#(myint)`, with `typedef int myint`, can be assigned to one of
+  `C#(int)`: type arguments are compared by the type that a typedef names, and
+  `int` matches `bit signed [31:0]` (§6.22.1, §8.25).
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
