@@ -6327,6 +6327,7 @@ impl Simulator {
             // computes the exponent.
             tick_exp_cache: std::cell::Cell::new((u64::MAX, 0)),
             timescale_scope_walks: std::cell::Cell::new(0),
+            fork_sync_visits: 0,
             strength_resolve_scratch: Vec::new(),
             pending_ret_collection: None,
             pending_call_static_class: None,

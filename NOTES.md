@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — A process without fork children no longer looks for frames
+  that it shares with any (§9.3.2, §6.21). Each time a process left a block or
+  a loop, or gave up control, the search went over every forked process of the
+  design that has a frame in common with it. For 40 children of one task that
+  each stop 50 times, it looked at 242,200 processes and now looks at 3,760.
 - **Performance** — A `typedef` in a method body that names the type it named
   the last time leaves the design's type tables alone, and with them the plans
   of method calls, structure layouts and names of collection members that are

@@ -3941,6 +3941,7 @@ impl Simulator {
             "[PROF] timescale_scope_walks={}",
             self.timescale_scope_walks.get()
         );
+        chatter!("[PROF] fork_frame_sync_visits={}", self.fork_sync_visits);
         chatter!(
             "[PROF] spec_width_param_copies={}",
             self.spec_width_param_copies.get()

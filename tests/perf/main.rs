@@ -147,3 +147,4 @@ mod class_table_scans;
 mod spec_width_param_copies;
 
 mod rnm_natural_forms;
+mod fork_frame_sync;
