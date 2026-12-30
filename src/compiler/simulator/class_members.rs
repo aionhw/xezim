@@ -5510,17 +5510,25 @@ impl Simulator {
     }
 
     pub(super) fn class_has_method_walk(&self, class_name: &str, name: &str) -> bool {
-        let mut cur: Option<&str> = Some(class_name);
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        let mut seen: HashSet<String> = HashSet::default();
+        queue.push_back(class_name.to_string());
         let mut found = false;
-        while let Some(cname) = cur {
-            if let Some(cd) = self.module.classes.get(cname) {
+        while let Some(cname) = queue.pop_front() {
+            if !seen.insert(cname.clone()) {
+                continue;
+            }
+            if let Some(cd) = self.module.classes.get(&cname) {
                 if cd.methods.contains_key(name) {
                     found = true;
                     break;
                 }
-                cur = cd.extends.as_deref();
-            } else {
-                break;
+                if let Some(ext) = cd.extends.as_deref() {
+                    queue.push_back(ext.to_string());
+                }
+                for imp in cd.implements.iter() {
+                    queue.push_back(imp.clone());
+                }
             }
         }
         self.class_has_method_memo

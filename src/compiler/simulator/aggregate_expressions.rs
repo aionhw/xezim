@@ -4278,6 +4278,38 @@ impl Simulator {
             .or_else(|| self.concrete_type_width(&concrete))
     }
 
+    /// Does the active specialization's class reach `target` through the class
+    /// hierarchy (itself, an `extends` ancestor, or an `implements` interface,
+    /// transitively)? A `::`-qualified type name rooted at such a class must be
+    /// resolved against the active specialization rather than the module-level
+    /// default width (§8.25.1).
+    fn current_spec_covers(&self, target: &str) -> bool {
+        let Some((base, _)) = &self.current_spec else {
+            return false;
+        };
+        if base == target || self.class_extends(base, target) {
+            return true;
+        }
+        let mut queue: Vec<String> = vec![base.clone()];
+        let mut seen: HashSet<String> = HashSet::default();
+        while let Some(cn) = queue.pop() {
+            if !seen.insert(cn.clone()) {
+                continue;
+            }
+            let Some(cd) = self.module.classes.get(&cn) else {
+                continue;
+            };
+            if cd.implements.iter().any(|i| i == target) || cd.extends.as_deref() == Some(target) {
+                return true;
+            }
+            queue.extend(cd.implements.iter().cloned());
+            if let Some(e) = cd.extends.as_deref() {
+                queue.push(e.to_string());
+            }
+        }
+        false
+    }
+
     pub(super) fn spec_scoped_type_width(&mut self, e: &Expression) -> Option<u32> {
         let mut links: Vec<&str> = Vec::new();
         let mut root = e;
@@ -4303,16 +4335,75 @@ impl Simulator {
         // `alias_t::td` also parses as one scoped identifier.
         if let ExprKind::Ident(h) = &root.kind
             && links.is_empty()
+            && h.path.len() == 1
+            && h.root.is_none()
+            && h.path[0].selects.is_empty()
+            && h.path[0].name.name.contains("::")
+        {
+            let parts: Vec<&str> = h.path[0].name.name.split("::").collect();
+            if parts.len() >= 2
+                // A `::`-qualified MEMBER-typedef access inside a parameterized
+                // class method (`$bits(r)` for `typedef logic [W-1:0] r` is
+                // canonicalized to `P::r`) must resolve against the ACTIVE
+                // specialization, not the module-level default width — defer to
+                // the specialization-aware fall-through when `parts[0]` is the
+                // current class or one of its (extends/implements) ancestors.
+                && !self.current_spec_covers(parts[0])
+                && !self.signal_name_to_id.contains_key(parts[0])
+                && !self.var_class_types.contains_key(parts[0])
+                && self.local_class_type_of(parts[0]).is_none()
+                && (self.module.typedef_types.contains_key(parts[0])
+                    || self.module.classes.contains_key(parts[0])
+                    || (parts.len() >= 3
+                        && self
+                            .module
+                            .classes
+                            .contains_key(&format!("{}::{}", parts[0], parts[1]))))
+            {
+                let ident = |n: &str| crate::ast::Identifier {
+                    name: n.to_string(),
+                    span: crate::ast::Span::dummy(),
+                };
+                let tn = crate::ast::types::TypeName {
+                    scopes: parts[..parts.len() - 1]
+                        .iter()
+                        .map(|p| crate::ast::types::TypeScope {
+                            name: ident(p),
+                            type_args: Vec::new(),
+                        })
+                        .collect(),
+                    name: ident(parts[parts.len() - 1]),
+                    span: crate::ast::Span::dummy(),
+                    bound: Default::default(),
+                };
+                if let Some(w) = super::elaborate::specialized_class_scope_width(&tn, &self.module)
+                {
+                    return Some(w);
+                }
+            }
+        }
+        if let ExprKind::Ident(h) = &root.kind
+            && links.is_empty()
             && h.path.len() >= 2
             && h.root.is_none()
             && h.path.iter().all(|s| s.selects.is_empty())
-            && self
+            && !self.signal_name_to_id.contains_key(h.path[0].name.name.as_str())
+            && (h.path[1..].iter().any(|s| s.scoped)
+                || (!self.var_class_types.contains_key(&h.path[0].name.name)
+                    && self.local_class_type_of(&h.path[0].name.name).is_none()))
+            && (self
                 .module
                 .typedef_types
                 .contains_key(h.path[0].name.name.as_str())
-            && !self
-                .signal_name_to_id
-                .contains_key(h.path[0].name.name.as_str())
+                || self
+                    .module
+                    .classes
+                    .contains_key(h.path[0].name.name.as_str())
+                || (h.path.len() >= 3
+                    && self.module.classes.contains_key(&format!(
+                        "{}::{}",
+                        h.path[0].name.name, h.path[1].name.name
+                    ))))
         {
             let n = h.path.len();
             let tn = crate::ast::types::TypeName {
@@ -4327,7 +4418,9 @@ impl Simulator {
                 span: crate::ast::Span::dummy(),
                 bound: Default::default(),
             };
-            return super::elaborate::specialized_class_scope_width(&tn, &self.module);
+            if let Some(w) = super::elaborate::specialized_class_scope_width(&tn, &self.module) {
+                return Some(w);
+            }
         }
         let leaf = links.pop()?;
         match &root.kind {
@@ -4375,10 +4468,23 @@ impl Simulator {
             ExprKind::Ident(h)
                 if h.path.len() == 1
                     && h.path[0].selects.is_empty()
-                    && self
+                    && (self
                         .module
                         .typedef_types
-                        .contains_key(h.path[0].name.name.as_str()) =>
+                        .contains_key(h.path[0].name.name.as_str())
+                        || (!self.signal_name_to_id.contains_key(h.path[0].name.name.as_str())
+                            && !self.var_class_types.contains_key(&h.path[0].name.name)
+                            && self.local_class_type_of(&h.path[0].name.name).is_none()
+                            && (self
+                                .module
+                                .classes
+                                .contains_key(h.path[0].name.name.as_str())
+                                || links.first().is_some_and(|l| {
+                                    self.module.classes.contains_key(&format!(
+                                        "{}::{}",
+                                        h.path[0].name.name, l
+                                    ))
+                                })))) =>
             {
                 let ident = |n: &str| crate::ast::Identifier {
                     name: n.to_string(),
@@ -5509,6 +5615,15 @@ impl Simulator {
                         // [W-1:0]`), which likewise sizes from W.
                         let resolved_dt = self.class_type_param_default(dt);
                         let target = resolved_dt.as_ref().unwrap_or(dt);
+                        if let DataType::TypeReference { name, .. } = target
+                            && name.has_scope()
+                            && let Some(w) = super::elaborate::specialized_class_scope_width(
+                                name,
+                                &self.module,
+                            )
+                        {
+                            return Value::from_u64(w as u64, 32);
+                        }
                         let spec = self.class_type_env(target);
                         let params = self.spec_param_env(&spec);
                         let w = super::elaborate::resolve_type_width_with_typedef_dims(
