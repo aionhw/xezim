@@ -864,12 +864,9 @@ mod enabled {
         load_slice_xz_ref: FuncRef,
         store_4s_ref: FuncRef,
         nba_4s_ref: FuncRef,
-        _store_ref: FuncRef,
-        _nba_ref: FuncRef,
         nba_range_ref: FuncRef,
         nba_bit_ref: FuncRef,
         blk_range_ref: FuncRef,
-        _load_array_ref: FuncRef,
         pointer_type: Type,
         tpl: Tpl<'a>,
     }
@@ -1617,10 +1614,10 @@ mod enabled {
             let nba_4s_ref = self
                 .module
                 .declare_func_in_func(nba_4s_id, &mut builder.func);
-            let store_ref = self
+            let _store_ref = self
                 .module
                 .declare_func_in_func(store_id, &mut builder.func);
-            let nba_ref = self.module.declare_func_in_func(nba_id, &mut builder.func);
+            let _nba_ref = self.module.declare_func_in_func(nba_id, &mut builder.func);
             let nba_fast_ref = self
                 .module
                 .declare_func_in_func(nba_fast_id, &mut builder.func);
@@ -1633,7 +1630,7 @@ mod enabled {
             let blk_range_ref = self
                 .module
                 .declare_func_in_func(blk_range_id, &mut builder.func);
-            let load_array_ref = self
+            let _load_array_ref = self
                 .module
                 .declare_func_in_func(load_array_id, &mut builder.func);
             let xz_check_ref = self
@@ -2167,12 +2164,9 @@ mod enabled {
                                 load_slice_xz_ref,
                                 store_4s_ref,
                                 nba_4s_ref,
-                                _store_ref: store_ref,
-                                _nba_ref: nba_ref,
                                 nba_range_ref,
                                 nba_bit_ref,
                                 blk_range_ref,
-                                _load_array_ref: load_array_ref,
                                 pointer_type,
                                 tpl,
                             };
@@ -2518,12 +2512,9 @@ mod enabled {
                                 load_slice_xz_ref,
                                 store_4s_ref,
                                 nba_4s_ref,
-                                _store_ref: store_ref,
-                                _nba_ref: nba_ref,
                                 nba_range_ref,
                                 nba_bit_ref,
                                 blk_range_ref,
-                                _load_array_ref: load_array_ref,
                                 pointer_type,
                                 tpl,
                             };
@@ -2716,25 +2707,16 @@ mod enabled {
 
     fn emit_insn<'a>(builder: &mut FunctionBuilder, ctx: &mut JitCtx<'a>, insn: &Insn) -> Result<(), ()> {
         // Bind the shared codegen state back to the locals the arm bodies
-        // (below) expect, so each group reads exactly as it did when the
-        // two-dozen arguments were threaded by hand. Every field is Copy
-        // (references, Value, Type, FuncRef, and the Copy Tpl mapping).
+        // (below) expect: this emitter handles the ALU/CaseLut/BinOpConst
+        // arms (the store and load-select groups live in emit_mem and
+        // emit_load_select). Every field is Copy, so this is a cheap re-read.
         let sim_ptr = ctx.sim_ptr;
         let regs = ctx.regs;
         let xz = ctx.xz;
         let reg_w = ctx.reg_w;
         let reg_s = ctx.reg_s;
-        let sig_w = ctx.sig_w;
         let inline_storage = ctx.inline_storage;
-        let load_ref = ctx.load_ref;
-        let load_xz_ref = ctx.load_xz_ref;
         let load2_ref = ctx.load2_ref;
-        let load_slice_ref = ctx.load_slice_ref;
-        let load_slice_xz_ref = ctx.load_slice_xz_ref;
-        let store_4s_ref = ctx.store_4s_ref;
-        let _store_ref = ctx._store_ref;
-        let _nba_ref = ctx._nba_ref;
-        let _load_array_ref = ctx._load_array_ref;
         let pointer_type = ctx.pointer_type;
         let tpl = ctx.tpl;
         use Insn::*;
@@ -3368,6 +3350,320 @@ mod enabled {
             // Fused load+select forms: two bridge calls then shift/mask on
             // both planes. The block-level width filter guarantees the source
             // signal fits u64, so the extraction is pure register math.
+            // Load and bit/range-select arms, forwarded to the
+            // load-select group emitter.
+            LoadSignalBit(..)
+            | Insn::LoadSignalRange(..)
+            | Insn::Select(..)
+            | MoveResize(..)
+            | Resize(..)
+            | BitSelect(..)
+            | BitSelectConst(..)
+            | Insn::RangeSelect(..)
+            | Insn::RangeSelectConst(..)
+            | Insn::LoadArrayElem(..)
+            | Insn::BlockingAssignArray(..) => emit_load_select(builder, ctx, insn)?,
+            _ => return Err(()),
+        }
+        Ok(())
+    }
+
+    /// The store / non-blocking-assign arms, split out of `emit_insn`
+    /// so the per-instruction emitter stays a flat map onto per-purpose
+    /// group emitters.
+    fn emit_mem<'a>(
+        builder: &mut FunctionBuilder,
+        ctx: &mut JitCtx<'a>,
+        insn: &Insn,
+    ) -> Result<(), ()> {
+        // Same field pulls as emit_insn; every field is Copy so these are
+        // cheap re-reads, not re-borrows.
+        let sim_ptr = ctx.sim_ptr;
+        let regs = ctx.regs;
+        let xz = ctx.xz;
+        let reg_w = ctx.reg_w;
+        let reg_s = ctx.reg_s;
+        let sig_w = ctx.sig_w;
+        let inline_storage = ctx.inline_storage;
+        let store_4s_ref = ctx.store_4s_ref;
+        let nba_4s_ref = ctx.nba_4s_ref;
+        let nba_range_ref = ctx.nba_range_ref;
+        let nba_bit_ref = ctx.nba_bit_ref;
+        let blk_range_ref = ctx.blk_range_ref;
+        let load_ref = ctx.load_ref;
+        let load_xz_ref = ctx.load_xz_ref;
+        let pointer_type = ctx.pointer_type;
+        let tpl = ctx.tpl;
+        use Insn::*;
+        match insn {
+            BlockingAssign(sig_id, val_reg, width) => {
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
+                let w = builder.ins().iconst(types::I32, *width as i64);
+                builder.ins().call(store_4s_ref, &[sim_ptr, id, v, x, w]);
+            }
+            Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg);
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
+                let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
+                let (lo, lx) = ld2(builder, pointer_type, regs, xz, *lo_reg);
+                // §11.5.1: the range bridge takes unsigned 32-bit bounds.
+                // Signed or wider bounds need the VM's clipping semantics.
+                if [*hi_reg, *lo_reg].into_iter().any(|reg| {
+                    let reg = reg as usize;
+                    reg_s[reg] || !(1..=32).contains(&reg_w[reg])
+                }) {
+                    return Err(());
+                }
+                // §11.5.1: a bound with an x/z bit modifies nothing.
+                let bxz = builder.ins().bor(hx, lx);
+                let zero_i = builder.ins().iconst(types::I64, 0);
+                let bclean = builder.ins().icmp(IntCC::Equal, bxz, zero_i);
+                let store_b = builder.create_block();
+                let join_b = builder.create_block();
+                builder.ins().brif(bclean, store_b, &[], join_b, &[]);
+                builder.switch_to_block(store_b);
+                builder
+                    .ins()
+                    .call(blk_range_ref, &[sim_ptr, id, hi, lo, v, x]);
+                builder.ins().jump(join_b, &[]);
+                builder.switch_to_block(join_b);
+            }
+            // Constant-bounds forms of the same stores: materialize the
+            // bounds and share the dynamic bridges.
+            Insn::BlockingAssignRange(b_blocking_assign_range) => {let (sig_id, hi, lo, val_reg) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg);
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
+                let hi_v = builder.ins().iconst(types::I64, *hi as i64);
+                let lo_v = builder.ins().iconst(types::I64, *lo as i64);
+                builder
+                    .ins()
+                    .call(blk_range_ref, &[sim_ptr, id, hi_v, lo_v, v, x]);
+            }
+            BlockingAssignBitDyn(sig_id, idx_reg, val_reg) => {
+                let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
+                let idx = dyn_bit_index_or_oob(builder, pointer_type, regs, xz, *idx_reg);
+                // A 1-bit write at [idx:idx] — same semantics, same bridge.
+                builder
+                    .ins()
+                    .call(blk_range_ref, &[sim_ptr, id, idx, idx, v, x]);
+            }
+            NbaAssign(sig_id, val_reg, width) => {
+                let (nv, nx) =
+                    store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
+                let nid = tpl.id(&mut *builder, types::I64, *sig_id as u64);
+                let nw = builder.ins().iconst(types::I32, *width as i64);
+                builder.ins().call(nba_4s_ref, &[sim_ptr, nid, nv, nx, nw]);
+            }
+            // Fused LoadConst + NbaAssign: both planes are compile-time
+            // constants. The gate rejected fill/real constants.
+            Insn::NbaAssignConst(b_nba_assign_const) => {let (sig_id, k, width) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width);
+                let (kv, kx) = nba_const_planes(k);
+                let vc = builder.ins().iconst(types::I64, kv as i64);
+                let xc = builder.ins().iconst(types::I64, kx as i64);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
+                let wc = builder.ins().iconst(types::I32, *width as i64);
+                builder.ins().call(nba_4s_ref, &[sim_ptr, id, vc, xc, wc]);
+            }
+            // Dense-array non-blocking element store (`mem[addr] <= data`):
+            // same index rules as the blocking form, scheduled via the NBA
+            // bridge. Out-of-range (or unresolvable) indices store nowhere.
+            Insn::NbaAssignArray(b_nba_assign_array) => {let (arr, idx_reg, val_reg, width) = (&b_nba_assign_array.array, &b_nba_assign_array.index_reg, &b_nba_assign_array.value_reg, &b_nba_assign_array.width);
+                let crate::compiler::bytecode::ArrayOperand::Dense {
+                    first_id, lo, hi, ..
+                } = arr.as_ref()
+                else {
+                    return Err(());
+                };
+                let (iv, ix) = ld2(builder, pointer_type, regs, xz, *idx_reg);
+                let (vv, vx) =
+                    store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
+                let nix = builder.ins().bnot(ix);
+                let eff = builder.ins().band(iv, nix);
+                let lo_c = builder.ins().iconst(types::I64, *lo);
+                let hi_c = builder.ins().iconst(types::I64, *hi);
+                let ge = builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThanOrEqual, eff, lo_c);
+                let le = builder.ins().icmp(IntCC::SignedLessThanOrEqual, eff, hi_c);
+                let inb0 = builder.ins().band(ge, le);
+                // An index with an x/z bit modifies nothing (§7.4.6).
+                let zero_i = builder.ins().iconst(types::I64, 0);
+                let iclean = builder.ins().icmp(IntCC::Equal, ix, zero_i);
+                let inb = builder.ins().band(inb0, iclean);
+                let store_b = builder.create_block();
+                let join_b = builder.create_block();
+                builder.ins().brif(inb, store_b, &[], join_b, &[]);
+                builder.switch_to_block(store_b);
+                let off = builder.ins().isub(eff, lo_c);
+                let first_c = tpl.id(&mut *builder, types::I64, *first_id as u64);
+                let eid = builder.ins().iadd(first_c, off);
+                let wc = builder.ins().iconst(types::I32, *width as i64);
+                builder
+                    .ins()
+                    .call(nba_4s_ref, &[sim_ptr, eid, vv, vx, wc]);
+                builder.ins().jump(join_b, &[]);
+                builder.switch_to_block(join_b);
+            }
+            // Fused `rdata <= mem[addr]` (LoadSignal + LoadArrayElem +
+            // NbaAssign): index comes straight from a signal, the element
+            // value goes straight to the NBA queue. Out-of-range and x/z
+            // indices schedule an all-x element, like the interpreter.
+            Insn::NbaAssignArrayRead(b_nba_assign_array_read) => {let (dst_sig, arr, idx_sig, width) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width);
+                let crate::compiler::bytecode::ArrayOperand::Dense {
+                    first_id,
+                    lo,
+                    hi,
+                    elem_w,
+                    elem_signed,
+                    elem_two_state,
+                    ..
+                } = arr.as_ref()
+                else {
+                    return Err(());
+                };
+                // §10.7: a signed element narrower than the target extends
+                // by its sign, as `store_planes` extends a register.
+                let ew = sig_w.get(*first_id).copied().unwrap_or(*elem_w);
+                let esigned = *elem_signed;
+                let (iv, ix) = match raw_sig_loads(builder, tpl, pointer_type, inline_storage, *idx_sig)
+                {
+                    Some(p) => p,
+                    None => {
+                        let idc = tpl.id(&mut *builder, types::I64, *idx_sig as u64);
+                        let call = builder.ins().call(load_ref, &[sim_ptr, idc]);
+                        let iv = builder.inst_results(call)[0];
+                        let xcall = builder.ins().call(load_xz_ref, &[sim_ptr, idc]);
+                        (iv, builder.inst_results(xcall)[0])
+                    }
+                };
+                let nix = builder.ins().bnot(ix);
+                let eff = builder.ins().band(iv, nix);
+                let lo_c = builder.ins().iconst(types::I64, *lo);
+                let hi_c = builder.ins().iconst(types::I64, *hi);
+                let ge = builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThanOrEqual, eff, lo_c);
+                let le = builder.ins().icmp(IntCC::SignedLessThanOrEqual, eff, hi_c);
+                let inb0 = builder.ins().band(ge, le);
+                // An index with an x/z bit reads x (§7.4.6).
+                let zero_i = builder.ins().iconst(types::I64, 0);
+                let iclean = builder.ins().icmp(IntCC::Equal, ix, zero_i);
+                let inb = builder.ins().band(inb0, iclean);
+                let off = builder.ins().isub(eff, lo_c);
+                let first_c = tpl.id(&mut *builder, types::I64, *first_id as u64);
+                let eid = builder.ins().iadd(first_c, off);
+                let eid_safe = builder.ins().select(inb, eid, first_c);
+                let (ev, ex) = match inline_storage {
+                    Some((base_ptr, len)) if (*first_id as u64) < len as u64 => {
+                        raw_sig_loads_dyn(builder, pointer_type, base_ptr, eid_safe)
+                    }
+                    _ => {
+                        let vcall = builder.ins().call(load_ref, &[sim_ptr, eid_safe]);
+                        let ev = builder.inst_results(vcall)[0];
+                        let excall = builder.ins().call(load_xz_ref, &[sim_ptr, eid_safe]);
+                        (ev, builder.inst_results(excall)[0])
+                    }
+                };
+                let (ev, ex) = if esigned {
+                    if ew == 0 {
+                        return Err(());
+                    }
+                    sext_planes(builder, ev, ex, ew)
+                } else {
+                    (ev, ex)
+                };
+                let zero = builder.ins().iconst(types::I64, 0);
+                let minus1 = builder.ins().iconst(types::I64, -1);
+                let inb_mask = builder.ins().select(inb, minus1, zero);
+                let v = builder.ins().band(ev, inb_mask);
+                // Miss: 0 for 2-state element type (§7.4.5), all-x for 4-state.
+                let xall_bits = if *elem_two_state {
+                    0
+                } else {
+                    width_mask_i64(*width)
+                };
+                let xall = builder.ins().iconst(types::I64, xall_bits);
+                let x = builder.ins().select(inb, ex, xall);
+                let dc = tpl.id(&mut *builder, types::I64, *dst_sig as u64);
+                let wc = builder.ins().iconst(types::I32, *width as i64);
+                builder.ins().call(nba_4s_ref, &[sim_ptr, dc, v, x, wc]);
+            }
+            Insn::NbaAssignRange(b_nba_assign_range) => {let (sig_id, hi, lo, val_reg) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg);
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
+                let hi_v = builder.ins().iconst(types::I64, *hi as i64);
+                let lo_v = builder.ins().iconst(types::I64, *lo as i64);
+                builder
+                    .ins()
+                    .call(nba_range_ref, &[sim_ptr, id, hi_v, lo_v, v, x]);
+            }
+            Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg);
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
+                let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
+                let (lo, lx) = ld2(builder, pointer_type, regs, xz, *lo_reg);
+                // §11.5.1: the range bridge takes unsigned 32-bit bounds.
+                // Signed or wider bounds need the VM's clipping semantics.
+                if [*hi_reg, *lo_reg].into_iter().any(|reg| {
+                    let reg = reg as usize;
+                    reg_s[reg] || !(1..=32).contains(&reg_w[reg])
+                }) {
+                    return Err(());
+                }
+                // §11.5.1: a bound with an x/z bit modifies nothing.
+                let bxz = builder.ins().bor(hx, lx);
+                let zero_i = builder.ins().iconst(types::I64, 0);
+                let bclean = builder.ins().icmp(IntCC::Equal, bxz, zero_i);
+                let store_b = builder.create_block();
+                let join_b = builder.create_block();
+                builder.ins().brif(bclean, store_b, &[], join_b, &[]);
+                builder.switch_to_block(store_b);
+                builder
+                    .ins()
+                    .call(nba_range_ref, &[sim_ptr, id, hi, lo, v, x]);
+                builder.ins().jump(join_b, &[]);
+                builder.switch_to_block(join_b);
+            }
+            NbaAssignBitDyn(sig_id, idx_reg, val_reg) => {
+                let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
+                let idx = dyn_bit_index_or_oob(builder, pointer_type, regs, xz, *idx_reg);
+                builder.ins().call(nba_bit_ref, &[sim_ptr, id, idx, v, x]);
+            }
+            _ => return Err(()),
+        }
+        Ok(())
+    }
+
+    /// The load, bit/range-select and array-read arms, split out of
+    /// `emit_insn` so the per-instruction emitter stays a flat map onto
+    /// per-purpose group emitters (the bit select forms also handle the
+    /// `Resize`/`MoveResize` width rules they share).
+    fn emit_load_select<'a>(
+        builder: &mut FunctionBuilder,
+        ctx: &mut JitCtx<'a>,
+        insn: &Insn,
+    ) -> Result<(), ()> {
+        // Same field pulls as emit_insn; every field is Copy so these are
+        // cheap re-reads, not re-borrows.
+        let sim_ptr = ctx.sim_ptr;
+        let regs = ctx.regs;
+        let xz = ctx.xz;
+        let reg_w = ctx.reg_w;
+        let reg_s = ctx.reg_s;
+        let sig_w = ctx.sig_w;
+        let inline_storage = ctx.inline_storage;
+        let load_ref = ctx.load_ref;
+        let load_xz_ref = ctx.load_xz_ref;
+        let load_slice_ref = ctx.load_slice_ref;
+        let load_slice_xz_ref = ctx.load_slice_xz_ref;
+        let store_4s_ref = ctx.store_4s_ref;
+        let pointer_type = ctx.pointer_type;
+        let tpl = ctx.tpl;
+        use Insn::*;
+        match insn {
             LoadSignalBit(dest, sig_id, bit) => {
                 // §11.5.1: a bit index beyond the signal's width reads x —
                 // known at compile time here, so it becomes a constant.
@@ -3827,275 +4123,6 @@ mod enabled {
                     .call(store_4s_ref, &[sim_ptr, eid, vv, vx, wc]);
                 builder.ins().jump(join_b, &[]);
                 builder.switch_to_block(join_b);
-            }
-            _ => return Err(()),
-        }
-        Ok(())
-    }
-
-    /// The store / non-blocking-assign arms, split out of `emit_insn`
-    /// so the per-instruction emitter stays a flat map onto per-purpose
-    /// group emitters.
-    fn emit_mem<'a>(
-        builder: &mut FunctionBuilder,
-        ctx: &mut JitCtx<'a>,
-        insn: &Insn,
-    ) -> Result<(), ()> {
-        // Same field pulls as emit_insn; every field is Copy so these are
-        // cheap re-reads, not re-borrows.
-        let sim_ptr = ctx.sim_ptr;
-        let regs = ctx.regs;
-        let xz = ctx.xz;
-        let reg_w = ctx.reg_w;
-        let reg_s = ctx.reg_s;
-        let sig_w = ctx.sig_w;
-        let inline_storage = ctx.inline_storage;
-        let store_4s_ref = ctx.store_4s_ref;
-        let nba_4s_ref = ctx.nba_4s_ref;
-        let nba_range_ref = ctx.nba_range_ref;
-        let nba_bit_ref = ctx.nba_bit_ref;
-        let blk_range_ref = ctx.blk_range_ref;
-        let load_ref = ctx.load_ref;
-        let load_xz_ref = ctx.load_xz_ref;
-        let pointer_type = ctx.pointer_type;
-        let tpl = ctx.tpl;
-        use Insn::*;
-        match insn {
-            BlockingAssign(sig_id, val_reg, width) => {
-                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
-                let w = builder.ins().iconst(types::I32, *width as i64);
-                builder.ins().call(store_4s_ref, &[sim_ptr, id, v, x, w]);
-            }
-            Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg);
-                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
-                let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
-                let (lo, lx) = ld2(builder, pointer_type, regs, xz, *lo_reg);
-                // §11.5.1: the range bridge takes unsigned 32-bit bounds.
-                // Signed or wider bounds need the VM's clipping semantics.
-                if [*hi_reg, *lo_reg].into_iter().any(|reg| {
-                    let reg = reg as usize;
-                    reg_s[reg] || !(1..=32).contains(&reg_w[reg])
-                }) {
-                    return Err(());
-                }
-                // §11.5.1: a bound with an x/z bit modifies nothing.
-                let bxz = builder.ins().bor(hx, lx);
-                let zero_i = builder.ins().iconst(types::I64, 0);
-                let bclean = builder.ins().icmp(IntCC::Equal, bxz, zero_i);
-                let store_b = builder.create_block();
-                let join_b = builder.create_block();
-                builder.ins().brif(bclean, store_b, &[], join_b, &[]);
-                builder.switch_to_block(store_b);
-                builder
-                    .ins()
-                    .call(blk_range_ref, &[sim_ptr, id, hi, lo, v, x]);
-                builder.ins().jump(join_b, &[]);
-                builder.switch_to_block(join_b);
-            }
-            // Constant-bounds forms of the same stores: materialize the
-            // bounds and share the dynamic bridges.
-            Insn::BlockingAssignRange(b_blocking_assign_range) => {let (sig_id, hi, lo, val_reg) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg);
-                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
-                let hi_v = builder.ins().iconst(types::I64, *hi as i64);
-                let lo_v = builder.ins().iconst(types::I64, *lo as i64);
-                builder
-                    .ins()
-                    .call(blk_range_ref, &[sim_ptr, id, hi_v, lo_v, v, x]);
-            }
-            BlockingAssignBitDyn(sig_id, idx_reg, val_reg) => {
-                let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
-                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
-                let idx = dyn_bit_index_or_oob(builder, pointer_type, regs, xz, *idx_reg);
-                // A 1-bit write at [idx:idx] — same semantics, same bridge.
-                builder
-                    .ins()
-                    .call(blk_range_ref, &[sim_ptr, id, idx, idx, v, x]);
-            }
-            NbaAssign(sig_id, val_reg, width) => {
-                let (nv, nx) =
-                    store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let nid = tpl.id(&mut *builder, types::I64, *sig_id as u64);
-                let nw = builder.ins().iconst(types::I32, *width as i64);
-                builder.ins().call(nba_4s_ref, &[sim_ptr, nid, nv, nx, nw]);
-            }
-            // Fused LoadConst + NbaAssign: both planes are compile-time
-            // constants. The gate rejected fill/real constants.
-            Insn::NbaAssignConst(b_nba_assign_const) => {let (sig_id, k, width) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width);
-                let (kv, kx) = nba_const_planes(k);
-                let vc = builder.ins().iconst(types::I64, kv as i64);
-                let xc = builder.ins().iconst(types::I64, kx as i64);
-                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
-                let wc = builder.ins().iconst(types::I32, *width as i64);
-                builder.ins().call(nba_4s_ref, &[sim_ptr, id, vc, xc, wc]);
-            }
-            // Dense-array non-blocking element store (`mem[addr] <= data`):
-            // same index rules as the blocking form, scheduled via the NBA
-            // bridge. Out-of-range (or unresolvable) indices store nowhere.
-            Insn::NbaAssignArray(b_nba_assign_array) => {let (arr, idx_reg, val_reg, width) = (&b_nba_assign_array.array, &b_nba_assign_array.index_reg, &b_nba_assign_array.value_reg, &b_nba_assign_array.width);
-                let crate::compiler::bytecode::ArrayOperand::Dense {
-                    first_id, lo, hi, ..
-                } = arr.as_ref()
-                else {
-                    return Err(());
-                };
-                let (iv, ix) = ld2(builder, pointer_type, regs, xz, *idx_reg);
-                let (vv, vx) =
-                    store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let nix = builder.ins().bnot(ix);
-                let eff = builder.ins().band(iv, nix);
-                let lo_c = builder.ins().iconst(types::I64, *lo);
-                let hi_c = builder.ins().iconst(types::I64, *hi);
-                let ge = builder
-                    .ins()
-                    .icmp(IntCC::SignedGreaterThanOrEqual, eff, lo_c);
-                let le = builder.ins().icmp(IntCC::SignedLessThanOrEqual, eff, hi_c);
-                let inb0 = builder.ins().band(ge, le);
-                // An index with an x/z bit modifies nothing (§7.4.6).
-                let zero_i = builder.ins().iconst(types::I64, 0);
-                let iclean = builder.ins().icmp(IntCC::Equal, ix, zero_i);
-                let inb = builder.ins().band(inb0, iclean);
-                let store_b = builder.create_block();
-                let join_b = builder.create_block();
-                builder.ins().brif(inb, store_b, &[], join_b, &[]);
-                builder.switch_to_block(store_b);
-                let off = builder.ins().isub(eff, lo_c);
-                let first_c = tpl.id(&mut *builder, types::I64, *first_id as u64);
-                let eid = builder.ins().iadd(first_c, off);
-                let wc = builder.ins().iconst(types::I32, *width as i64);
-                builder
-                    .ins()
-                    .call(nba_4s_ref, &[sim_ptr, eid, vv, vx, wc]);
-                builder.ins().jump(join_b, &[]);
-                builder.switch_to_block(join_b);
-            }
-            // Fused `rdata <= mem[addr]` (LoadSignal + LoadArrayElem +
-            // NbaAssign): index comes straight from a signal, the element
-            // value goes straight to the NBA queue. Out-of-range and x/z
-            // indices schedule an all-x element, like the interpreter.
-            Insn::NbaAssignArrayRead(b_nba_assign_array_read) => {let (dst_sig, arr, idx_sig, width) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width);
-                let crate::compiler::bytecode::ArrayOperand::Dense {
-                    first_id,
-                    lo,
-                    hi,
-                    elem_w,
-                    elem_signed,
-                    elem_two_state,
-                    ..
-                } = arr.as_ref()
-                else {
-                    return Err(());
-                };
-                // §10.7: a signed element narrower than the target extends
-                // by its sign, as `store_planes` extends a register.
-                let ew = sig_w.get(*first_id).copied().unwrap_or(*elem_w);
-                let esigned = *elem_signed;
-                let (iv, ix) = match raw_sig_loads(builder, tpl, pointer_type, inline_storage, *idx_sig)
-                {
-                    Some(p) => p,
-                    None => {
-                        let idc = tpl.id(&mut *builder, types::I64, *idx_sig as u64);
-                        let call = builder.ins().call(load_ref, &[sim_ptr, idc]);
-                        let iv = builder.inst_results(call)[0];
-                        let xcall = builder.ins().call(load_xz_ref, &[sim_ptr, idc]);
-                        (iv, builder.inst_results(xcall)[0])
-                    }
-                };
-                let nix = builder.ins().bnot(ix);
-                let eff = builder.ins().band(iv, nix);
-                let lo_c = builder.ins().iconst(types::I64, *lo);
-                let hi_c = builder.ins().iconst(types::I64, *hi);
-                let ge = builder
-                    .ins()
-                    .icmp(IntCC::SignedGreaterThanOrEqual, eff, lo_c);
-                let le = builder.ins().icmp(IntCC::SignedLessThanOrEqual, eff, hi_c);
-                let inb0 = builder.ins().band(ge, le);
-                // An index with an x/z bit reads x (§7.4.6).
-                let zero_i = builder.ins().iconst(types::I64, 0);
-                let iclean = builder.ins().icmp(IntCC::Equal, ix, zero_i);
-                let inb = builder.ins().band(inb0, iclean);
-                let off = builder.ins().isub(eff, lo_c);
-                let first_c = tpl.id(&mut *builder, types::I64, *first_id as u64);
-                let eid = builder.ins().iadd(first_c, off);
-                let eid_safe = builder.ins().select(inb, eid, first_c);
-                let (ev, ex) = match inline_storage {
-                    Some((base_ptr, len)) if (*first_id as u64) < len as u64 => {
-                        raw_sig_loads_dyn(builder, pointer_type, base_ptr, eid_safe)
-                    }
-                    _ => {
-                        let vcall = builder.ins().call(load_ref, &[sim_ptr, eid_safe]);
-                        let ev = builder.inst_results(vcall)[0];
-                        let excall = builder.ins().call(load_xz_ref, &[sim_ptr, eid_safe]);
-                        (ev, builder.inst_results(excall)[0])
-                    }
-                };
-                let (ev, ex) = if esigned {
-                    if ew == 0 {
-                        return Err(());
-                    }
-                    sext_planes(builder, ev, ex, ew)
-                } else {
-                    (ev, ex)
-                };
-                let zero = builder.ins().iconst(types::I64, 0);
-                let minus1 = builder.ins().iconst(types::I64, -1);
-                let inb_mask = builder.ins().select(inb, minus1, zero);
-                let v = builder.ins().band(ev, inb_mask);
-                // Miss: 0 for 2-state element type (§7.4.5), all-x for 4-state.
-                let xall_bits = if *elem_two_state {
-                    0
-                } else {
-                    width_mask_i64(*width)
-                };
-                let xall = builder.ins().iconst(types::I64, xall_bits);
-                let x = builder.ins().select(inb, ex, xall);
-                let dc = tpl.id(&mut *builder, types::I64, *dst_sig as u64);
-                let wc = builder.ins().iconst(types::I32, *width as i64);
-                builder.ins().call(nba_4s_ref, &[sim_ptr, dc, v, x, wc]);
-            }
-            Insn::NbaAssignRange(b_nba_assign_range) => {let (sig_id, hi, lo, val_reg) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg);
-                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
-                let hi_v = builder.ins().iconst(types::I64, *hi as i64);
-                let lo_v = builder.ins().iconst(types::I64, *lo as i64);
-                builder
-                    .ins()
-                    .call(nba_range_ref, &[sim_ptr, id, hi_v, lo_v, v, x]);
-            }
-            Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg);
-                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
-                let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
-                let (lo, lx) = ld2(builder, pointer_type, regs, xz, *lo_reg);
-                // §11.5.1: the range bridge takes unsigned 32-bit bounds.
-                // Signed or wider bounds need the VM's clipping semantics.
-                if [*hi_reg, *lo_reg].into_iter().any(|reg| {
-                    let reg = reg as usize;
-                    reg_s[reg] || !(1..=32).contains(&reg_w[reg])
-                }) {
-                    return Err(());
-                }
-                // §11.5.1: a bound with an x/z bit modifies nothing.
-                let bxz = builder.ins().bor(hx, lx);
-                let zero_i = builder.ins().iconst(types::I64, 0);
-                let bclean = builder.ins().icmp(IntCC::Equal, bxz, zero_i);
-                let store_b = builder.create_block();
-                let join_b = builder.create_block();
-                builder.ins().brif(bclean, store_b, &[], join_b, &[]);
-                builder.switch_to_block(store_b);
-                builder
-                    .ins()
-                    .call(nba_range_ref, &[sim_ptr, id, hi, lo, v, x]);
-                builder.ins().jump(join_b, &[]);
-                builder.switch_to_block(join_b);
-            }
-            NbaAssignBitDyn(sig_id, idx_reg, val_reg) => {
-                let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
-                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
-                let idx = dyn_bit_index_or_oob(builder, pointer_type, regs, xz, *idx_reg);
-                builder.ins().call(nba_bit_ref, &[sim_ptr, id, idx, v, x]);
             }
             _ => return Err(()),
         }
