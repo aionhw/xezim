@@ -33,6 +33,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A blocking store to an element of a two-dimensional array
   of strings keeps the string's own length (§6.16, §7.4.2). Through an index
   that isn't constant, a compiled one padded it to 1,024 bits.
+- **Correctness** — In a design with a clocking block, a concurrent assertion
+  reads a member of a packed structure that arrives through a port
+  (§23.3.3, §16.5.1). It read the whole structure.
 - **Performance** — Method compilation shares class hierarchy and string return
   information, borrows package enum constants and resolves static receivers on
   demand. Names that cannot match an interface alias bypass its lookup cache.
