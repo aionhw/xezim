@@ -6330,11 +6330,19 @@ impl Simulator {
         args: &[Expression],
     ) -> Value {
         let call_static_class = self.pending_call_static_class.take();
-        // Ctor-time binding: a call on the object UNDER CONSTRUCTION starts
-        // its search at the constructing class, not the runtime leaf.
+        // Ctor-time binding for NON-virtual methods: a call on the object
+        // UNDER CONSTRUCTION starts its search at the constructing class,
+        // not the runtime leaf. A virtual method still dispatches by the
+        // object's dynamic type (§8.20); §8.7 warns only that properties
+        // it refers to may not have been initialized yet when it is
+        // called from a constructor — the derived override runs.
         if method_name != "new" {
             let ctor_class = match self.ctor_class_stack.last() {
-                Some((ch, cc)) if *ch == handle && self.class_has_method(cc, method_name) => {
+                Some((ch, cc))
+                    if *ch == handle
+                        && self.class_has_method(cc, method_name)
+                        && self.nonvirtual_target_class(cc, method_name).is_some() =>
+                {
                     Some(cc.clone())
                 }
                 _ => None,

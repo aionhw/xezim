@@ -91,6 +91,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   their declaring package. Compiled methods can call static functions with
   fixed-width input arguments and resolve zero-argument calls through type
   parameters. Calls that need reference writeback retain interpreter binding.
+- **Correctness** — A virtual method called from a base constructor
+  dispatches to the derived override (§8.7, §8.20).
 
 - **Correctness** — A constraint guard whose evaluation errors (a read
   through a null handle) now fails the constraint, so `randomize()`

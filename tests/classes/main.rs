@@ -3,6 +3,7 @@
 #[path = "../fixtures/check_output.rs"]
 mod check_output;
 mod randomize_super_member;
+mod virtual_call_from_base_constructor;
 
 mod chained_call_static_type;
 mod class_new_receiver_rejected;
