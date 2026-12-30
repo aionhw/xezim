@@ -400,4 +400,3 @@ fn relax_tagged_member_downgrades_inactive_write_to_warning() {
     assert!(ok, "expected success with XEZIM_RELAX_TAGGED_MEMBER=1: {text}");
     assert!(text.contains("RELAXED_END r=5"), "{text}");
 }
-

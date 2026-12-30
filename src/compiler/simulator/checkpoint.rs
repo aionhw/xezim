@@ -129,8 +129,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §13.5: QueueLocalSave::cells.
 // §6.21: parked_members.
 // §6.21: the names of the static block variables.
-// 0xb8 adds fmonitors (the active $fmonitor tasks, §21.3.2).
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb8";
+// §21.3.2: fmonitors (the active $fmonitor tasks, §21.3.2).
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbc";
 
 #[derive(Default)]
 struct Session {
