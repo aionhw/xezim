@@ -435,7 +435,7 @@ fn vm_operand_xz(xz: u64, w_self: u32, signed_expr: bool, w: u32) -> u64 {
 // Each runs the inline `vm_*` fast path when the operands are eligible, and
 // falls back to the exact `Value` method otherwise — identical to what the
 // main loop previously inlined at each arm, but now shared instead of
-// copy-pasted into the isolated loops (issue #2030 Part 3.3). The fast path
+// copy-pasted into the isolated loops. The fast path
 // is proven equivalent to the method on inline values
 // (`binary_ops_match_value_methods`), so aligning the isolated loops onto it
 // is behavior-preserving (it only removes a whole-block 4-state fallback).
