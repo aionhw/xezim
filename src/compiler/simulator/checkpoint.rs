@@ -1601,6 +1601,7 @@ checkpoint_state!(
     class_enclosing_cache,
     class_event_prop_names,
     class_gc_heap_len,
+    class_gc_allocs,
     class_gc_live,
     class_gc_live_signals,
     class_gc_released,

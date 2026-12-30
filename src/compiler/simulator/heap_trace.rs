@@ -737,7 +737,7 @@ impl Serialize for super::ProcCont {
         let mut seq = serializer.serialize_seq(None)?;
         let mut frame = Some(self);
         while let Some(cont) = frame {
-            seq.serialize_element(&cont.stmts)?;
+            trace_stmt_runtime_captures(&cont.stmts, &mut seq)?;
             if let Some(intra) = &cont.pending_intra {
                 seq.serialize_element(intra)?;
             }
@@ -745,4 +745,73 @@ impl Serialize for super::ProcCont {
         }
         seq.end()
     }
+}
+
+/// Runtime fields of a synthesized [`crate::ast::stmt::ForeachTail`]
+/// continuation that can be the sole owner of class-handle references. The
+/// `body` and numeric fields are static syntax and are deliberately omitted.
+struct ForeachTailRuntime<'a>(&'a crate::ast::stmt::ForeachTailData);
+impl Serialize for ForeachTailRuntime<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(None)?;
+        seq.serialize_element(&self.0.keys)?;
+        seq.serialize_element(&self.0.live_size_name)?;
+        seq.end()
+    }
+}
+
+/// Serialize only the run-time handle-referencing captures reachable from a
+/// suspended process's remaining statement AST, skipping all static syntax
+/// (whose numeric literals are not object references). Walks nested blocks
+/// iteratively to avoid stack growth.
+fn trace_stmt_runtime_captures<S: ser::SerializeSeq>(
+    stmts: &[crate::ast::stmt::Statement],
+    seq: &mut S,
+) -> Result<(), S::Error> {
+    use crate::ast::stmt::StatementKind as SK;
+    let mut stack: Vec<&crate::ast::stmt::Statement> = stmts.iter().collect();
+    while let Some(stmt) = stack.pop() {
+        match &stmt.kind {
+            SK::ForeachTail(ft) => seq.serialize_element(&ForeachTailRuntime(ft))?,
+            SK::SeqBlock { stmts, .. } | SK::ParBlock { stmts, .. } => {
+                stack.extend(stmts.iter());
+            }
+            SK::If {
+                then_stmt, else_stmt, ..
+            } => {
+                stack.push(then_stmt);
+                if let Some(e) = else_stmt {
+                    stack.push(e);
+                }
+            }
+            SK::Case { items, .. } => stack.extend(items.iter().map(|it| &it.stmt)),
+            SK::RandCase { items } => stack.extend(items.iter().map(|(_, s)| s)),
+            SK::For { body, .. }
+            | SK::Foreach { body, .. }
+            | SK::While { body, .. }
+            | SK::DoWhile { body, .. }
+            | SK::Repeat { body, .. }
+            | SK::Forever { body }
+            | SK::ForeverTail { body }
+            | SK::RsAction { body }
+            | SK::TimingControl { stmt: body, .. }
+            | SK::Wait { stmt: body, .. } => stack.push(body),
+            SK::Assertion(a) => {
+                if let Some(s) = &a.action {
+                    stack.push(s);
+                }
+                if let Some(s) = &a.else_action {
+                    stack.push(s);
+                }
+            }
+            SK::WaitOrder { pass, .. } => {
+                if let Some(s) = pass {
+                    stack.push(s);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
