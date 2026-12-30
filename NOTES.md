@@ -18,6 +18,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Performance** — The receiver of a member access (`peer.v`) is looked for
   among the typedefs of every class only when some class declares one of that
   name (§8.23). Each class asked every other class once for each such name.
+- VHDL simulation skips idle groups of signals and pending array or record
+  updates during delta cycles. Processes watching slices of the same bus
+  share an event check. Independent zero-delay drivers of disjoint array elements
+  share pending storage. Static loop bounds also let the compiler remove
+  redundant checks in address decoding and readback loops (#1169).
+  Mixed-language simulations check input changes without copying every
+  port into a function call. Designs with no timed work also skip idle
+  calls across the language boundary. Recompile saved VHDL designs to
+  use these optimizations.
 
 - **Correctness** — Part-select writes to local arrays in automatic functions
   use the current array bounds, even when another function uses the same
