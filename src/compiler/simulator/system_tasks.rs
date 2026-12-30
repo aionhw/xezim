@@ -655,7 +655,59 @@ impl Simulator {
             "$swrite" | "$swriteb" | "$swriteh" | "$swriteo" | "$sformat" => {
                 if let Some(dest) = args.first() {
                     let s = self.format_args(&args[1..], name);
-                    self.assign_value(dest, &Value::from_string(&s));
+                    // §21.3.3: the target may be an unpacked array of
+                    // byte. Characters are written in left-bound to
+                    // right-bound order, left-justified as a string
+                    // literal assignment (§5.9): excess characters are
+                    // truncated and the tail is zero-filled. A packed
+                    // string value assigned to the whole array stored
+                    // nothing, so the array kept its old contents.
+                    let byte_array = match &dest.kind {
+                        ExprKind::Ident(h)
+                            if h.path.iter().all(|seg| seg.selects.is_empty()) =>
+                        {
+                            let nm = self.resolve_hier_name(h).into_owned();
+                            let descending =
+                                self.module.descending_arrays.contains(&nm);
+                            self.array_bounds_opt(&nm)
+                                .filter(|&(_, _, elem_w)| elem_w == 8)
+                                .map(|(lo, hi, w)| (lo, hi, w, descending))
+                        }
+                        _ => None,
+                    };
+                    if let Some((lo, hi, _, descending)) = byte_array {
+                        // Bounds are stored normalized; a descending
+                        // declaration ([4:0]) starts at its left bound.
+                        let (start, step): (i64, i64) =
+                            if descending { (hi, -1) } else { (lo, 1) };
+                        let count = (hi - lo).abs() + 1;
+                        for i in 0..count {
+                            let idx = start + i * step;
+                            let byte = s.as_bytes().get(i as usize).copied().unwrap_or(0);
+                            let index = Expression::new(
+                                ExprKind::Number(Box::new(
+                                    crate::ast::expr::NumberLiteral::Integer {
+                                        size: None,
+                                        signed: true,
+                                        base: crate::ast::expr::NumberBase::Decimal,
+                                        value: idx.to_string(),
+                                        cached_val: Default::default(),
+                                    },
+                                )),
+                                dest.span,
+                            );
+                            let elem = Expression::new(
+                                ExprKind::Index {
+                                    expr: Box::new(dest.clone()),
+                                    index: Box::new(index),
+                                },
+                                dest.span,
+                            );
+                            self.assign_value(&elem, &Value::from_u64(u64::from(byte), 8));
+                        }
+                    } else {
+                        self.assign_value(dest, &Value::from_string(&s));
+                    }
                 }
             }
             // $strobe queues for end-of-timestep playback (postponed

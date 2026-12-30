@@ -99,6 +99,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   returns 0, instead of making an implication vacuously true (§18.5.13).
   A definite operand still overrides the error: FALSE && ERROR is FALSE
   and TRUE || ERROR is TRUE.
+- **Correctness** — `$swrite`/`$sformat` into an unpacked `byte`
+  array writes the characters left-justified (§21.3.3).
 
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
