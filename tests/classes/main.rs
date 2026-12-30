@@ -1018,3 +1018,4 @@ mod struct_comparison;
 mod struct_pattern_items;
 mod struct_nested_member_write;
 mod struct_pattern_args;
+mod struct_row_writes;

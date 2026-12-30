@@ -283,6 +283,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   moves. They read 0, or their array became empty (§7.4.5, §7.10.2, §10.9.1).
 - A fixed array variable pushed into a queue of arrays with a descending
   range (`int q[$][1:0]`) is no longer reversed (§7.6).
+- A whole struct or row of structs assigned below a multi-dimensional array
+  that an object holds (`c.q[0][1] = v`, `c.q[0] = '{v, w}`, `c.q[0][1] <= v`)
+  is stored. It was dropped. Such an element can also be compared, and
+  returned with its queue members (§7.2, §7.4.5, §7.10.1, §10.9.1).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
