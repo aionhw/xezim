@@ -393,7 +393,8 @@ thread_local! {}
 // 5f90: a cast to an integral type has that type's sign (§6.24.1, §11.8.1).
 // 5f91: a variable is not folded to the value of a parameter that it hides (§23.9).
 // 5f92: unpacked struct arguments keep their member bindings across calls (§13.5.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f92;
+// 5f93: scoped packed selects retain their element width in methods (§7.4.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f93;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
