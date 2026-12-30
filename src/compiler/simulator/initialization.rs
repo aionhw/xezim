@@ -6562,6 +6562,7 @@ impl Simulator {
             elem_struct_memo: std::cell::RefCell::new((0, HashMap::default())),
             type_clone_rows_count: std::cell::Cell::new(0),
             param_table_rows_copied: std::cell::Cell::new(0),
+            class_table_scan_count: std::cell::Cell::new(0),
             slice_arg_targets: HashMap::default(),
             slice_arg_seq: 0,
             t0_delay_deferred: HashSet::default(),

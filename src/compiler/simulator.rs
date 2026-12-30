@@ -4095,6 +4095,9 @@ pub struct Simulator {
     /// path clones `self.module.parameters`.
     #[serde(skip)]
     param_table_rows_copied: std::cell::Cell<u64>,
+    /// §8.23: how often a name was looked for in every class of the design.
+    #[serde(skip)]
+    class_table_scan_count: std::cell::Cell<u64>,
     /// §13.5: the slice and selected-element actuals of the `output`,
     /// `inout` and `ref` array formals of the calls running now, by caller
     /// key (`bind_slice_array_arg`, `bind_selected_array_arg`): each formal

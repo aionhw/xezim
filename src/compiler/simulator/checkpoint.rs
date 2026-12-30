@@ -1365,6 +1365,7 @@ impl Simulator {
         *self.elem_struct_memo.borrow_mut() = (self.type_tables_gen, HashMap::default());
         self.type_clone_rows_count.set(0);
         self.param_table_rows_copied.set(0);
+        self.class_table_scan_count.set(0);
         self.aggregate_type_generation.set(self.type_tables_gen);
         for count in &self.aggregate_type_work {
             count.set(0);

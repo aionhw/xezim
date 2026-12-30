@@ -2152,6 +2152,12 @@ impl Simulator {
         if let Some(dt) = self.module.typedef_types.get(nm).cloned() {
             return Some(dt);
         }
+        // Most names a class writes are no typedef of any class, and each
+        // class asks once: look them up instead of asking every class.
+        if !self.class_member_names().scope_prefixes.contains(nm) {
+            return None;
+        }
+        self.record_class_table_scan();
         for cls in self.module.classes.values() {
             if let Some(dt) = cls.typedef_targets.get(nm).cloned() {
                 return Some(dt);
