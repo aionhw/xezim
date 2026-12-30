@@ -1017,6 +1017,30 @@ impl Simulator {
         false
     }
 
+    /// §8.25: whether any class in `start_class`'s extends chain declares a
+    /// TYPE parameter. A range sized through one (`logic [$bits(TD)-1:0]`)
+    /// binds per specialization exactly like a value-parameter range, so the
+    /// width queries that defer to the per-object path for value params must
+    /// defer for type params too.
+    pub(super) fn class_chain_has_type_params(&self, start_class: &str) -> bool {
+        let mut cur = Some(start_class);
+        let mut guard = 0;
+        while let Some(cn) = cur {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            let Some(c) = self.module.classes.get(cn) else {
+                break;
+            };
+            if !c.type_param_names.is_empty() {
+                return true;
+            }
+            cur = c.extends.as_deref();
+        }
+        false
+    }
+
     /// Whether `pred` holds for a packed range of `dt`: its own packed
     /// dimensions and, for a packed struct or union, those of every member,
     /// nested structs included. A member naming a typedef counts only its
@@ -1131,7 +1155,13 @@ impl Simulator {
                 .or_default()
                 .insert(prop.to_string(), v);
         };
-        if !self.class_chain_has_value_params(decl_class) {
+        // §8.25: a chain parameterized only by TYPE parameters sizes ranges
+        // dynamically too (`logic [$bits(TD)-1:0]`), so the gate passes for
+        // those; the per-property `is_dyn` classification below still rejects
+        // every property whose ranges fold statically.
+        if !self.class_chain_has_value_params(decl_class)
+            && !self.class_chain_has_type_params(decl_class)
+        {
             note(false);
             return None;
         }
@@ -1179,8 +1209,13 @@ impl Simulator {
         let inst = self.heap.get(handle)?.as_ref()?;
         // Gather parameter names/values leaf-first for the cache lookup key
         // without allocating a HashMap or cloning Values on cache hits.
+        // §8.25: a TYPE parameter enters the same way, bound to a value whose
+        // width is the concrete type this object's specialization selects —
+        // `$bits(TD)` then folds against the binding (mirroring
+        // `resolve_prop_packed_width`'s overlay).
         let mut fingerprint = String::new();
         let mut seen_params: Vec<&str> = Vec::new();
+        let mut type_param_widths: Vec<(&str, u32)> = Vec::new();
         let mut cur: Option<&str> = Some(decl_class);
         let mut guard = 0usize;
         while let Some(cn) = cur {
@@ -1203,6 +1238,22 @@ impl Simulator {
                     fingerprint.push(';');
                 }
             }
+            for tp in &c.type_param_names {
+                if seen_params.contains(&tp.as_str())
+                    || type_param_widths.iter().any(|(n, _)| *n == tp.as_str())
+                {
+                    continue;
+                }
+                if let Some(concrete) = self.obj_type_param(handle, cn, tp)
+                    && let Some(w) = self.concrete_type_width(&concrete)
+                {
+                    type_param_widths.push((tp.as_str(), w));
+                    fingerprint.push_str(tp);
+                    fingerprint.push('=');
+                    fingerprint.push_str(&w.to_string());
+                    fingerprint.push(';');
+                }
+            }
             cur = c.extends.as_deref();
         }
         if fingerprint.is_empty() {
@@ -1217,6 +1268,9 @@ impl Simulator {
             if let Some(v) = inst.get_unslotted_prop(pname) {
                 params.insert(pname.to_string(), v.clone());
             }
+        }
+        for (tp, w) in type_param_widths {
+            params.insert(tp.to_string(), Value::from_u64(u64::from(w), w));
         }
         // The instance carries only the CLASS parameters. A range that also
         // references an enclosing-scope parameter (`bit [W+MW-1:0]`) cannot be
@@ -1525,7 +1579,10 @@ impl Simulator {
                         || crate::elaborate::const_eval_i64_with_params(r, None).is_none()
                 })
         });
-        if has_param_dims && self.class_chain_has_value_params(cn.as_str()) {
+        if has_param_dims
+            && (self.class_chain_has_value_params(cn.as_str())
+                || self.class_chain_has_type_params(cn.as_str()))
+        {
             return None;
         }
         if resolved_typedef

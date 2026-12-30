@@ -550,14 +550,42 @@ impl Simulator {
     /// array; contested package variables likewise get their own `pkg::name`
     /// storage. `None` when the qualified spelling names no collection
     /// (ordinary package variables hoist bare as before).
+    ///
+    /// #2852: a PACKED parameter with recorded geometry (`packed_full_dims`)
+    /// or an element field layout (`packed_struct_fields`) is likewise a
+    /// qualified object — its element/member selects slice the flat vector,
+    /// so they need the qualified registration to survive resolution. Without
+    /// it `p::P[i]` / `p::P[i].f` stripped to the bare name and bound to a
+    /// same-named local or hoisted signal in the using scope. A scalar packed
+    /// param records neither table and still hoists bare, as before. The
+    /// geometry tables are NOT storage, though: a hit routes reads to the
+    /// qualified key, so that key must also HOLD the value (a `parameters`
+    /// entry or a signal cell). A non-contested package variable records its
+    /// geometry under `pkg::name` while its value hoists under the bare
+    /// name — for it the qualifier must still be stripped.
     pub(super) fn pkg_qual_collection_key(&self, pkg: &str, leaf: &str) -> Option<String> {
         let q = format!("{}::{}", pkg, leaf);
-        (self.has_array_entry(&q)
+        // The four unpacked-collection tables ARE storage: a hit means the
+        // qualified spelling names a cell of its own.
+        if self.has_array_entry(&q)
             || self.has_array_2d_or_nd(&q)
             || self.has_dynamic_array(&q)
-            || self.has_assoc_entry(&q))
-        .then_some(q)
+            || self.has_assoc_entry(&q)
+        {
+            return Some(q);
+        }
+        let geometry = self.module.packed_full_dims.contains_key(&q)
+            || self.module.packed_struct_fields.contains_key(&q)
+            // #2852: an array of a typedef'd enum (`e1_t [1:0] EE`) records only
+            // an element width — its single normalized range is deliberately
+            // left out of `packed_full_dims` — but that width is exactly what
+            // lets the runtime slice `EE[1]` as an element instead of a bit.
+            || self.module.packed_signal_elem_widths.contains_key(&q);
+        let storage = self.module.parameters.contains_key(&q)
+            || self.signal_name_to_id.contains_key(q.as_str());
+        (geometry && storage).then_some(q)
     }
+
 
     pub(super) fn resolve_hier_name<'h>(
         &self,
@@ -832,6 +860,18 @@ impl Simulator {
             && hier.root.is_none()
             && hier.path[0].name.name != "$root"
             && !hier.path[0].name.name.contains("::")
+            // #2852: the `::` test above only sees the single-segment spelling
+            // `p::W`; the parser's two-segment form (`path = [p, W]`) slipped
+            // through, so inside a class method a qualified package read with a
+            // class-static homonym (`p::W[1]` beside `static … W`) took the
+            // class-scope lift and returned the CLASS member. A qualified name
+            // with registered package geometry belongs to the package arm below.
+            && !(hier.path.len() >= 2
+                && hier.path[0].selects.is_empty()
+                && self.module.packages.contains(&hier.path[0].name.name)
+                && self
+                    .pkg_qual_collection_key(&hier.path[0].name.name, &hier.path[1].name.name)
+                    .is_some())
             && self.module_class_method_active()
         {
             return self.resolve_hier_name_uncached(hier);
