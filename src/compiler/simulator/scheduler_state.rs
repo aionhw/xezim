@@ -796,6 +796,8 @@ pub(super) struct EventListPlan {
     pub(super) sens: Vec<Sensitivity>,
     /// Changes of values that have no signal.
     pub(super) conds: Vec<Expression>,
+    /// That the null handles whose events the list names refer to an object.
+    pub(super) receivers: Vec<Expression>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

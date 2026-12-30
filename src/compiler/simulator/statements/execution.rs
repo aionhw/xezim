@@ -1260,6 +1260,13 @@ impl Simulator {
                     // the waiter on a wake marker and run the scheduler until
                     // the event fires; the body then runs below (#204).
                     TimingControl::Event(e) if self.dpi_export_depth > 0 => {
+                        if let Some(receiver) = self.null_event_receiver(e) {
+                            let cond = Self::object_wait_cond(receiver);
+                            self.run_nested_until(|sim| sim.wait_condition_true(&cond));
+                            if self.finished {
+                                return;
+                            }
+                        }
                         let plan = self.event_list_plan(e);
                         let (id, wpid, wake) = self.sync_wait_target();
                         if let Some(plan) = plan {
@@ -1338,6 +1345,23 @@ impl Simulator {
                                 self.break_flag = true;
                                 return;
                             }
+                        }
+                        // §15.5: a class event through a null handle.
+                        if let Some(receiver) = self.null_event_receiver(e) {
+                            let pid = self.current_pid;
+                            let cond = Self::object_wait_cond(receiver);
+                            let again = Statement::new(
+                                StatementKind::TimingControl {
+                                    control: TimingControl::Event(e.clone()),
+                                    stmt: stmt.clone(),
+                                },
+                                stmt.span,
+                            );
+                            let null = Statement::new(StatementKind::Null, stmt.span);
+                            let wait = Self::vc_wait_stmt(cond.clone(), &null, stmt.span);
+                            self.park_condition_waiter(pid, vec![wait, again].into(), &cond);
+                            self.break_flag = true;
+                            return;
                         }
                         // `@(vif)` — see `vif_value_change_cond`.
                         if let Some(cond) = self.vif_value_change_cond(e) {

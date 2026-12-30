@@ -1504,12 +1504,34 @@ impl Simulator {
                 stmt: body,
             } = &stmt.kind
             {
-                if self.wait_condition_true(condition) {
+                let linked = self.instance_event_waiters.is_linked(pid);
+                // A list with null receivers has its event control next to
+                // the wait, to wait for the list again (`park_event_list`).
+                let has_receivers = linked && pc.start + i + 1 < pc.stmts.len();
+                let ended = if has_receivers {
+                    self.linked_wait_ended(condition)
+                } else {
+                    self.wait_condition_true(condition).then_some(true)
+                };
+                if has_receivers && ended == Some(true) && self.event_waiters.contains_pid(pid) {
+                    // Only a null receiver got its object. A signal of the
+                    // list that changed in the same step ends the wait.
+                    self.settle_combinatorial();
+                    self.check_edges();
+                    if !self.instance_event_waiters.is_linked(pid) {
+                        return;
+                    }
+                }
+                if let Some(wait_again) = ended {
                     self.vc_release(condition);
-                    if self.instance_event_waiters.is_linked(pid) {
+                    if linked {
                         self.end_linked_wait(pid);
                     }
                     self.cond_progress = self.cond_progress.wrapping_add(1);
+                    if !wait_again {
+                        i += 2;
+                        continue;
+                    }
                     // §9.7.4: in `wait (c) @(posedge clk);` the statement
                     // the condition guards is an event control. Run through
                     // the synchronous `exec_statement` it could not park the
@@ -2897,6 +2919,38 @@ impl Simulator {
                 self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
                 return Ok(());
             }
+        }
+        // §9.4.2, §15.5: `@(c.m)` while `c` is null waits for an object, then
+        // for its event.
+        if let Some(receiver) = self.null_event_receiver(event) {
+            let cond = Self::object_wait_cond(receiver);
+            let null = Statement::new(StatementKind::Null, span);
+            let wait = Self::vc_wait_stmt(cond.clone(), &null, span);
+            let cont = match target {
+                EventControlTarget::Stmt { pc, next, stmt, .. } => {
+                    pc.pushed(vec![wait, stmt.clone()], next)
+                }
+                EventControlTarget::Direct(mut cont) => {
+                    Self::set_pending_intra_rearm(&mut cont, count, event);
+                    let again = Statement::new(
+                        StatementKind::TimingControl {
+                            control: TimingControl::Event(event.clone()),
+                            stmt: Box::new(body.clone()),
+                        },
+                        span,
+                    );
+                    let mut wrapped = ProcCont::from_vec(vec![wait, again]);
+                    wrapped.next = Some(Arc::new(cont));
+                    wrapped
+                }
+            };
+            let wpid = if is_intra_nba_pid(pid) {
+                self.alloc_intra_cond_pid()
+            } else {
+                pid
+            };
+            self.park_condition_waiter(wpid, cont, &cond);
+            return Ok(());
         }
         // §15.5: `@ev` / `@(C::ev)` on a STATIC class event.
         let static_ev = if self.class_member_names().static_or_param.is_empty() {

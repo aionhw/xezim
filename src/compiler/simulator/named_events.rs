@@ -1006,10 +1006,22 @@ impl Simulator {
         if self.module.classes.contains_key(&cls) {
             self.static_class_event_key_named(&cls, field)
         } else {
-            let (base, sig) = self.resolve_class_scope_prefix(&cls)?;
+            let Some((base, sig)) = self.resolve_class_scope_prefix(&cls) else {
+                return self.handle_static_event_key(&cls, field);
+            };
             let spec = sig.map(|sig| (base.clone(), sig));
             self.static_class_event_key_named_spec(&base, field, spec.as_ref())
         }
+    }
+
+    /// §8.9: the static event `field` named through the handle variable
+    /// `var`, which needs no object: the event of the variable's class.
+    fn handle_static_event_key(&self, var: &str, field: &str) -> Option<(usize, String)> {
+        if !self.class_member_names().static_or_param.contains(field) {
+            return None;
+        }
+        let (class, spec) = self.declared_class_own_spec(var, None)?;
+        self.static_class_event_key_named_spec(&class, field, spec.as_ref())
     }
 
     pub(super) fn static_class_event_key_named(
@@ -2660,6 +2672,157 @@ impl Simulator {
         }
     }
 
+    /// §9.4.2, §15.5: the receiver of a class event waited for through a null
+    /// handle (`@(c.m)` before `c = new`). There is no event to wait for yet,
+    /// so the process waits for an object first (`object_wait_cond`), as
+    /// `@(c.x)` does. `None` for every other control: a static event has no
+    /// receiver object (§8.9), and an edge needs a value.
+    pub(super) fn null_event_receiver(&mut self, event: &EventControl) -> Option<Expression> {
+        if self.module.classes.is_empty() {
+            return None;
+        }
+        let mut e = match event {
+            EventControl::HierIdentifier(e) => e,
+            EventControl::EventExpr(terms) if terms.len() == 1 && terms[0].edge.is_none() => {
+                &terms[0].expr
+            }
+            _ => return None,
+        };
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        let field = match &e.kind {
+            ExprKind::MemberAccess(m) => m.member.name.as_str(),
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() >= 2
+                    && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
+            {
+                h.path.last()?.name.name.as_str()
+            }
+            _ => return None,
+        };
+        // `string_props` lists the properties of a type parameter's type,
+        // which `class_event_names` has once such an object exists.
+        if !self.class_event_names().contains(field)
+            && !self.class_member_names().string_props.contains(field)
+        {
+            return None;
+        }
+        let receiver = match &e.kind {
+            ExprKind::MemberAccess(m) => (*m.expr).clone(),
+            ExprKind::Ident(h) => {
+                Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), e.span)
+            }
+            _ => return None,
+        };
+        if matches!(receiver.kind, ExprKind::This)
+            || self.eval_handle_expr(&receiver).is_some_and(|h| h != 0)
+        {
+            return None;
+        }
+        let declared = self.null_receiver_class(&receiver)?;
+        let (class, _) = Self::strip_class_specialization(&declared);
+        let var = Self::plain_ident_name(&receiver);
+        self.class_declares_event(&class, field, || {
+            self.spec_for_null_receiver(var.as_deref(), &declared)
+        })
+        .then_some(receiver)
+    }
+
+    /// §8.13, §8.25: does an object of `class` have a non-static `event`
+    /// property `field`, a type parameter bound to `event` included? `spec`
+    /// gives the specialization of `class`; a base has the arguments of the
+    /// `extends` clause that names it.
+    fn class_declares_event(
+        &self,
+        class: &str,
+        field: &str,
+        spec: impl FnOnce() -> Option<(String, String)>,
+    ) -> bool {
+        let mut path: Vec<&super::elaborate::ElaboratedClass> = Vec::new();
+        let mut cur = Some(class);
+        let dt = loop {
+            let Some(cd) = cur.and_then(|cn| self.module.classes.get(cn)) else {
+                return false;
+            };
+            path.push(cd);
+            if path.len() > 64 {
+                return false;
+            }
+            if let Some(dt) = cd.property_types.get(field) {
+                break dt;
+            }
+            cur = cd.extends.as_deref();
+        };
+        let Some((owner, derived)) = path.split_last() else {
+            return false;
+        };
+        if owner.static_properties.contains(field)
+            || owner.array_properties.contains_key(field)
+            || owner.array_nd_properties.contains_key(field)
+            || owner.queue_properties.contains_key(field)
+            || owner.assoc_properties.contains_key(field)
+        {
+            return false;
+        }
+        if self.class_dt_is_event(&owner.name, dt) {
+            return true;
+        }
+        let Some(tp) = self.class_dt_type_param(&owner.name, dt) else {
+            return false;
+        };
+        let mut spec = spec();
+        for (cd, base) in derived.iter().zip(&path[1..]) {
+            let args: Vec<String> = (cd.extends_type_args.iter())
+                .map(|a| {
+                    let a = a.trim();
+                    cd.type_param_names
+                        .iter()
+                        .any(|t| t == a)
+                        .then(|| self.resolve_type_param_with(a, &spec))
+                        .flatten()
+                        .unwrap_or_else(|| a.to_string())
+                })
+                .collect();
+            spec = (!args.is_empty()).then(|| (base.name.clone(), args.join(",")));
+        }
+        self.resolve_type_param_with(tp, &spec)
+            .is_some_and(|b| self.type_binding_is_event(&b))
+    }
+
+    /// The condition that `receiver` refers to an object.
+    pub(super) fn object_wait_cond(receiver: Expression) -> Expression {
+        let span = receiver.span;
+        Expression::new(
+            ExprKind::Binary {
+                op: BinaryOp::Neq,
+                left: Box::new(receiver),
+                right: Box::new(Expression::new(ExprKind::Null, span)),
+            },
+            span,
+        )
+    }
+
+    /// Has the wait of an event list that `park_event_list` parked ended?
+    /// `Some(true)` when only a null receiver got its object, so the process
+    /// waits for the list again: the last operand holds and no awaited value
+    /// has changed.
+    pub(super) fn linked_wait_ended(&mut self, cond: &Expression) -> Option<bool> {
+        let (values, rearm) = match &cond.kind {
+            ExprKind::Binary {
+                op: BinaryOp::LogOr,
+                left,
+                right,
+            } if matches!(right.kind, ExprKind::Paren(_)) => (Some(&**left), &**right),
+            _ => (None, cond),
+        };
+        if values.is_some_and(|v| self.eval_expr(v).is_true()) {
+            return Some(false);
+        }
+        self.eval_expr(rearm).is_true().then_some(true)
+    }
+
     /// Can term `e` of an event list name an event that has no signal: a class
     /// property, or a local or formal of the running subroutine?
     fn term_may_be_unbacked_event(&mut self, e: &Expression) -> bool {
@@ -2726,6 +2889,10 @@ impl Simulator {
                 continue;
             }
             let one = EventControl::EventExpr(vec![t.clone()]);
+            if let Some(receiver) = self.null_event_receiver(&one) {
+                plan.receivers.push(Self::object_wait_cond(receiver));
+                continue;
+            }
             let mut inner = &t.expr;
             while let ExprKind::Paren(p) = &inner.kind {
                 inner = p;
@@ -2768,6 +2935,7 @@ impl Simulator {
         // A class event can also be an alias of one that has a signal.
         let used = !plan.keys.is_empty()
             || !plan.guarded.is_empty()
+            || !plan.receivers.is_empty()
             || (named && !plan.conds.is_empty())
             || (class_event && !plan.sens.is_empty());
         if !used {
@@ -2832,8 +3000,8 @@ impl Simulator {
             pid
         };
         let null = || Box::new(Statement::new(StatementKind::Null, span));
-        let after = |stmt: Statement| {
-            let mut wrapped = ProcCont::from_vec(vec![stmt]);
+        let after = |stmts: Vec<Statement>| {
+            let mut wrapped = ProcCont::from_vec(stmts);
             wrapped.next = Some(Arc::new(cont.clone()));
             wrapped
         };
@@ -2855,14 +3023,14 @@ impl Simulator {
                 },
                 span,
             );
-            let continuation = after(gate);
+            let continuation = after(vec![gate]);
             self.instance_event_waiters.push(InstanceEventWaiter {
                 key: InstanceEventKeys::Linked(vec![key]),
                 pid,
                 continuation,
             });
         }
-        if let Some(cond) = plan.conds.into_iter().reduce(|left, right| {
+        let any = |left: Expression, right: Expression| {
             Expression::new(
                 ExprKind::Binary {
                     op: BinaryOp::LogOr,
@@ -2871,7 +3039,24 @@ impl Simulator {
                 },
                 span,
             )
-        }) {
+        };
+        let values = plan.conds.into_iter().reduce(any);
+        // A null receiver that gets its object makes the process wait for the
+        // list again, now with that object's event (`linked_wait_ended`).
+        let rearm = (plan.receivers.into_iter().reduce(any))
+            .map(|r| Expression::new(ExprKind::Paren(Box::new(r)), span));
+        // The runner skips this statement when a value has changed. Nested in
+        // the wait, it would be cached anew at every wait.
+        let again = rearm.is_some().then(|| {
+            Statement::new(
+                StatementKind::TimingControl {
+                    control: TimingControl::Event(event.clone()),
+                    stmt: null(),
+                },
+                span,
+            )
+        });
+        if let Some(cond) = values.into_iter().chain(rearm).reduce(any) {
             let wait = Statement::new(
                 StatementKind::Wait {
                     condition: cond.clone(),
@@ -2879,7 +3064,7 @@ impl Simulator {
                 },
                 span,
             );
-            let continuation = after(wait);
+            let continuation = after([wait].into_iter().chain(again).collect());
             self.park_condition_waiter(pid, continuation, &cond);
         }
         if !plan.sens.is_empty() {

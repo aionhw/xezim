@@ -8,6 +8,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — `@(c.m)` and `always @(c.m)` on a class event wait while
+  `c` is null, first for an object and then for its event, alone and in an
+  event list (§9.4.2, §15.5). The wait ended at once, so an `always` block
+  ran forever in one time step. A static event named through a handle
+  (`@(c.s)`) is the event `C::s` names, with or without an object (§8.9).
+
 - **Correctness** — An event control with a list, such as `@(c.m or e)` or
   `always @(c.m or posedge clk)`, resumes when a class event in it is
   triggered, whatever the other terms are: declared events, signals, edges,
