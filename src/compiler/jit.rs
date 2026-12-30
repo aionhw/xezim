@@ -837,6 +837,43 @@ mod enabled {
         }
     }
 
+    /// The long-lived codegen state shared across the JIT per-instruction
+    /// emitters.
+    ///
+    /// `emit_insn` and the group emitters take a `&mut JitCtx` so the ~20
+    /// shared builder/register/ref arguments aren't threaded by hand. The one
+    /// exclusive borrow (`builder`) is deliberately left as a parameter
+    /// rather than a field: a `&mut` carried inside a context whose lifetime
+    /// also covers the shared reg slices forces the borrow to the same long
+    /// region, so the per-instruction emitter would hold `builder` for the
+    /// whole block. Keeping it as an explicit `&mut FunctionBuilder` argument
+    /// scopes each reborrow to its call.
+    #[derive(Clone, Copy)]
+    struct JitCtx<'a> {
+        sim_ptr: Value,
+        regs: &'a [Variable],
+        xz: &'a [Variable],
+        reg_w: &'a [u32],
+        reg_s: &'a [bool],
+        sig_w: &'a [u32],
+        inline_storage: Option<(u64, u32)>,
+        load_ref: FuncRef,
+        load_xz_ref: FuncRef,
+        load2_ref: FuncRef,
+        load_slice_ref: FuncRef,
+        load_slice_xz_ref: FuncRef,
+        store_4s_ref: FuncRef,
+        nba_4s_ref: FuncRef,
+        _store_ref: FuncRef,
+        _nba_ref: FuncRef,
+        nba_range_ref: FuncRef,
+        nba_bit_ref: FuncRef,
+        blk_range_ref: FuncRef,
+        _load_array_ref: FuncRef,
+        pointer_type: Type,
+        tpl: Tpl<'a>,
+    }
+
     impl JitModule {
         pub fn new() -> Option<Self> {
             let isa_builder = cranelift_native::builder().ok()?;
@@ -2114,32 +2151,33 @@ mod enabled {
                             return Err(());
                         }
                         let cmp = Insn::BinOpConst(crate::compiler::bytecode::BinOpConstData::boxed(*tmp, *src, k.clone(), *kind));
-                        emit_insn(
-                            &mut builder,
-                            &cmp,
-                            sim_ptr,
-                            &reg_slots,
-                            &xz_slots,
-                            &reg_widths,
-                            &reg_signed,
-                            signal_widths,
-                            inline_storage,
-                            load_ref,
-                            load_xz_ref,
-                            load2_ref,
-                            load_slice_ref,
-                            load_slice_xz_ref,
-                            store_4s_ref,
-                            nba_4s_ref,
-                            store_ref,
-                            nba_ref,
-                            nba_range_ref,
-                            nba_bit_ref,
-                            blk_range_ref,
-                            load_array_ref,
-                            pointer_type,
-                            tpl,
-                        )?;
+                        {
+                            let mut ec = JitCtx {
+                                sim_ptr,
+                                regs: &reg_slots,
+                                xz: &xz_slots,
+                                reg_w: &reg_widths,
+                                reg_s: &reg_signed,
+                                sig_w: signal_widths,
+                                inline_storage,
+                                load_ref,
+                                load_xz_ref,
+                                load2_ref,
+                                load_slice_ref,
+                                load_slice_xz_ref,
+                                store_4s_ref,
+                                nba_4s_ref,
+                                _store_ref: store_ref,
+                                _nba_ref: nba_ref,
+                                nba_range_ref,
+                                nba_bit_ref,
+                                blk_range_ref,
+                                _load_array_ref: load_array_ref,
+                                pointer_type,
+                                tpl,
+                            };
+                            emit_insn(&mut builder, &mut ec, &cmp)?;
+                        }
                         }
                         let (tv, tx) = ld2(&mut builder, pointer_type, &reg_slots, &xz_slots, *tmp);
                         let ntx = builder.ins().bnot(tx);
@@ -2464,32 +2502,33 @@ mod enabled {
                         builder.ins().call(nba_4s_ref, &[sim_ptr, id, vc, xc, wc]);
                     }
                     other => {
-                        let emitted = emit_insn(
-                            &mut builder,
-                            other,
-                            sim_ptr,
-                            &reg_slots,
-                            &xz_slots,
-                            &reg_widths,
-                            &reg_signed,
-                            signal_widths,
-                            inline_storage,
-                            load_ref,
-                            load_xz_ref,
-                            load2_ref,
-                            load_slice_ref,
-                            load_slice_xz_ref,
-                            store_4s_ref,
-                            nba_4s_ref,
-                            store_ref,
-                            nba_ref,
-                            nba_range_ref,
-                            nba_bit_ref,
-                            blk_range_ref,
-                            load_array_ref,
-                            pointer_type,
-                            tpl,
-                        );
+                        let emitted = {
+                            let mut ec = JitCtx {
+                                sim_ptr,
+                                regs: &reg_slots,
+                                xz: &xz_slots,
+                                reg_w: &reg_widths,
+                                reg_s: &reg_signed,
+                                sig_w: signal_widths,
+                                inline_storage,
+                                load_ref,
+                                load_xz_ref,
+                                load2_ref,
+                                load_slice_ref,
+                                load_slice_xz_ref,
+                                store_4s_ref,
+                                nba_4s_ref,
+                                _store_ref: store_ref,
+                                _nba_ref: nba_ref,
+                                nba_range_ref,
+                                nba_bit_ref,
+                                blk_range_ref,
+                                _load_array_ref: load_array_ref,
+                                pointer_type,
+                                tpl,
+                            };
+                            emit_insn(&mut builder, &mut ec, other)
+                        };
                         if emitted.is_err() {
                             if std::env::var("XEZIM_JIT_BAIL_TRACE").is_ok() {
                                 eprintln!(
@@ -2675,32 +2714,33 @@ mod enabled {
         true
     }
 
-    fn emit_insn(
-        builder: &mut FunctionBuilder,
-        insn: &Insn,
-        sim_ptr: Value,
-        regs: &[Variable],
-        xz: &[Variable],
-        reg_w: &[u32],
-        reg_s: &[bool],
-        sig_w: &[u32],
-        inline_storage: Option<(u64, u32)>,
-        load_ref: FuncRef,
-        load_xz_ref: FuncRef,
-        load2_ref: FuncRef,
-        load_slice_ref: FuncRef,
-        load_slice_xz_ref: FuncRef,
-        store_4s_ref: FuncRef,
-        nba_4s_ref: FuncRef,
-        _store_ref: FuncRef,
-        _nba_ref: FuncRef,
-        nba_range_ref: FuncRef,
-        nba_bit_ref: FuncRef,
-        blk_range_ref: FuncRef,
-        _load_array_ref: FuncRef,
-        pointer_type: Type,
-        tpl: Tpl,
-    ) -> Result<(), ()> {
+    fn emit_insn<'a>(builder: &mut FunctionBuilder, ctx: &mut JitCtx<'a>, insn: &Insn) -> Result<(), ()> {
+        // Bind the shared codegen state back to the locals the arm bodies
+        // (below) expect, so each group reads exactly as it did when the
+        // two-dozen arguments were threaded by hand. Every field is Copy
+        // (references, Value, Type, FuncRef, and the Copy Tpl mapping).
+        let sim_ptr = ctx.sim_ptr;
+        let regs = ctx.regs;
+        let xz = ctx.xz;
+        let reg_w = ctx.reg_w;
+        let reg_s = ctx.reg_s;
+        let sig_w = ctx.sig_w;
+        let inline_storage = ctx.inline_storage;
+        let load_ref = ctx.load_ref;
+        let load_xz_ref = ctx.load_xz_ref;
+        let load2_ref = ctx.load2_ref;
+        let load_slice_ref = ctx.load_slice_ref;
+        let load_slice_xz_ref = ctx.load_slice_xz_ref;
+        let store_4s_ref = ctx.store_4s_ref;
+        let nba_4s_ref = ctx.nba_4s_ref;
+        let _store_ref = ctx._store_ref;
+        let _nba_ref = ctx._nba_ref;
+        let nba_range_ref = ctx.nba_range_ref;
+        let nba_bit_ref = ctx.nba_bit_ref;
+        let blk_range_ref = ctx.blk_range_ref;
+        let _load_array_ref = ctx._load_array_ref;
+        let pointer_type = ctx.pointer_type;
+        let tpl = ctx.tpl;
         use Insn::*;
         match insn {
             Nop => {}
