@@ -9640,30 +9640,46 @@ impl Simulator {
         if !matches!(rvalue.kind, ExprKind::StringLiteral(_)) {
             return false;
         }
-        for name in self.pattern_aggregate_names(lvalue) {
-            let Some(dims) = self.foreach_dims(&name) else {
-                continue;
-            };
-            if dims.len() != 1 {
-                continue;
-            }
-            let Some((lo, hi, width)) = self.array_bounds_opt(&name) else {
-                continue;
-            };
-            if width != 8 || hi < lo {
-                continue;
-            }
-            let bytes = self.eval_expr(rvalue).sv_string_bytes();
-            let descending = self
-                .unpacked_decl_dims_opt(&name)
-                .is_some_and(|d| d.len() == 1 && d[0].0 > d[0].1)
-                || self.is_descending_array(&name);
-            let indices: Vec<i64> = if descending {
-                (lo..=hi).rev().collect()
+        self.write_byte_array(lvalue, |sim| sim.eval_expr(rvalue).sv_string_bytes())
+    }
+
+    /// §5.9, §21.3.3. Share declared-order writes for literals and
+    /// formatting tasks. Evaluate each row subscript only once.
+    pub(super) fn write_byte_array<B: AsRef<[u8]>>(
+        &mut self,
+        dest: &Expression,
+        payload: impl FnOnce(&mut Self) -> B,
+    ) -> bool {
+        let (base, indices) = Self::split_row_selects(dest);
+        for mut name in self.pattern_aggregate_names(&base) {
+            let dims = if indices.is_empty() {
+                let Some((lo, hi, 8)) = self.array_bounds_opt(&name) else { continue };
+                vec![(lo, hi)]
+            } else if let Some((a, b, 8)) = self.array_2d_opt(&name) {
+                vec![a, b]
+            } else if let Some((dims, 8)) = self.array_nd_opt(&name) {
+                dims.to_vec()
             } else {
-                (lo..=hi).collect()
+                continue;
             };
-            for (pos, idx) in indices.into_iter().enumerate() {
+            if dims.len() != indices.len() + 1 {
+                continue;
+            }
+            let (lo, hi) = dims[indices.len()];
+            let descending = self.unpacked_decl_dims_opt(&name)
+                .and_then(|d| d.last()).is_some_and(|&(l, r)| l > r)
+                || (indices.is_empty() && self.is_descending_array(&name));
+            for (index, &(left, right)) in indices.iter().zip(&dims) {
+                let Some(i) = self.eval_expr(index).to_i64() else { return true };
+                if i < left.min(right) || i > left.max(right) {
+                    return true;
+                }
+                name.push_str(&format!("[{i}]"));
+            }
+            let payload = payload(self);
+            let bytes = payload.as_ref();
+            for (pos, i) in (lo..=hi).enumerate() {
+                let idx = if descending { hi - (i - lo) } else { i };
                 let byte = bytes.get(pos).copied().unwrap_or(0);
                 self.write_pattern_leaf(
                     &format!("{name}[{idx}]"),
