@@ -1221,6 +1221,63 @@ impl<'a> BytecodeCompiler<'a> {
         r
     }
 
+    /// Inline `f(args)` when `f` returns a scalar and takes or declares
+    /// unpacked structs of scalar members: the scalarized stand-in reads
+    /// `e__V` where the body read `e.V` (§7.2, §13.5). An actual that is a
+    /// call to a pure function returning the struct is passed as one member
+    /// select per member, each of which inlines through
+    /// `compile_struct_member_call`.
+    pub(super) fn compile_struct_scalar_call(
+        &mut self,
+        func: &Expression,
+        args: &[Expression],
+    ) -> Option<RegId> {
+        let name = self.resolve_sra_callee(func)?;
+        let fd_ref = self.functions?.get(&name)?;
+        let mut owned_fd;
+        let fd = if let Some(items) = self.materialize_deferred_fn(&name, fd_ref) {
+            owned_fd = fd_ref.clone();
+            owned_fd.items = items;
+            &owned_fd
+        } else {
+            fd_ref
+        };
+        let scope = Some(name.as_str());
+        let pure_struct_call = |e: &Expression| -> bool {
+            let ExprKind::Call(c) = &e.kind else {
+                return false;
+            };
+            let Some(cn) = self.resolve_sra_callee(&c.func) else {
+                return false;
+            };
+            let Some(cfd) = self.functions.and_then(|f| f.get(&cn)) else {
+                return false;
+            };
+            self.sra_struct_members_of(&cfd.return_type, Some(cn.as_str()))
+                .is_some()
+                && self.fn_is_pure_in(cfd, &cn)
+        };
+        let (sfd, sargs) = super::struct_sra::scalarize_scalar_call(
+            fd,
+            args,
+            &|dt| self.sra_struct_members_of(dt, scope),
+            &|ms| self.sra_replication_allowed(ms, scope),
+            &pure_struct_call,
+        )?;
+        let start = self.insns.len();
+        let next = self.next_reg;
+        let saved_reason = self.bail_reason;
+        self.struct_call_fd = Some(sfd);
+        let r = self.compile_pure_call(func, &sargs);
+        self.struct_call_fd = None;
+        if r.is_none() {
+            self.truncate_insns(start);
+            self.next_reg = next;
+            self.bail_reason = saved_reason;
+        }
+        r
+    }
+
     /// Inline `f(args)` ONCE when `f` returns an unpacked struct (possibly with
     /// nested unpacked structs, `if`/`case`/`while`/`repeat`/helper locals/
     /// `return '{...}`), returning `(dotted_member_path, reg_id, is_real, width)`

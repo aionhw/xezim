@@ -4984,6 +4984,13 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 self.truncate_insns(start);
                 self.next_reg = first_reg;
+                // §7.2, §13.5: a function over unpacked-struct formals or
+                // locals that returns a scalar inlines over their members.
+                if let Some(r) = self.compile_struct_scalar_call(func, args) {
+                    return Some(r);
+                }
+                self.truncate_insns(start);
+                self.next_reg = first_reg;
                 if !self.method_mode
                     && !self.comb_block
                     && self.allow_ast_fallback

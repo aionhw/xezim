@@ -143,3 +143,5 @@ mod loop_urandom_calls;
 mod local_typedef_table_edits;
 mod class_table_scans;
 mod spec_width_param_copies;
+
+mod rnm_natural_forms;
