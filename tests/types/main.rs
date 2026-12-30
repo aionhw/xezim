@@ -114,6 +114,7 @@ mod nested_packed_typedefs;
 mod nonzero_based_vector_reads;
 mod nonzero_based_vector_writes;
 mod one_bit_operator_condition_width;
+mod open_array_formal_whole_actual;
 mod package_base_constraint_inherited;
 mod package_scope_resolution;
 mod package_struct_formal_layout_reuse;

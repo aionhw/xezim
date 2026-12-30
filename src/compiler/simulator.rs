@@ -389,7 +389,8 @@ thread_local! {}
 // 5f8c: array formals, static collections, process loops and packed members.
 // 5f8d: method signal ranges and unpacked collection element types.
 // 5f8e: local increments and scalar functions on unpacked structures.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8e;
+// 5f8f: whole-array arguments and nested structure returns.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8f;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

@@ -59,6 +59,8 @@ struct Ctx<'a> {
     ret: &'a Members,
     mode: ReturnMode<'a>,
     replication_allowed: &'a dyn Fn(&Members) -> bool,
+    /// A call to a pure function returning the struct (§13.4.2).
+    pure_call: &'a dyn Fn(&Expression) -> bool,
 }
 
 pub(crate) struct ScalarizedMultiCall {
@@ -414,6 +416,26 @@ impl Ctx<'_> {
         }
     }
 
+    /// Struct name `n` whole, as the ordered pattern (nested for a nested
+    /// struct) of the scalars that hold the members in `ms`, each a path
+    /// below `prefix`.
+    fn whole_struct_pattern(&self, n: &str, ms: &Members, prefix: &str, span: Span) -> Expression {
+        let items = group_members(ms)
+            .into_iter()
+            .map(|g| {
+                AssignmentPatternItem::Ordered(match g {
+                    MemberGroup::Leaf(m) => {
+                        ident(&self.scalar_of(n, &format!("{prefix}{m}")), span)
+                    }
+                    MemberGroup::Sub(h, sub) => {
+                        self.whole_struct_pattern(n, &sub, &format!("{prefix}{h}."), span)
+                    }
+                })
+            })
+            .collect();
+        Expression::new(ExprKind::AssignmentPattern(items), span)
+    }
+
     fn is_struct_name(&self, n: &str) -> bool {
         n == self.fname || self.names.contains_key(n)
     }
@@ -494,6 +516,16 @@ impl Ctx<'_> {
                 } else {
                     self.expr(func)?;
                     for a in args {
+                        // §7.2, §13.5: a struct formal or local passed whole
+                        // to an input formal is a copy of its value: the
+                        // ordered pattern of the scalars that hold its
+                        // members, which the callee splits again.
+                        if let Some(n) = bare_name(a).map(str::to_string)
+                            && let Some(ms) = self.members_of(&n)
+                        {
+                            *a = self.whole_struct_pattern(&n, ms, "", a.span);
+                            continue;
+                        }
                         self.expr(a)?;
                     }
                     None
@@ -593,6 +625,25 @@ impl Ctx<'_> {
         Some(())
     }
 
+    /// A struct value as one expression per member: a pattern or a struct
+    /// name split by `split_value`, or a call to a pure function returning
+    /// the struct as one member select per member. Evaluating a pure call
+    /// once per member gives the same values (§13.4.2), and each select
+    /// inlines.
+    fn split_struct_value(&self, e: &Expression, ms: &Members) -> Option<Vec<Expression>> {
+        split_value(e, ms, (self.replication_allowed)(ms)).or_else(|| {
+            let mut inner = e;
+            while let ExprKind::Paren(x) = &inner.kind {
+                inner = x;
+            }
+            (matches!(inner.kind, ExprKind::Call(_)) && (self.pure_call)(inner)).then(|| {
+                ms.iter()
+                    .map(|(m, _)| member_chain_expr(inner, m))
+                    .collect()
+            })
+        })
+    }
+
     /// Statements, possibly expanding one into several.
     fn stmts(&self, list: &[Statement]) -> Option<Vec<Statement>> {
         let mut out = Vec::with_capacity(list.len());
@@ -646,7 +697,7 @@ impl Ctx<'_> {
                     if let Some(ms) = self.members_of(&d.name.name) {
                         let ms = ms.clone();
                         let inits = match &d.init {
-                            Some(e) => Some(split_value(e, &ms, (self.replication_allowed)(&ms))?),
+                            Some(e) => Some(self.split_struct_value(e, &ms)?),
                             None => None,
                         };
                         for (i, (m, mdt)) in ms.iter().enumerate() {
@@ -754,7 +805,7 @@ impl Ctx<'_> {
                             })
                             .collect(),
                         None => {
-                            let mut v = split_value(rvalue, &ms, (self.replication_allowed)(&ms))?;
+                            let mut v = self.split_struct_value(rvalue, &ms)?;
                             for e in &mut v {
                                 self.expr(e)?;
                             }
@@ -788,7 +839,7 @@ impl Ctx<'_> {
                     {
                         ident(&self.scalar_of(n, sel), e.span)
                     } else {
-                        let parts = split_value(e, self.ret, (self.replication_allowed)(self.ret))?;
+                        let parts = self.split_struct_value(e, self.ret)?;
                         let i = self.ret.iter().position(|(m, _)| m == sel)?;
                         // §10.9.2: every item of the pattern is evaluated; only
                         // the selected one is kept here.
@@ -828,8 +879,7 @@ impl Ctx<'_> {
                         out.push(Statement::new(StatementKind::Return(None), span));
                         out
                     } else {
-                        let mut parts =
-                            split_value(e, self.ret, (self.replication_allowed)(self.ret))?;
+                        let mut parts = self.split_struct_value(e, self.ret)?;
                         let fname_pfx = format!("{}__", self.fname);
                         for v in &mut parts {
                             self.expr(v)?;
@@ -1191,6 +1241,7 @@ fn scalarize_impl(
         ret: &ret,
         mode,
         replication_allowed,
+        pure_call,
     };
     let mut items = Vec::new();
     // Declare `fname__m` result variables at the top of the body: in Single mode
@@ -1275,6 +1326,7 @@ pub(crate) fn scalarize_multi_call(
     args: &[Expression],
     struct_members: &dyn Fn(&DataType) -> Option<Members>,
     replication_allowed: &dyn Fn(&Members) -> bool,
+    pure_call: &dyn Fn(&Expression) -> bool,
 ) -> Option<ScalarizedMultiCall> {
     let fname = fd.name.name.name.as_str();
     let (out, new_args, ret) = scalarize_impl(
@@ -1283,7 +1335,7 @@ pub(crate) fn scalarize_multi_call(
         ReturnMode::Multi,
         struct_members,
         replication_allowed,
-        &|_| false,
+        pure_call,
     )?;
     let outputs = ret
         .into_iter()

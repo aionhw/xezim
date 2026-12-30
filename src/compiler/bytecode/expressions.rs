@@ -4209,6 +4209,18 @@ impl<'a> BytecodeCompiler<'a> {
                 if let Some(reg) = self.compile_module_queue_pop(func, args) {
                     return Some(reg);
                 }
+                // §7.5.1, §7.12: `a.size()` of a register-bound array (an
+                // inlined open-array formal or a fixed local) is its element
+                // count, an int, as `$size(a)` folds.
+                if args.is_empty()
+                    && let Some(n) = self.local_array_size_call(func)
+                {
+                    let mut v = Value::from_u64(n as u64 & 0xFFFF_FFFF, 32);
+                    v.is_signed = true;
+                    let r = self.alloc_reg();
+                    self.emit(Insn::LoadConst(r, Box::new(v)));
+                    return Some(r);
+                }
                 // §18.8 (#846): mode builtins address a variable/constraint
                 // through its receiver expression. CallMethod carries only
                 // a handle value, losing `sub` versus `this.sub` and bypassing
@@ -5363,6 +5375,31 @@ impl<'a> BytecodeCompiler<'a> {
         let top = self.top_module_name.as_deref()?;
         let stripped = raw.strip_prefix(top)?.strip_prefix('.')?;
         self.names_declared(stripped).then(|| stripped.to_string())
+    }
+
+    /// The element count of `a` when `func` is `a.size` and `a` is a
+    /// register-bound array (`local_var_array`), in either parse: a member
+    /// access or a two-segment name.
+    pub(super) fn local_array_size_call(&self, func: &Expression) -> Option<usize> {
+        if self.local_var_array.is_empty() {
+            return None;
+        }
+        let (recv, method) = Self::coll_call_receiver(func)?;
+        if method != "size" {
+            return None;
+        }
+        let ExprKind::Ident(h) = &recv.kind else {
+            return None;
+        };
+        let [seg] = h.path.as_slice() else {
+            return None;
+        };
+        if h.root.is_some() || !seg.selects.is_empty() {
+            return None;
+        }
+        self.local_var_array
+            .get(seg.name.name.as_str())
+            .map(|ab| ab.regs.len())
     }
 
     /// `name` (an array query) of the declared variable `nm`, at dimension

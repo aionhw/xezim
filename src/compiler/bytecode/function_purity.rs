@@ -82,6 +82,29 @@ impl BytecodeCompiler<'_> {
         ok
     }
 
+    /// §7.5.1, §7.12: `func` is `a.size` where `a` is one of the function's
+    /// own formals or locals, in any parse: a member access, two segments or
+    /// one dotted segment.
+    fn own_array_size(func: &Expression, bound: &HashSet<String>) -> bool {
+        if let ExprKind::Ident(h) = &func.kind
+            && h.root.is_none()
+            && let [one] = h.path.as_slice()
+            && one.selects.is_empty()
+        {
+            return one
+                .name
+                .name
+                .strip_suffix(".size")
+                .is_some_and(|base| bound.contains(base));
+        }
+        let Some((recv, "size")) = BytecodeCompiler::coll_call_receiver(func) else {
+            return false;
+        };
+        matches!(&recv.kind, ExprKind::Ident(r)
+            if r.root.is_none()
+                && matches!(r.path.as_slice(), [seg] if seg.selects.is_empty() && bound.contains(&seg.name.name)))
+    }
+
     /// `compile_pure_call`'s external-read admission: a callee with no
     /// instance-qualified (`<inst>.name`) twin in the function table.
     pub(super) fn callee_ext_reads_ok(&self, name: &str) -> bool {
@@ -254,6 +277,12 @@ impl BytecodeCompiler<'_> {
                         && args.iter().all(|a| expr_ok(a, bound, me, ext))
                 }
                 ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args);
+                    // §7.5.1, §7.12: `a.size()` of the function's own array
+                    // formal or local reads the array's length, nothing
+                    // outside the function.
+                    if args.is_empty() && BytecodeCompiler::own_array_size(func, bound) {
+                        return true;
+                    }
                     let ExprKind::Ident(h) = &func.kind else {
                         return false;
                     };

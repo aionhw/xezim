@@ -14,6 +14,11 @@
 //! - §13.4.1: `return` from inside a loop.
 //! - §6.6.7, §11.4.2: `n++` in a nettype resolution function.
 //! - §6.6.7, §26.3: a package's struct nettype used with and without import.
+//! - §7.5, §7.12, §13.5: an open-array formal bound to a fixed-size array
+//!   and passed on, and its `size()`.
+//! - §7.2, §10.6, §13.4.1: a struct result returned from another call.
+//! - §7.2, §12.7.4, §13.5: a struct formal passed whole from inside a loop.
+//! - §7.2, §10.4, §23.3: a struct result assigned whole in a module instance.
 
 fn run(files: &[&str]) -> String {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/rnm_natural");
@@ -115,4 +120,24 @@ fn package_nettype_without_import_compiles() {
         &["n7_pkg.sv", "n7_natural.sv"],
         &["n7_pkg.sv", "n7_workaround.sv"],
     );
+}
+
+#[test]
+fn open_array_formal_compiles_as_module_array() {
+    compare(&["n8_natural.sv"], &["n8_workaround.sv"]);
+}
+
+#[test]
+fn struct_result_of_another_call_compiles() {
+    compare(&["n9_natural.sv"], &["n9_workaround.sv"]);
+}
+
+#[test]
+fn struct_formal_passed_whole_in_loop_compiles() {
+    compare(&["n10_natural.sv"], &["n10_workaround.sv"]);
+}
+
+#[test]
+fn instance_struct_result_assigned_whole_compiles() {
+    compare(&["n11_natural.sv"], &["n11_workaround.sv"]);
 }

@@ -34,6 +34,10 @@ ITEMS = {
     "n5": (["n5_natural.sv"], ["n5_workaround.sv"], 1, "n++ vs n = n + 1 in a resolution function"),
     "n7": (["n7_pkg.sv", "n7_natural.sv"], ["n7_pkg.sv", "n7_workaround.sv"], 1,
            "package nettype by qualified name vs imported"),
+    "n8": (["n8_natural.sv"], ["n8_workaround.sv"], 1, "open-array formal and size() vs module array"),
+    "n9": (["n9_natural.sv"], ["n9_workaround.sv"], 1, "struct result returned from another call vs plain reals"),
+    "n10": (["n10_natural.sv"], ["n10_workaround.sv"], 1, "struct formal passed whole in a loop vs plain reals"),
+    "n11": (["n11_natural.sv"], ["n11_workaround.sv"], 1, "struct result assigned whole in an instance vs plain reals"),
 }
 N = 1_000_000
 
