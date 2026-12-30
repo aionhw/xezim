@@ -386,10 +386,12 @@ thread_local! {}
 // (§23.3.3, §7.2.1), not a same-named declaration of the child.
 // 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
 // 5f8a: lexical clocks, member events, queue concatenation and scoped ref calls.
-// 5f8c: array formals, static collections, process loops, packed member
-// selects and type-reference comparisons share a new compiler revision.
+// 5f8c: array formals, static collections, process loops and packed members.
 // 5f8d: method signal ranges and unpacked collection element types.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8d;
+// 5f8e: local increments and scalar functions on unpacked structures.
+// 5f8f: whole-array arguments and nested structure returns.
+// 5f90: a cast to an integral type has that type's sign (§6.24.1, §11.8.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f90;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -408,6 +410,20 @@ type ElemStructRows = Vec<(
     Vec<(String, Value)>,
     std::rc::Rc<crate::ast::types::StructUnionType>,
 )>;
+
+/// §8.25: the packed width of a property in the objects of one
+/// specialization (`respec_packed_width`).
+struct SpecPropWidth {
+    /// The class that declares the property.
+    class: String,
+    prop: String,
+    /// The objects' value of each parameter `instance_value_param_names`
+    /// lists for `class`, or `None` for one they do not hold. Whole values,
+    /// not their digits: `3'd5` and `8'd5` size `[$bits(P)-1:0]` differently.
+    params: Vec<Option<Value>>,
+    /// `None`: the declared width stands.
+    width: Option<u32>,
+}
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -970,7 +986,8 @@ macro_rules! write_sig {
 // Scoped call receivers, scope formatting and local queue copies.
 // Class events, lexical clock reads and member queue concatenation.
 // §6.16, §7.4.2: an element of a 2-D array of strings keeps its own length.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TF";
+// §6.24.1, §11.8.1: a cast to an integral type has that type's sign.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TG";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1067,6 +1084,7 @@ mod process_control;
 mod process_scopes;
 mod processes;
 mod profiling;
+mod pure_code;
 mod self_latch;
 mod sens_check;
 mod seq_instances;
@@ -1797,6 +1815,10 @@ pub struct Simulator {
     /// edge-detect the clock signal each loop iteration; `pending`
     /// queues consequents deferred by `|=>` or `##N`.
     sva_sites: Vec<SvaClockedSite>,
+    /// `[PROF] pure_exprs`: the compiled booleans of concurrent
+    /// assertions (see `pure_code`).
+    #[serde(skip)]
+    pure_stats: pure_code::PureStats,
     /// §16.9.5 (#1717): for each sequence-monitor site (`kind == 3`), the
     /// canonical event name its match fires (`fire_named_event`), keyed by
     /// the site's `stat_key`. Not saved: monitors re-register on restore.
@@ -2672,10 +2694,17 @@ pub struct Simulator {
     /// depend on a parameter? `fit_class_prop` runs on every property store,
     /// so the common answer (`false`) is memoized to one hash lookup.
     spec_prop_is_dyn: std::cell::RefCell<HashMap<String, HashMap<String, bool>>>,
-    /// Memo for `respec_packed_width`: `(declaring_class, property,
-    /// parameter-binding fingerprint)` → re-resolved width, so the packed
-    /// range is const-eval'd once per specialization instead of per store.
-    spec_prop_width_cache: std::cell::RefCell<HashMap<(String, String, String), Option<u32>>>,
+    /// Memo for `respec_packed_width`, so a packed range is const-eval'd once
+    /// per specialization instead of per store. Keyed by the hash of what a
+    /// row holds; a row answers only for the same class, property and values.
+    /// Not in a checkpoint: a restored run fills it again.
+    #[serde(skip)]
+    spec_prop_width_cache: std::cell::RefCell<HashMap<u64, Vec<SpecPropWidth>>>,
+    /// Parameter values copied into that memo, for the profile
+    /// (`[PROF] spec_width_param_copies`). A store that finds its row copies
+    /// none.
+    #[serde(skip)]
+    spec_width_param_copies: Cell<u64>,
     /// `static_cell_width` per static cell key (class tables are fixed at
     /// run time, and a key names one specialization).
     static_cell_width_cache: std::cell::RefCell<HashMap<String, Option<(u32, bool)>>>,
@@ -2694,6 +2723,10 @@ pub struct Simulator {
     ctor_class_stack: Vec<(usize, String)>,
     /// (var.prop) null-deref reads already reported (in-method soft errors).
     reported_null_derefs: std::collections::HashSet<String>,
+    /// Count of in-method null-deref soft errors, reported or deduplicated.
+    /// A constraint guard (§18.5.13) snapshots this around its evaluation:
+    /// a change means a subexpression errored (ERROR in Fig. 18-3).
+    null_deref_errors: u64,
     /// Queue of specializations pending static-init, processed iteratively
     /// by `ensure_spec_statics` to avoid deep Rust stack recursion.
     pending_spec_inits: Vec<(String, String)>,
@@ -4101,6 +4134,9 @@ pub struct Simulator {
     /// path clones `self.module.parameters`.
     #[serde(skip)]
     param_table_rows_copied: std::cell::Cell<u64>,
+    /// §8.23: how often a name was looked for in every class of the design.
+    #[serde(skip)]
+    class_table_scan_count: std::cell::Cell<u64>,
     /// §13.5: the slice and selected-element actuals of the `output`,
     /// `inout` and `ref` array formals of the calls running now, by caller
     /// key (`bind_slice_array_arg`, `bind_selected_array_arg`): each formal

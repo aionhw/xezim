@@ -12,11 +12,13 @@ here=$PWD
 for sv in ${1:-*}.sv; do
   n=${sv%.sv}
   [ -f "$n.lrm" ] && { echo "skipping $n (layout golden, see $n.lrm)"; continue; }
+  top=$n
+  if [ "$n" = mixed_wide_logic ]; then top=tb; fi
   work=$(mktemp -d)
   (cd "$work" && vlib work >/dev/null &&
     vcom -2008 -quiet "$here/$n.vhd" &&
     vlog -sv -quiet "$here/$n.sv" &&
-    vsim -c -quiet -voptargs=+acc -do "run -all; quit -f" "$n") > "$work/log" 2>&1 ||
+    vsim -c -quiet -voptargs=+acc -do "run -all; quit -f" "$top") > "$work/log" 2>&1 ||
     { echo "Questa failed on $n"; cat "$work/log"; rm -rf "$work"; continue; }
   # The transcript after `run -all`, without Questa's notes on $finish, its
   # end-of-run summary and the echo of `quit`.

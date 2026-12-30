@@ -2,6 +2,8 @@
 
 #[path = "../fixtures/check_output.rs"]
 mod check_output;
+mod randomize_super_member;
+mod virtual_call_from_base_constructor;
 
 mod chained_call_static_type;
 mod class_new_receiver_rejected;
@@ -66,6 +68,7 @@ mod class_type_param_default_width;
 mod class_unpacked_struct_array_store;
 mod collection_of_handles_new;
 mod constraint_foreach_signed_indices;
+mod constraint_guard_error;
 mod constructor_body_ports;
 mod ctor_bare_member_dynarray_size;
 mod explicit_param_static_coll_read;
@@ -1035,3 +1038,4 @@ mod typedef_array_formals;
 mod local_struct_hides_collection;
 
 mod declaration_and_selects;
+mod spec_width_by_value;

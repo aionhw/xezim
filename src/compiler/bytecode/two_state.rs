@@ -2647,6 +2647,45 @@ fn ts_earliest_forward_branch(insns: &[Insn]) -> Vec<Option<usize>> {
     earliest
 }
 
+/// Lowering state for `lower_two_state`.
+///
+/// Construction (`new`) computes every block-independent analysis exactly
+/// once; execution (`run`) consumes the precomputed tables and the mutable
+/// per-register/per-signal worklists. Keeping the state on one struct makes
+/// the ~50 interacting locals explicit and lets the phases be read and
+/// maintained in isolation instead of as one 5,000-line free function.
+struct TsLoweringState<'a> {
+    // ---- borrowed inputs ----
+    cb: &'a CompiledBlock,
+    signal_widths: &'a [u32],
+    signal_signed: &'a [bool],
+    signal_real: &'a [bool],
+    array_first_id: &'a HashMap<Arc<str>, (usize, i64, i64)>,
+    // Folded copy of `cb.instructions` when array-store folding applies
+    // (`fold_const_regs_masked`); `run` derives `insns` from this or from
+    // `cb.instructions` directly.
+    folded: Option<Vec<Insn>>,
+
+    // ---- mutable block state prepared by `new`, consumed by `run` ----
+    out: Vec<TsInsn>,
+    rw: Vec<Option<u32>>,
+    max_wide: u32,
+    has_wait: bool,
+    has_wild_case: bool,
+    report_abort: bool,
+    has_case_eq: bool,
+    wait_regs: Vec<(u32, Box<[(u16, u32, bool)]>)>,
+    skip_next: bool,
+    wait_resume_fix: Vec<(u32, u32)>,
+    rc: Vec<Option<u64>>,
+    rneg: Vec<Option<u64>>,
+    sg: Vec<bool>,
+    rr: Vec<bool>,
+    rkind: Vec<u8>,
+    any_real: bool,
+    scratch_used: bool,
+}
+
 pub fn lower_two_state(
     cb: &CompiledBlock,
     signal_widths: &[u32],
@@ -2654,6 +2693,17 @@ pub fn lower_two_state(
     signal_real: &[bool],
     array_first_id: &HashMap<Arc<str>, (usize, i64, i64)>,
 ) -> Option<TwoStateBlock> {
+    TsLoweringState::new(cb, signal_widths, signal_signed, signal_real, array_first_id)?.run()
+}
+
+impl<'a> TsLoweringState<'a> {
+    fn new(
+        cb: &'a CompiledBlock,
+        signal_widths: &'a [u32],
+        signal_signed: &'a [bool],
+        signal_real: &'a [bool],
+        array_first_id: &'a HashMap<Arc<str>, (usize, i64, i64)>,
+    ) -> Option<Self> {
     // Constant-index array stores fold to stores on the element signal for
     // the lowering only (see `fold_const_regs_masked`); the copy is 1:1 with
     // the original, so every stream index below still names the same
@@ -2679,69 +2729,129 @@ pub fn lower_two_state(
         None => cb.instructions.as_slice(),
     };
     let n = insns.len();
-    let mut out: Vec<TsInsn> = Vec::with_capacity(n);
+    let out: Vec<TsInsn> = Vec::with_capacity(n);
     // Static width per register. A register REDEFINED with a different width
     // (possible for loop-var slots, which are mutable) bails: stream-order
     // width tracking can't represent it.
-    let mut rw: Vec<Option<u32>> = vec![None; cb.num_regs as usize];
+    let rw: Vec<Option<u32>> = vec![None; cb.num_regs as usize];
     // Widest register defined in the block: picks the wide bank's word count.
-    let mut max_wide: u32 = 0;
+    let max_wide: u32 = 0;
     // Process-FSM wait bookkeeping (see `TwoStateBlock::has_wait`).
-    let mut has_wait = false;
+    let has_wait = false;
     // Wildcard compares (`casez`/`casex`) lower to masked equalities that
     // are exact only on an x-free selector; the x-plane executor does not
     // get such streams (a z selector bit is a wildcard there, not an x).
-    let mut has_wild_case = false;
+    let has_wild_case = false;
     // A report path lowered to `TsInsn::Abort` (stores may precede it).
-    let mut report_abort = false;
+    let report_abort = false;
     // `===` lowers to the same `Eq`/`EqC` as `==` (they agree on x-free
     // operands); only the x-plane executor would tell them apart, so a
     // stream with a case equality stays off it.
-    let mut has_case_eq = false;
-    let mut wait_regs: Vec<(u32, Box<[(u16, u32, bool)]>)> = Vec::new();
-    let mut skip_next = false;
+    let has_case_eq = false;
+    let wait_regs: Vec<(u32, Box<[(u16, u32, bool)]>)> = Vec::new();
+    let skip_next = false;
     // Resume points are moved back onto the hazard saves that follow the
     // wait (a branch landing there runs the saves too, which is harmless).
-    let mut wait_resume_fix: Vec<(u32, u32)> = Vec::new();
+    let wait_resume_fix: Vec<(u32, u32)> = Vec::new();
     // Constant value per register (from LoadConst), for folding const-index
     // array writes into static element stores. Cleared on any redefinition.
-    let mut rc: Vec<Option<u64>> = vec![None; cb.num_regs as usize];
+    let rc: Vec<Option<u64>> = vec![None; cb.num_regs as usize];
     // Own-width bit pattern of a register holding a NEGATIVE signed
     // constant (`rc` stays None for it, see `LoadConst`). Only a widening
     // `Resize` reads it, to sign-extend the constant at lowering time;
     // cleared wherever `rc` is.
-    let mut rneg: Vec<Option<u64>> = vec![None; cb.num_regs as usize];
+    let rneg: Vec<Option<u64>> = vec![None; cb.num_regs as usize];
     // §6.11.1 signedness per register. Registers stay unsigned bit patterns;
     // the flag only decides (a) which relational compares are signed and
     // (b) where an implicit widening would have to sign-extend — `mn!`
     // (maybe negative) gates those, so a signed register whose value is a
     // known non-negative constant keeps lowering exactly as before.
-    let mut sg: Vec<bool> = vec![false; cb.num_regs as usize];
+    let sg: Vec<bool> = vec![false; cb.num_regs as usize];
     // §6.12 realness per register: `rr[r]` while `r` holds a real (its f64
     // bits in the u64 file). `rkind` remembers what each register was last
     // defined as (0 never, 1 integral, 2 real): a register defined both
     // ways is a phi conflict exactly like a width change (`wconf`), since
     // the four-state VM decides realness per value at run time.
-    let mut rr: Vec<bool> = vec![false; cb.num_regs as usize];
-    let mut rkind: Vec<u8> = vec![0; cb.num_regs as usize];
-    let mut any_real = false;
-    // Two scratch registers past the block's own, for operand conversions
-    // (an integral operand of a real operation, a real condition's truth
-    // value); each is consumed by the instruction right after its write.
-    let s0: u16 = u16::try_from(cb.num_regs).ok()?;
-    let s1: u16 = s0.checked_add(1)?;
-    let _ = s1.checked_add(1)?;
-    let mut scratch_used = false;
-    macro_rules! mn {
-        ($r:expr) => {{
-            let r = $r as usize;
-            sg[r]
-                && !matches!((rc[r], rw[r]), (Some(v), Some(w)) if w == 0 || (v >> (w - 1)) & 1 == 0)
-        }};
-    }
+    let rr: Vec<bool> = vec![false; cb.num_regs as usize];
+    let rkind: Vec<u8> = vec![0; cb.num_regs as usize];
+    let any_real = false;
+    let scratch_used = false;
+    Some(Self {
+        cb,
+        signal_widths,
+        signal_signed,
+        signal_real,
+        array_first_id,
+        folded,
+        out,
+        rw,
+        max_wide,
+        has_wait,
+        has_wild_case,
+        report_abort,
+        has_case_eq,
+        wait_regs,
+        skip_next,
+        wait_resume_fix,
+        rc,
+        rneg,
+        sg,
+        rr,
+        rkind,
+        any_real,
+        scratch_used,
+    })
+}
+
+    /// Lower one compiled block. Pure precomputation is done in `new`;
+    /// this runs the forward instruction walk and the post-passes.
+    fn run(&mut self) -> Option<TwoStateBlock> {
+        let TsLoweringState {
+            cb,
+            signal_widths,
+            signal_signed,
+            signal_real,
+            array_first_id,
+            ref folded,
+            ref mut out,
+            ref mut rw,
+            mut max_wide,
+            mut has_wait,
+            mut has_wild_case,
+            mut report_abort,
+            mut has_case_eq,
+            ref mut wait_regs,
+            mut skip_next,
+            ref mut wait_resume_fix,
+            ref mut rc,
+            ref mut rneg,
+            ref mut sg,
+            ref mut rr,
+            ref mut rkind,
+            mut any_real,
+            mut scratch_used,
+        } = *self;
+        let insns: &[Insn] = match folded {
+            Some(v) => v.as_slice(),
+            None => cb.instructions.as_slice(),
+        };
+        let n = insns.len();
+        // Two scratch registers past the block's own, for operand conversions
+        // (an integral operand of a real operation, a real condition's truth
+        // value); each is consumed by the instruction right after its write.
+        let s0: u16 = u16::try_from(cb.num_regs).ok()?;
+        let s1: u16 = s0.checked_add(1)?;
+        let _ = s1.checked_add(1)?;
+        let mut side_effects = false;
+        macro_rules! mn {
+            ($r:expr) => {{
+                let r = $r as usize;
+                sg[r]
+                    && !matches!((rc[r], rw[r]), (Some(v), Some(w)) if w == 0 || (v >> (w - 1)) & 1 == 0)
+            }};
+        }
     // Once a side-effecting op is emitted, ABORTABLE ops (dynamic element
     // reads) can no longer be admitted: an abort must leave no trace.
-    let mut side_effects = false;
     // §5.7.1: an x or z constant consumed by an operation the two-state
     // registers cannot carry lowers to `TsInsn::Abort` while nothing has
     // been stored yet (`side_effects`), so the VM re-run is exact. Never in
@@ -7351,7 +7461,7 @@ pub fn lower_two_state(
         }
     }
     idx_map.push(out.len() as u32);
-    for &(pc, ix) in &wait_resume_fix {
+    for &(pc, ix) in wait_resume_fix.iter() {
         if (pc as usize) < idx_map.len() {
             idx_map[pc as usize] = ix;
         }
@@ -7670,7 +7780,7 @@ pub fn lower_two_state(
     if !has_wait {
         // Fusion re-indexes the stream; a wait-bearing stream keeps its
         // four-state index map exact instead.
-        fuse_ts_pairs(&mut out);
+        fuse_ts_pairs(out);
     }
     // Loop back-edges poll Ctrl-C (see `TsInsn::JmpPoll`). In place, so no
     // index moves; nothing after this point re-reads branch targets.
@@ -7733,7 +7843,7 @@ pub fn lower_two_state(
         && !report_abort
         && out.iter().all(tsx_insn_ok);
     Some(TwoStateBlock {
-        insns: out,
+        insns: std::mem::take(out),
         num_regs: cb.num_regs + if scratch_used { 2 } else { 0 },
         reads_whole: reads_whole.into_boxed_slice(),
         reads_slice: reads_slice.into_boxed_slice(),
@@ -7753,9 +7863,10 @@ pub fn lower_two_state(
         } else {
             Box::new([])
         },
-        wait_regs: wait_regs.into_boxed_slice(),
+        wait_regs: std::mem::take(wait_regs).into_boxed_slice(),
         reads_wide: reads_wide.into_boxed_slice(),
         writes: writes.into_boxed_slice(),
         writes_span: writes_span.into_boxed_slice(),
     })
+}
 }

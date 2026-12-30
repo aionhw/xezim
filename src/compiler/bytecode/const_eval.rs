@@ -611,7 +611,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// for what `fold_self_index` does not model. A constant folded from the
     /// leaves up gives each operator its operands' width, so in
     /// `(P + P) / 1` with a 3-bit `P` of 5 the sum was 2 instead of 10.
-    pub(super) fn fold_select_i64(&mut self, e: &Expression) -> Option<i64> {
+    pub(crate) fn fold_select_i64(&mut self, e: &Expression) -> Option<i64> {
         match self.fold_self_index(e) {
             Some(v) => i64::try_from(v).ok(),
             None => self.fold_const_i64(e),

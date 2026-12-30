@@ -517,3 +517,5 @@ mod sampled_own_clock;
 mod default_disable_nested;
 
 mod declaration_and_selects;
+mod process_suspend_resume_event;
+mod expect_range_actions;
