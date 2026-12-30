@@ -421,6 +421,11 @@ struct SpecPropWidth {
     /// lists for `class`, or `None` for one they do not hold. Whole values,
     /// not their digits: `3'd5` and `8'd5` size `[$bits(P)-1:0]` differently.
     params: Vec<Option<Value>>,
+    /// §8.25: the width each TYPE parameter on the class chain resolves to
+    /// for this specialization (`instance_type_param_widths`); a range like
+    /// `[$bits(TD)-1:0]` folds against these bindings. Empty when no TYPE
+    /// parameter sizes the property.
+    type_param_widths: Vec<(String, u32)>,
     /// `None`: the declared width stands.
     width: Option<u32>,
 }

@@ -1391,3 +1391,40 @@ fn issue_1997_deferred_assertion_scheduling() {
         bad.join("\n")
     );
 }
+
+
+/// #2842/#2852 (+ cousins): an *indexed* read of a package- or class-qualified
+/// packed parameter (`p::P[i]`, `p::P[i].f`, `p::P[i][b+:w]`, `C::CP[1].f`, …)
+/// must keep its qualifier — the resolver must not strip the prefix to a bare
+/// name that then binds to a same-named local, an imported name, another
+/// package's item, another module's local, or nothing. Whole-array reads,
+/// scalar reads, and the unshadowed controls already worked; the reporters'
+/// 282-check matrix pairs every broken shape with its control.
+#[test]
+fn pkg_qualified_packed_param_2852() {
+    let msgs = outputs(
+        include_str!("../issue_cases/pkg_qualified_packed_param_2852.sv"),
+        100_000,
+    );
+    assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{msgs:?}");
+}
+
+/// #3067 (filed under #2842): inside a class parameterized by TYPE
+/// parameters, every width that depends on the parameter must bind to the
+/// specialization's argument, not to the parameter's default (or to
+/// nothing): property ranges (`logic [$bits(TD)-1:0] last`), method locals,
+/// formals, return-type ranges, localparams, $clog2/$bits expressions,
+/// part-selects, and the same through inheritance. The case extends the
+/// reporter's original classes (Sets 1–2) with width-binding probes (Set 3)
+/// and self-checks via the `C` macro, printing TEST_PASS only when every
+/// check holds.
+#[test]
+fn class_type_param_width_3067() {
+    let msgs = outputs(
+        include_str!("../issue_cases/class_type_param_width_3067.sv"),
+        100_000,
+    );
+    assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{msgs:?}");
+}
