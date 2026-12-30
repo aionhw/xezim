@@ -646,6 +646,7 @@ mod nested_class_out_of_block_617;
 mod nba_member_root_613;
 mod relax_static_out_of_block_621;
 mod class_event_array_element;
+mod class_event_lists;
 mod local_event_wait;
 mod static_spec_actual_lexical;
 mod virtual_named_class_param;
