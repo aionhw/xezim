@@ -90,6 +90,15 @@ reviewed patches and added regression tests.
   retry on subsequent clock events. Actions that use `break` or `continue`
   retain their enclosing loop as the target (§16.17).
 
+- **Correctness** — A name that is a variable where it is used is read as one
+  wherever compiled code looks for a constant, also when another module, a
+  package or another instance has a parameter or an enum label of that name
+  (§23.9, #3134): an index or a bound (`v[SEL]`), a case label, the exponent of
+  `**`, the left operand of `&&`. So is a formal, a loop variable, a member of
+  a structure (`s.EN`) or a class property. The value of the constant was used.
+- **Correctness** — A combinational block that reads an array element whose
+  index is a member of a variable (`un[s.LO]`) runs again when the member
+  changes, also when a parameter is named like the member (§9.2.2.2.1).
 - **Performance** — A `typedef` in a method body that names the type it named
   the last time leaves the design's type tables alone, and with them the plans
   of method calls, structure layouts and names of collection members that are

@@ -391,7 +391,8 @@ thread_local! {}
 // 5f8e: local increments and scalar functions on unpacked structures.
 // 5f8f: whole-array arguments and nested structure returns.
 // 5f90: a cast to an integral type has that type's sign (§6.24.1, §11.8.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f90;
+// 5f91: a variable is not folded to the value of a parameter that it hides (§23.9).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f91;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -992,7 +993,9 @@ macro_rules! write_sig {
 // Class events, lexical clock reads and member queue concatenation.
 // §6.16, §7.4.2: an element of a 2-D array of strings keeps its own length.
 // §6.24.1, §11.8.1: a cast to an integral type has that type's sign.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TG";
+// §23.9: an index that is a member of a variable is a dependency, and a variable is not folded to a
+// parameter that it hides.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TH";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
