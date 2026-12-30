@@ -147,6 +147,9 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiDirection          20
 #define vpiScheduled          46
 #define vpiSigned             65
+#define vpiCell               51   /* §33.7 cell bound to the instance */
+#define vpiConfig             52   /* §33.7 library.cell of the controlling config */
+#define vpiLibrary            58   /* §33.7 library the module was compiled into */
 
 /* --- vpiDirection values --------------------------------------------- */
 #define vpiInput               1

@@ -464,4 +464,12 @@ pub(super) struct QueueLocalSave {
     /// its declared shape and its registered rows: name, bounds, is a queue.
     pub(super) shape: Option<CollShape>,
     pub(super) rows: Vec<(String, (i64, i64, u32), bool)>,
+    /// The elements a module variable's struct member keeps in the signal
+    /// table's cells, None when it has none (`member_cells_save`).
+    pub(super) cells: Option<Vec<Value>>,
+    /// The dense elements, moved out whole (`move_queue_local`).
+    pub(super) run: Option<(u64, std::collections::VecDeque<Value>)>,
+    /// For a struct member, the key of the activation's own storage in
+    /// `parked_members` while its process does not run.
+    pub(super) owner: Option<String>,
 }

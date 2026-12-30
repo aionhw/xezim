@@ -45,6 +45,18 @@ impl Simulator {
         self.decl_param_rows.get()
     }
 
+    /// Deterministic §23.9 work: the design-wide signals compared to find a
+    /// bare name by its last segment.
+    pub fn leaf_name_candidates(&self) -> u64 {
+        self.leaf_name_candidates.get()
+    }
+
+    /// Deterministic §6.21 work: the names process loops have asked about as
+    /// static variables of their blocks (`load_static_cells`).
+    pub fn process_loop_cell_lookups(&self) -> u64 {
+        self.process_loop_cell_lookups.get()
+    }
+
     /// Deterministic §8.25 work (#1734): total parameter-table rows cloned by
     /// whole-table copies of `self.module.parameters`.
     pub fn param_table_rows_copied(&self) -> u64 {

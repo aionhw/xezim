@@ -4228,7 +4228,7 @@ impl Simulator {
             }
         } else if class_def.declaring_module.is_some()
             && self.any_multi_modclass()
-            && let Some((base, sig)) = self.inherited_array_spec(&class_name_owned)
+            && let Some((base, sig)) = self.inherited_setup_spec(&class_name_owned)
         {
             self.ensure_spec_statics(&base, &sig);
         }

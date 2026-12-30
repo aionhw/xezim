@@ -1203,7 +1203,11 @@ impl Simulator {
                         // clock toggles, delayed updates) whose fire time
                         // falls inside this delay window so concurrent
                         // blocks advance while we're sleeping in a task.
+                        self.park_struct_members(true);
+                        let frames = std::mem::take(&mut self.queue_frame_saves);
                         self.run_events_until(target);
+                        self.queue_frame_saves = frames;
+                        self.unpark_struct_members();
                         if self.time < target {
                             self.set_sim_time(target);
                             publish_sim_time(target);
@@ -2914,6 +2918,77 @@ impl Simulator {
         }
     }
 
+    /// §11.4.14: decompose an NBA to a streaming-pattern LHS
+    /// (`{<<slice {a,b,c}} <= v`) into one `(target, value)` leaf per target
+    /// so each slice is scheduled as its own deferred NBA. Mirrors the bit
+    /// distribution the blocking path performs in `exec_stmt_blocking_assign_body`
+    /// but returns leaf pairs instead of writing immediately.
+    /// Returns `None` when a target shape is not decomposable here.
+    fn stream_nba_leaves(
+        &mut self,
+        packed_lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> Option<Vec<(crate::ast::expr::Expression, Value)>> {
+        let ExprKind::StreamOp(bx) = &packed_lvalue.kind else {
+            return None;
+        };
+        let (left_to_right, slice_size, exprs) =
+            (&bx.left_to_right, &bx.slice_size, &bx.exprs);
+        if exprs.is_empty() {
+            return None;
+        }
+        // The streamed bits, with per-slice reversal applied for `<<` (the
+        // operator is its own inverse), exactly as the blocking path does.
+        let rhs_val = self.eval_expr(rvalue);
+        let total = rhs_val.width as usize;
+        let ordered = if !*left_to_right {
+            rhs_val
+        } else {
+            let slice = self.stream_slice_size_bits(slice_size.as_deref());
+            // An unpack `<<` distributes the same slice permutation as the
+            // packing direction (`reverse_slices`), even across a short final
+            // partial chunk. (A naive "round-trip" design using
+            // `inverse_slices` diverges from the reference simulators.)
+            if slice > 0 {
+                rhs_val.reverse_slices(slice)
+            } else {
+                rhs_val
+            }
+        };
+        let mut leaves: Vec<(crate::ast::expr::Expression, Value)> = Vec::new();
+        let mut msb = total; // bit position just above the MSB
+        for (i, e) in exprs.iter().enumerate() {
+            let is_last = i == exprs.len() - 1;
+            // Unpacked-struct / dynamic-collection targets are not
+            // decomposable into flat single-slice leaves here; refuse so the
+            // caller falls back (struct NBAs go through their own routines).
+            if self.stream_struct_operand(e).is_some()
+                || (!is_last && self.dyn_stream_operand(e).is_some())
+            {
+                return None;
+            }
+            let w = self.stream_target_width_bits(e) as usize;
+            if w == 0 {
+                return None;
+            }
+            let hi = msb.saturating_sub(1);
+            let lo = msb.saturating_sub(w);
+            let slice_v = if hi >= lo {
+                ordered.range_select(hi, lo)
+            } else {
+                Value::zero(w as u32)
+            };
+            leaves.push((e.clone(), slice_v));
+            let _ = is_last;
+            msb = lo;
+        }
+        if leaves.is_empty() {
+            None
+        } else {
+            Some(leaves)
+        }
+    }
+
     /// Post a pre-evaluated scalar/packed value as an NBA after normalizing
     /// the target expression (used by decomposed aggregate/pattern NBAs and
     /// clocking selects).
@@ -3144,7 +3219,7 @@ impl Simulator {
         // §7.2.1, §10.4.2: a struct with queue, dynamic or associative
         // members is read whole now and stored whole in the NBA region.
         if intra_cycles.is_none()
-            && (self.struct_colls_possible() || !self.no_class_objects())
+            && (self.struct_colls_possible() || !self.module.classes.is_empty())
             && let Some(captured) = self.capture_nba_struct(lvalue, rvalue)
         {
             let d = intra_d.unwrap_or_else(|| delay.map_or(0, |e| self.eval_delay_ticks(e)));
@@ -3296,6 +3371,27 @@ impl Simulator {
                 self.exec_nba_leaf_direct(&leaf_lvalue, v, d);
             }
             return;
+        }
+        // §11.4.14: an NBA whose LHS is a streaming pattern (`{>>{a,b,c}}
+        // <= v`, `{<<byte{result}} <= v`) distributes the streamed bits MSB-
+        // first over its targets, exactly as the blocking path does, but
+        // each target receives its slice as its OWN deferred update. The
+        // generic target write below cannot unpack a StreamOp lvalue, so it
+        // would silently drop the whole assignment; decompose it instead.
+        if matches!(&lvalue.kind, ExprKind::StreamOp(_)) {
+            let d = match intra_d {
+                Some(d) => d,
+                None => delay
+                    .as_ref()
+                    .map(|de| self.eval_delay_ticks(de))
+                    .unwrap_or(0),
+            };
+            if let Some(leaves) = self.stream_nba_leaves(packed_lvalue, rvalue) {
+                for (leaf_lvalue, v) in leaves {
+                    self.exec_nba_leaf_direct(&leaf_lvalue, v, d);
+                }
+                return;
+            }
         }
         // §10.4.2, §7.6: a subarray or slice of a multidimensional
         // array (a design variable's, a class property's) that the
@@ -3564,6 +3660,9 @@ impl Simulator {
             && !val.is_real
             && self.lvalue_member_is_string(lvalue)
         {
+            w = val.width;
+        } else if self.nba_member_text_kept(packed_lvalue, w, &val) {
+            // §6.16: the member's present text does not bound the new one.
             w = val.width;
         }
         let d = intra_d.unwrap_or(0);

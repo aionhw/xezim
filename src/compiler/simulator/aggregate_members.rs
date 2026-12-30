@@ -5548,6 +5548,36 @@ impl Simulator {
         Some((path, self.unpacked_struct_of(&dt)?))
     }
 
+    /// §8.9: the type of the unpacked struct `e` selects in a static queue,
+    /// dynamic or associative array of a class (`C::q[0]`, `h.q[0]`, `q[0]` in
+    /// a method). It needs no object.
+    pub(super) fn static_collection_struct_elem(
+        &mut self,
+        e: &Expression,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        if self.module.classes.is_empty()
+            || !self.chain_may_name_struct_prop(e)
+            || !Self::cond_expr_is_effect_free(e, false)
+        {
+            return None;
+        }
+        let path = self
+            .class_struct_element_path(e)
+            .or_else(|| self.flat_member_name(e))?;
+        let (base, _) = path.split_once('[')?;
+        if !self.is_static_collection_store(base) {
+            return None;
+        }
+        let whole_element = self.coll_shape_at(&path).map_or_else(
+            || Self::select_count(&path[base.len()..]) == Some(1),
+            |(shape, depth)| shape.dims.len() == depth,
+        );
+        if !whole_element {
+            return None;
+        }
+        self.queue_elem_struct(base).filter(Self::spreads_member_wise)
+    }
+
     /// Resolve the storage of a selected class struct and any nested
     /// members below that element (§7.2.1).
     pub(super) fn class_struct_element_path(&mut self, e: &Expression) -> Option<String> {
@@ -7417,7 +7447,13 @@ impl Simulator {
             _ => None,
         }
         .unwrap_or_else(|| self.resolve_locator_storage(&flat[..cut]));
-        if storage == flat[..cut] {
+        // A name another class or a variable has too resolves to the store of
+        // its own class already (`own_clashing_coll`); any other name that is
+        // its own store is no property.
+        if storage == flat[..cut]
+            && Self::class_storage_owner(&storage).is_none()
+            && !storage.contains("::")
+        {
             return None;
         }
         let mut su = self.queue_elem_struct(&storage)?;
@@ -7628,6 +7664,19 @@ impl Simulator {
         }
         if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
             return None;
+        }
+        // A whole array or collection is not a single-struct variable: it must
+        // stream element by element through `struct_stream_packed`. Treating a
+        // whole `st_t sa [int]` as one `st_t` would pack its (absent) direct
+        // members as zeros instead of iterating the rows.
+        if let Some(flat) = self.flat_member_name(e) {
+            if self.has_array_entry(&flat)
+                || self.has_assoc_entry(&flat)
+                || self.has_dynamic_array(&flat)
+                || self.has_queue_var(&flat)
+            {
+                return None;
+            }
         }
         if let Some(local) = self.frame_struct_local(e) {
             return Some(local);
@@ -8595,10 +8644,25 @@ impl Simulator {
         None
     }
 
+    /// §8.9: whether the store `name` (`q`, `C::q`, `C#spec::q`) is a static
+    /// queue, dynamic or associative array of a class.
+    pub(super) fn is_static_collection_store(&self, name: &str) -> bool {
+        match name.rsplit_once("::") {
+            Some((owner, member)) => {
+                self.member_is_static_coll(owner.split('#').next().unwrap_or(owner), member)
+            }
+            None => self
+                .module
+                .classes
+                .values()
+                .any(|cd| cd.static_collections.iter().any(|(n, ..)| n == name)),
+        }
+    }
+
     /// §6.11.1, §7.2 (#1802): declared `DataType` of a leaf cell inside a
     /// class-held struct collection element (`<h>#q[0].s[1]`, `C::q[2].in.m`,
     /// static queue `sq[0].s[1]`), borrowed from the AST type tables.
-    fn coll_elem_leaf_decl(&self, leaf: &str) -> Option<&DataType> {
+    pub(super) fn coll_elem_leaf_decl(&self, leaf: &str) -> Option<&DataType> {
         if self.module.classes.is_empty() {
             return None;
         }

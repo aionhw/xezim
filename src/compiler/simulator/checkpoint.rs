@@ -125,8 +125,14 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.4, §13.5.2: PreboundCompiledMethod::frame_leaves may hold class-handle leaves.
 // §10.4.2: NbaSlow::struct_pattern.
 // §14.3, §4.4.2: clocking blocks tick again in the late passes of a slot.
+// §6.21 (#3071): element IDs for transient arrays are no longer cached.
+// §13.5: QueueLocalSave::cells.
+// §6.21: parked_members.
+// §6.21: the names of the static block variables.
+// §21.3.2: fmonitors (the active $fmonitor tasks, §21.3.2).
+// §19.9: saved coverage rows pending instance construction.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb8";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbf";
 
 #[derive(Default)]
 struct Session {
@@ -1285,6 +1291,12 @@ impl Simulator {
         self.rebuild_parent_children();
         self.event_queue.rebuild_index();
         self.rebuild_fork_signal_capture_index();
+        self.static_block_decl_names = self
+            .static_block_decls
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
         self.reopen_files(file.files)?;
         self.unresolved_force_count = self.active_force_exprs.iter()
             .filter(|entry| entry.has_unresolved_reads).count();
@@ -1555,7 +1567,6 @@ checkpoint_state!(
     armed_output_bitmap,
     armed_output_blocks,
     armed_output_ranges,
-    array_elem_ids,
     array_local_packed_dims,
     assert_ctl,
     assert_ctl_on,
@@ -1781,6 +1792,7 @@ checkpoint_state!(
     gate_obs,
     gate_off_delay_by_id,
     growth_trace_next,
+    has_member_owners,
     has_method_cache,
     has_coll_rows,
     has_static_class_arrays,
@@ -1849,6 +1861,7 @@ checkpoint_state!(
     neg_timing,
     pla_calls,
     monitor,
+    fmonitors,
     monitor_arg_prev,
     monitor_m_suffix,
     monitor_paused,
@@ -1889,6 +1902,7 @@ checkpoint_state!(
     par_cal_ticks,
     partial_forces,
     force_active_ids,
+    parked_members,
     pattern_scratch_free,
     pattern_scratch_seq,
     pending_local_shape,
@@ -1960,6 +1974,7 @@ checkpoint_state!(
     queue_save_pool,
     queues,
     quiet_bits,
+    quiet_member_switch,
     quiet_valid,
     rand_elem_ranges,
     rand_fail_hinted,

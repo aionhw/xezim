@@ -100,7 +100,12 @@ impl<'a> BytecodeCompiler<'a> {
         if !has_index {
             return None;
         }
-        if hier.root.is_some() || hier.path.iter().any(|s| !s.selects.is_empty()) {
+        let rooted = match hier.root {
+            None => false,
+            Some(crate::ast::expr::HierRoot::Root) => true,
+            Some(_) => return None,
+        };
+        if hier.path.iter().any(|s| !s.selects.is_empty()) {
             return None;
         }
         if self.lookup_array_name(hier).is_some() || self.is_multi_dim_array(hier) {
@@ -126,15 +131,23 @@ impl<'a> BytecodeCompiler<'a> {
             }
             // The instance's own variable first, as `compile_packed_member_read`
             // resolves a base: a bare key may belong to the top module or to
-            // another instance.
+            // another instance. A `$root`-marked name is absolute (e.g. a
+            // substituted port actual or cross-hierarchy RHS), so never
+            // scope-qualify it, and strip `top_module_name.` when needed.
             let scoped = self
                 .scope_hint
                 .as_ref()
-                .filter(|sc| !sc.is_empty() && !base.contains('.'))
+                .filter(|sc| !rooted && !sc.is_empty() && !base.contains('.'))
                 .map(|sc| format!("{}.{}", sc, base));
+            let top_rest = || {
+                let top = self.top_module_name.as_ref().filter(|_| rooted)?;
+                let rest = base.strip_prefix(top.as_str())?.strip_prefix('.')?;
+                Some((self.lookup_signal_id_by_name(rest)?, rest.to_string()))
+            };
             let Some((base_id, key)) = scoped
                 .and_then(|s| Some((self.lookup_signal_id_by_name(&s)?, s)))
                 .or_else(|| Some((self.lookup_signal_id_by_name(&base)?, base.clone())))
+                .or_else(top_rest)
             else {
                 continue;
             };

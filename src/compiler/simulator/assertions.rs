@@ -3898,6 +3898,112 @@ impl Simulator {
             .then_some((sample, false))
     }
 
+    /// §16.5.1, §25.9: the interface selected by a variable can change
+    /// during the Active region. Sample the member through the binding at
+    /// slot entry, and keep any part-select on the sampled value.
+    fn sva_sample_virtual_members(&self, expr: &mut Expression) {
+        match &mut expr.kind {
+            ExprKind::Ident(h) if h.path.len() == 2 && h.root.is_none()
+                && !h.path[1].scoped && h.path[0].selects.is_empty()
+                && self.module.var_decl_types.get(&h.path[0].name.name)
+                    .is_some_and(|ty| self.is_virtual_iface_type(ty)) =>
+            {
+                let key = format!("@sample_vif:{}:{}", h.path[0].name.name, h.path[1].name.name);
+                let mut base = Self::flat_name_ident(key, expr.span);
+                for index in &h.path[1].selects {
+                    base = Expression::new(ExprKind::Index {
+                        expr: Box::new(base), index: Box::new(index.clone()),
+                    }, expr.span);
+                }
+                *expr = base;
+            }
+            ExprKind::Binary { op, left, right } => {
+                // A disable guard uses live values.
+                if !matches!(op, crate::ast::expr::BinaryOp::SvaDisableIff) {
+                    self.sva_sample_virtual_members(left);
+                }
+                self.sva_sample_virtual_members(right);
+            }
+            ExprKind::RangeSelect(r) => self.sva_sample_virtual_members(&mut r.expr),
+            ExprKind::Index { expr, .. } | ExprKind::Paren(expr)
+            | ExprKind::Unary { operand: expr, .. } => self.sva_sample_virtual_members(expr),
+            ExprKind::Conditional { condition, then_expr, else_expr } => {
+                self.sva_sample_virtual_members(condition);
+                self.sva_sample_virtual_members(then_expr);
+                self.sva_sample_virtual_members(else_expr);
+            }
+            _ => {}
+        }
+    }
+
+    /// §14.3, §16.5.1: on the same clock a #1step input and its net
+    /// share a Preponed sample. Reading the clockvar mirror in Preponed
+    /// would instead return the previous edge. Other clocks keep the
+    /// block's own sample, even when their edges happen to coincide.
+    fn sva_same_clock_inputs(&self, e: &mut Expression, event: &EventExpr) {
+        match &mut e.kind {
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) => {
+                let Some(path) =
+                    Self::flatten_member_path(e).or_else(|| Self::clocking_term_segs(e))
+                else {
+                    return;
+                };
+                let segs: Vec<_> = path.iter().map(String::as_str).collect();
+                let Some((leaf, owner)) = segs.split_last() else {
+                    return;
+                };
+                if owner.is_empty() {
+                    return;
+                }
+                let Some(cb) = self.resolve_clocking_key(owner) else {
+                    return;
+                };
+                let Some((clk, signals)) = self.clocking_meta.get(&cb) else {
+                    return;
+                };
+                let edge = match self.clocking_edge.get(&cb) {
+                    Some(EdgeKind::Negedge) => Some(Edge::Negedge),
+                    Some(EdgeKind::LsbEdge) => Some(Edge::Edge),
+                    Some(EdgeKind::AnyEdge) => None,
+                    _ => Some(Edge::Posedge),
+                };
+                if event.edge != edge
+                    || Self::flatten_member_path(&event.expr)
+                        .is_none_or(|parts| parts.join(".") != *clk)
+                {
+                    return;
+                }
+                let Some((_, net)) = self.try_clocking_signal_read_with_net(&segs) else {
+                    return;
+                };
+                let Some(index) = signals.iter().position(|(n, input)| *input && n == &net) else {
+                    return;
+                };
+                let vis = self
+                    .clocking_vis
+                    .get(&cb)
+                    .and_then(|v| v.get(index))
+                    .map_or(*leaf, String::as_str);
+                let skew = self
+                    .clocking_sig_in_skew
+                    .get(&cb)
+                    .and_then(|m| m.get(vis))
+                    .or_else(|| self.clocking_in_skew.get(&cb));
+                if skew.is_none_or(|s| *s == CB_SKEW_1STEP) {
+                    *e = Self::flat_name_ident(net, e.span);
+                }
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                self.sva_same_clock_inputs(x, event)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.sva_same_clock_inputs(left, event);
+                self.sva_same_clock_inputs(right, event);
+            }
+            _ => {}
+        }
+    }
+
     /// Replace each clocking input `e` reads whole by its hidden sample. A
     /// select or a member of one stays as written: it is read from the
     /// block's last samples.
@@ -4002,6 +4108,10 @@ impl Simulator {
         // Named sequence / property instances INSIDE the body (`a |=> s`)
         // expand here, once.
         let mut body_expanded = self.sva_expand_named(&body, 0);
+        self.sva_sample_virtual_members(&mut body_expanded);
+        if !self.clocking_meta.is_empty() && let [event] = events.as_slice() {
+            self.sva_same_clock_inputs(&mut body_expanded, event);
+        }
         self.sva_fold_scopes(&mut body_expanded);
         // §16.9.11 / §16.13.5: the end-point sites of the sequence
         // instances whose `triggered` or `matched` the body reads are
@@ -5875,6 +5985,14 @@ impl Simulator {
     /// queue. A static property is no signal, so its Preponed sample is kept
     /// under that name in `sva_preponed_names`.
     pub(super) fn sampled_static_names(&self, e: &Expression, out: &mut Vec<String>) {
+        super::elaborate::for_each_sub_expr(e, &mut |x| {
+            if let ExprKind::Ident(h) = &x.kind
+                && let Some(seg) = h.path.first()
+                && seg.name.name.starts_with("@sample_vif:")
+            {
+                out.push(seg.name.name.clone());
+            }
+        });
         if self.class_member_names().static_or_param.is_empty() {
             return;
         }
@@ -5982,6 +6100,11 @@ impl Simulator {
     /// The value now of `name`, a name `sva_preponed_names` holds: a static
     /// class property's storage key or a collection element.
     pub(super) fn sampled_name_value(&mut self, name: &str) -> Option<Value> {
+        if let Some(path) = name.strip_prefix("@sample_vif:") {
+            let (var, member) = path.split_once(':')?;
+            let instance = self.iface_alias_for(var)?;
+            return self.get_signal_value_by_name(&format!("{instance}.{member}"));
+        }
         if !name.ends_with(']')
             && let Some((cls, prop)) = name.rsplit_once("::")
         {
@@ -6844,7 +6967,15 @@ impl Simulator {
         h: &HierarchicalIdentifier,
         span: Span,
     ) -> Option<Expression> {
+        // §8.23, §14.13: a qualified property or clockvar cannot
+        // be replaced by a module signal with the same last component.
+        if h.path.iter().any(|s| s.scoped) {
+            return None;
+        }
         let name = self.resolve_hier_name(h).into_owned();
+        if h.path.len() > 1 && !name.contains('.') {
+            return None;
+        }
         let &id = self.signal_name_to_id.get(name.as_str())?;
         if self.has_array_entry(&name)
             || self.has_array_2d_or_nd(&name)
@@ -7329,6 +7460,92 @@ impl Simulator {
         types: &mut Vec<(u32, bool, bool)>,
     ) {
         let span = e.span;
+        // §16.5.1: when a past value of an automatic variable is referenced
+        // by a sampled value function, the current value is taken instead.
+        // The captured slot has no sample history, so `$past(av)` read the
+        // default value; rewrite it (and the edge functions, whose past
+        // and current samples then coincide) before capturing.
+        if let ExprKind::SystemCall(call) = &e.kind
+            && matches!(
+                call.name.as_str(),
+                "$past" | "$rose" | "$fell" | "$stable" | "$changed"
+            )
+            && let Some(operand) = call.args.first().cloned()
+        {
+            let call_name = call.name.clone();
+            let call_args = call.args.clone();
+            let is_auto = |n: &str| {
+                self.local_stack
+                    .last()
+                    .is_some_and(|m| m.contains_key(n))
+            };
+            let mut names: Vec<String> = Vec::new();
+            super::elaborate::for_each_sub_expr(&operand, &mut |x| {
+                if let ExprKind::Ident(h) = &x.kind
+                    && h.root.is_none()
+                    && h.path.len() == 1
+                {
+                    names.push(h.path[0].name.name.clone());
+                }
+            });
+            let bit = |v: &str| {
+                Expression::new(
+                    ExprKind::Number(Box::new(NumberLiteral::Integer {
+                        size: Some(1),
+                        signed: false,
+                        base: NumberBase::Decimal,
+                        value: v.to_string(),
+                        cached_val: crate::ast::cache::LiteralCache::new(None),
+                    })),
+                    span,
+                )
+            };
+            if !names.is_empty() && names.iter().all(|n| is_auto(n)) {
+                *e = match call_name.as_str() {
+                    "$past" => operand,
+                    "$stable" => bit("1"),
+                    _ => bit("0"),
+                };
+                self.sva_capture_proc_locals(e, captured, init, types);
+                return;
+            }
+            // `$past(b[i])` with automatic `i`: the index is current, the
+            // indexed value is past — `$past(b)[i]`.
+            if call_name == "$past"
+                && let ExprKind::Index { expr, index } = &operand.kind
+            {
+                let base = (**expr).clone();
+                let index = (**index).clone();
+                let mut idx_names: Vec<String> = Vec::new();
+                super::elaborate::for_each_sub_expr(&index, &mut |x| {
+                    if let ExprKind::Ident(h) = &x.kind
+                        && h.root.is_none()
+                        && h.path.len() == 1
+                    {
+                        idx_names.push(h.path[0].name.name.clone());
+                    }
+                });
+                if !idx_names.is_empty() && idx_names.iter().all(|n| is_auto(n)) {
+                    let mut args = call_args;
+                    args[0] = base;
+                    *e = Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(Expression::new(
+                                ExprKind::SystemCall(Box::new(SystemCallData {
+                                    name: "$past".to_string(),
+                                    args,
+                                })),
+                                span,
+                            )),
+                            index: Box::new(index),
+                        },
+                        span,
+                    );
+                    self.sva_capture_proc_locals(e, captured, init, types);
+                    return;
+                }
+            }
+        }
         match &mut e.kind {
             ExprKind::Ident(h) => {
                 if h.root.is_some() || h.path.len() != 1 {
@@ -7428,8 +7645,10 @@ impl Simulator {
     }
 
     /// §16.15: the `default disable iff` that governs an assertion in
-    /// `scope` — declared there or in an enclosing generate scope of the same
-    /// module instance.
+    /// `scope` — declared there, in an enclosing generate scope of the same
+    /// module instance, or in an enclosing nested module/interface/program
+    /// declaration (`t::m1::m2` is governed by a default declared in
+    /// `t::m1` or in `t`). It does not reach into a child instance.
     pub(super) fn sva_default_disable_for(&self, scope: &str) -> Option<Expression> {
         if self.sva_default_disable.is_empty() {
             return None;
@@ -7440,18 +7659,36 @@ impl Simulator {
             if let Some(g) = self.sva_default_disable.get(cur) {
                 return Some(g.clone());
             }
-            // A module instance's default does not reach its children.
-            let rel = cur
-                .strip_prefix(top)
-                .map(|r| r.trim_start_matches('.'))
-                .unwrap_or(cur);
-            if rel.is_empty() || self.instance_by_path(&*rel).is_some() {
-                return None;
+            // The enclosing scope: a `.` step leaves a generate or named
+            // block (or a child instance, which stops the walk below); a
+            // `::` step leaves a nested declaration, which §16.15 extends
+            // through.
+            let dot = cur.rfind('.');
+            let decl = cur.rfind("::");
+            let (parent, nested_decl) = match (dot, decl) {
+                (Some(d), Some(c)) if c > d => (&cur[..c], true),
+                (Some(d), _) => (&cur[..d], false),
+                (None, Some(c)) => (&cur[..c], true),
+                (None, None) => return None,
+            };
+            if !nested_decl {
+                // A module instance's default does not reach its children:
+                // stepping out of an instance scope ends the walk. The
+                // instance path is the scope below the top module, with
+                // nested-declaration segments spelled either way.
+                let rel = cur
+                    .strip_prefix(top)
+                    .map(|r| r.trim_start_matches('.'))
+                    .unwrap_or(cur);
+                let dotted = rel.trim_start_matches(':').replace("::", ".");
+                if rel.is_empty()
+                    || self.instance_by_path(rel).is_some()
+                    || self.instance_by_path(&dotted).is_some()
+                {
+                    return None;
+                }
             }
-            match cur.rfind('.') {
-                Some(i) => cur = &cur[..i],
-                None => return None,
-            }
+            cur = parent;
         }
     }
 

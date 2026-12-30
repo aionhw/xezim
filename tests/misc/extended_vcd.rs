@@ -178,3 +178,28 @@ endmodule"#;
         "{messages:?}"
     );
 }
+
+/// §21.7.3. An idle interval before the time limit belongs to the old slot.
+#[test]
+fn time_limit_preserves_port_change_time() {
+    xezim::compiler::simulator::set_wave_enabled(true);
+    let file = path("stop_between");
+    let source = r#"
+`timescale 1ns/1ns
+module dut(input a); endmodule
+module top;
+  reg a = 0;
+  dut u(a);
+  initial begin
+    $dumpports(u, "FILE");
+    #1 a = 1;
+    #9 a = 0;
+    #10 $finish;
+  end
+endmodule
+"#;
+    simulate(&source.replace("FILE", file.to_str().unwrap()), 5).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let _ = std::fs::remove_file(file);
+    assert!(text.contains("#1\npU "), "{text}");
+}

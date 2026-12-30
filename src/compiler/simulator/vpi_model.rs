@@ -250,6 +250,9 @@ pub(super) mod c {
     pub const NET_DECL_ASSIGN: c_int = 43;
     pub const FUNC_TYPE: c_int = 44;
     pub const AUTOMATIC: c_int = 50;
+    pub const CELL: c_int = 51;
+    pub const CONFIG: c_int = 52;
+    pub const LIBRARY: c_int = 58;
     pub const RESOLVED_NET_TYPE: c_int = 61;
     pub const SIGNED: c_int = 65;
     pub const LOCAL_PARAM: c_int = 70;
@@ -7404,6 +7407,13 @@ pub(super) fn get_str(sim: &mut Simulator, prop: c_int, h: &VpiHandle) -> Option
             c::DEF_NAME => return Some(Some(h.def_name.clone())),
             c::NAME => return Some(Some(h.name.clone())),
             c::FULL_NAME => return Some(Some(h.full_name.clone())),
+            // §33.7 binding information: definitions bind from `work`,
+            // the cell is the definition instantiated, and no
+            // configuration controls the binding, so vpiConfig is the
+            // empty string rather than NULL.
+            c::LIBRARY => return Some(Some("work".to_string())),
+            c::CELL => return Some(Some(h.def_name.clone())),
+            c::CONFIG => return Some(Some(String::new())),
             _ => {}
         }
     }
@@ -7459,6 +7469,9 @@ pub(super) fn get_str(sim: &mut Simulator, prop: c_int, h: &VpiHandle) -> Option
                     c::NAME => Some(sc.name.clone()),
                     c::FULL_NAME => Some(sc.full.clone()),
                     c::DEF_NAME if inst => Some(sc.def_name.clone()),
+                    c::LIBRARY if inst && sc.kind != SKind::Package => Some("work".to_string()),
+                    c::CELL if inst && sc.kind != SKind::Package => Some(sc.def_name.clone()),
+                    c::CONFIG if inst && sc.kind != SKind::Package => Some(String::new()),
                     c::FILE => file_of(m, sc.file),
                     c::DEF_FILE if inst => file_of(m, sc.def_file),
                     _ => None,

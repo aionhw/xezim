@@ -286,3 +286,134 @@ endmodule"#;
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// IEEE 1800 §19.9: `$load_coverage_db` is normally called at the start of an
+/// `initial` block, before the testbench constructs its covergroups. Saved
+/// group rows must wait for their covergroup type instead of rejecting the
+/// whole database (which also drops statement/assertion counts).
+#[test]
+fn load_before_covergroup_instantiation_applies_to_later_instances() {
+    let dir = std::env::temp_dir().join(format!("xezim_cov_early_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#"
+module top;
+  bit [1:0] x;
+  bit y;
+  covergroup cg;
+    cp: coverpoint x { bins b[] = {[0:3]}; }
+  endgroup
+  cg c;
+  string load = "", name = "";
+  initial begin
+    void'($value$plusargs("load=%s", load));
+    void'($value$plusargs("name=%s", name));
+    if (load != "") $load_coverage_db(load);
+    if (name != "") $set_coverage_db_name(name);
+    c = new;
+    if ($test$plusargs("first")) begin
+      x = 0; c.sample(); x = 1; c.sample();
+    end else begin
+      x = 2; c.sample();
+    end
+    y = x > 1;
+    $display("C %.2f", cg::get_coverage());
+    $finish;
+  end
+endmodule"#;
+    let first = run_source(
+        &dir,
+        src,
+        &[
+            "--code-coverage=statement",
+            "-s",
+            "top",
+            "+first",
+            "+name=run.db",
+        ],
+    );
+    assert!(first.contains("C 50.00"), "{first}");
+    assert!(dir.join("run.db").is_file(), "{first}");
+
+    let early = run_source(
+        &dir,
+        src,
+        &[
+            "--code-coverage=statement",
+            "-s",
+            "top",
+            "+early",
+            "+load=run.db",
+            "+name=early.db",
+        ],
+    );
+    assert!(
+        !early.contains("$load_coverage_db: cannot load"),
+        "§19.9: loading before `c = new` must succeed: {early}"
+    );
+    assert!(early.contains("C 75.00"), "{early}");
+    let late = run_source(
+        &dir,
+        src,
+        &[
+            "--code-coverage=statement",
+            "-s",
+            "top",
+            "+late",
+            "+load=run.db",
+            "+name=late.db",
+        ],
+    );
+    assert!(late.contains("C 75.00"), "{late}");
+    assert_eq!(
+        db_counts(&dir, "early.db", "statements"),
+        db_counts(&dir, "late.db", "statements"),
+        "early load must retain the saved statement counts"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Saved groups are matched by covergroup type name, so instances constructed
+/// in a different order than the saved database still receive their own rows.
+#[test]
+fn early_load_matches_groups_by_covergroup_name() {
+    let dir = std::env::temp_dir().join(format!("xezim_cov_early_names_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#"
+module top;
+  bit [1:0] x;
+  covergroup cg1; cp: coverpoint x { bins b[] = {[0:3]}; } endgroup
+  covergroup cg2; cp: coverpoint x { bins b[] = {[0:1]}; } endgroup
+  cg1 a1;
+  cg2 a2;
+  string load = "", name = "";
+  initial begin
+    void'($value$plusargs("load=%s", load));
+    void'($value$plusargs("name=%s", name));
+    if (load != "") $load_coverage_db(load);
+    if (name != "") $set_coverage_db_name(name);
+    if ($test$plusargs("first")) begin
+      a1 = new; x = 0; a1.sample();
+      a2 = new; x = 1; a2.sample();
+    end else begin
+      a2 = new;
+      a1 = new;
+    end
+    $display("C %.2f %.2f", cg1::get_coverage(), cg2::get_coverage());
+    $finish;
+  end
+endmodule"#;
+    let first = run_source(&dir, src, &["-s", "top", "+first", "+name=one.db"]);
+    assert!(first.contains("C 25.00 50.00"), "{first}");
+    let second = run_source(&dir, src, &["-s", "top", "+load=one.db", "+name=two.db"]);
+    assert!(
+        !second.contains("$load_coverage_db: cannot load"),
+        "§19.9: saved rows must survive reverse construction order: {second}"
+    );
+    assert!(
+        second.contains("C 25.00 50.00"),
+        "each covergroup type must keep its own imported bins: {second}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

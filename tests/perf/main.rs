@@ -67,6 +67,7 @@ mod fallback_hotspots;
 mod process_memory_paths;
 mod packed_member_path_read;
 mod decl_param_scope_scaling;
+mod local_name_search;
 mod scoped_package_calls;
 
 mod queue_capture_loop;
@@ -137,3 +138,6 @@ mod size_constants_compiled;
 mod target_and_cast_widths;
 mod virtual_interface_reads;
 mod compiled_aggregates;
+mod loop_block_variables;
+mod loop_two_d_element_stores;
+mod loop_urandom_calls;

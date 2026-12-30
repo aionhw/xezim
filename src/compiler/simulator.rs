@@ -386,8 +386,11 @@ thread_local! {}
 // (§23.3.3, §7.2.1), not a same-named declaration of the child.
 // 5f84: a formal whose typedef is an array of structs is not laid out as one struct (§6.18).
 // 5f8a: lexical clocks, member events, queue concatenation and scoped ref calls.
-// 5f8b: a cast to an integral type has that type's sign (§6.24.1, §11.8.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8b;
+// 5f8c: array formals, static collections, process loops, packed member
+// selects and type-reference comparisons share a new compiler revision.
+// 5f8d: method signal ranges and unpacked collection element types.
+// 5f8e: a cast to an integral type has that type's sign (§6.24.1, §11.8.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8e;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -967,8 +970,9 @@ macro_rules! write_sig {
 // §7.4.6: keep indexed packed stores within the selected field.
 // Scoped call receivers, scope formatting and local queue copies.
 // Class events, lexical clock reads and member queue concatenation.
+// §6.16, §7.4.2: an element of a 2-D array of strings keeps its own length.
 // §6.24.1, §11.8.1: a cast to an integral type has that type's sign.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TF";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TG";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1353,6 +1357,14 @@ pub struct Simulator {
     /// copied (`Simulator::decl_param_rows`).
     #[serde(skip)]
     decl_param_rows: std::cell::Cell<u64>,
+    /// Signals compared to find a bare name by its last segment
+    /// (`Simulator::leaf_name_candidates`).
+    #[serde(skip)]
+    leaf_name_candidates: std::cell::Cell<u64>,
+    /// Names process loops have asked about as static block variables
+    /// (`Simulator::process_loop_cell_lookups`).
+    #[serde(skip)]
+    process_loop_cell_lookups: std::cell::Cell<u64>,
     #[serde(skip)]
     aggregate_type_generation: std::cell::Cell<u64>,
     /// Immutable class parameter names; values are always read from the object.
@@ -1482,12 +1494,6 @@ pub struct Simulator {
     /// declare that leaf. Avoids rescanning the complete flattened namespace
     /// for every continuous assignment and combinational block.
     scope_parents_by_leaf: HashMap<Arc<str>, Vec<Arc<str>>>,
-    /// Lazy per-array element-ID cache: array_name → Vec where index is the
-    /// element index and the value is the flat signal_id (None if missing).
-    /// Populated on first miss in the hot write/read path; avoids per-access
-    /// `format!("{}[{}]", name, i)` + HashMap lookup on tight loops like
-    /// memory wipe/load in testbenches.
-    array_elem_ids: HashMap<String, Vec<i64>>,
     /// Compact resolver for 1D unpacked-array elements: `base_name` →
     /// (`first_id`, `lo`, `hi`). The N elements of a 1D array occupy
     /// contiguous signal_ids `first_id..=first_id + (hi-lo)`, so name-style
@@ -1733,6 +1739,19 @@ pub struct Simulator {
     pub stuck_clock_aborted: bool,
     compiled: bool,
     pub monitor: Option<(String, Vec<Expression>)>,
+    /// Active `$fmonitor*` tasks (§21.3.2: any number can be active at
+    /// once, unlike the single `$monitor`): task name, arguments (the
+    /// descriptor first), arming instance scope, arming `%m` suffix,
+    /// previously printed argument values, and the descriptor value as
+    /// armed, which `$fclose` cancels by.
+    pub fmonitors: Vec<(
+        String,
+        Vec<Expression>,
+        String,
+        String,
+        Option<Vec<Value>>,
+        i32,
+    )>,
     /// `$monitoroff` pauses (not destroys) the monitor; `$monitoron` resumes.
     pub monitor_paused: bool,
     /// System-task names already warned about this run — both the generic
@@ -2741,6 +2760,13 @@ pub struct Simulator {
     /// (re)declared, we snapshot the caller's `name.*`/`name[*]` signals into
     /// the top frame; on exit we restore them.
     queue_frame_saves: Vec<Vec<(String, QueueLocalSave)>>,
+    /// §6.21: the struct members of activations whose process does not run, by
+    /// `QueueLocalSave::owner` (`park_struct_members`).
+    parked_members: HashMap<String, QueueLocalSave>,
+    /// An activation had struct members to park.
+    has_member_owners: bool,
+    /// The process switch only evaluates a condition, which changes nothing.
+    quiet_member_switch: bool,
     /// Per-call-frame rename map for local dynamic arrays/queues/assoc
     /// locals (bare name -> process-unique storage key). See
     /// `ProcessContext::local_dyn`.
@@ -6045,6 +6071,10 @@ pub struct Simulator {
     /// variable is created and initialized once; its block's later
     /// activations (and loop iterations) keep its value.
     static_block_decls: HashMap<(usize, usize), Vec<String>>,
+    /// Derived index: every name in `static_block_decls`, so that a process
+    /// loop asks about one name in constant time (§6.21). Rebuilt from it on
+    /// checkpoint restore.
+    static_block_decl_names: HashSet<String>,
     /// Generations of the frames a `for`/`foreach` loop pushes for its
     /// loop variables when its process has no call frame: a block local
     /// declared under one is still a process-block local (§6.21).

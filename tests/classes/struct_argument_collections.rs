@@ -95,3 +95,61 @@ endmodule"#,
         ],
     );
 }
+
+/// §13.5, §23.9: a formal or local named like a module variable is its own
+/// variable: the module's keeps its members.
+#[test]
+fn formals_named_like_a_module_variable() {
+    check(
+        r#"module t;
+  typedef struct { int q[$]; } in_st;
+  typedef struct { int d[$]; int y[]; string s[$]; int g[$][$]; in_st n; } st;
+  class C;
+    function int read(st v); return v.d.size()*10 + v.y.size(); endfunction
+    function int grow(st v); repeat (90) v.d.push_back(1); return v.d.size(); endfunction
+    function void clear(st v); v.d.delete(); v.s.delete(); endfunction
+    static function int count(st v); return v.d.size(); endfunction
+    function int local_named(); st v; v.d.push_back(9); return v.d.size(); endfunction
+    function int down(st v, int n);
+      if (n == 0) return v.d.size();
+      v.d.push_back(n);
+      return down(v, n-1)*10 + v.d.size();
+    endfunction
+  endclass
+  function automatic int mread(st v); v.d.push_back(3); return v.d.size(); endfunction
+  C c; st v, w; int size, total, r;
+  always_comb size = v.d.size();
+  always_comb total = v.d.sum();
+  task show(string what);
+    #1 $display("%s %0d: %p %0d %0d", what, r, v, size, total);
+  endtask
+  initial begin
+    c = new;
+    v.d = '{1,2}; v.y = '{3,4}; v.s = '{"a","b"}; v.g = '{'{1,2},'{3}}; v.n.q = '{4,5};
+    w.d = '{7}; w.y = '{8}; w.s = '{"z"}; w.g = '{'{9}}; w.n.q = '{6};
+    r = c.read(w); show("read");
+    r = c.grow(w); show("grow");
+    r = 0; c.clear(w); show("clear");
+    r = C::count(w); show("static");
+    r = c.local_named(); show("local");
+    r = c.down(w, 2); show("recursive");
+    r = mread(w); show("module");
+    r = c.read(v); show("same");
+    v.d.push_back(3); r = v.d.size(); $display("then %0d %p", r, v.d);
+  end
+endmodule"#,
+        &["read 11", "grow 91", "clear 0", "static 1", "local 1", "recursive 332", "module 2", "same 22"]
+            .iter()
+            .map(|what| {
+                format!(
+                    "{what}: '{{d:'{{1, 2}}, y:'{{3, 4}}, s:'{{\"a\", \"b\"}}, \
+                     g:'{{'{{1, 2}}, '{{3}}}}, n:'{{q:'{{4, 5}}}}}} 2 3"
+                )
+            })
+            .chain(["then 3 '{1, 2, 3}".to_string()])
+            .collect::<Vec<_>>()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+}

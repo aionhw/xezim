@@ -1444,6 +1444,7 @@ impl Simulator {
             .or_else(|| self.class_prop_struct_of(e))
             .or_else(|| self.class_nested_struct_read(e))
             .or_else(|| self.class_member_struct_elem(e).map(|(_, su)| su))
+            .or_else(|| self.class_struct_row_elem(e))
     }
 
     /// The type of the unpacked struct that `e` names or computes.
@@ -1520,6 +1521,22 @@ impl Simulator {
         let held = self.hold_struct_operand(e, su, &format!("__xz_held_{depth}__"));
         self.struct_cmp_depth = depth;
         held
+    }
+
+    /// A copy of the struct value `e` of type `su`, by name. The scratch struct
+    /// is reused by the next caller at this nesting level.
+    pub(super) fn hold_struct_copy(
+        &mut self,
+        e: &Expression,
+        su: &crate::ast::types::StructUnionType,
+    ) -> String {
+        let depth = self.struct_cmp_depth;
+        let name = format!("__xz_held_{depth}__");
+        self.struct_cmp_depth += 1;
+        self.reset_scratch_struct(&name, su);
+        self.assign_pattern_or_leaf(&name, &DataType::Struct(su.clone()), e);
+        self.struct_cmp_depth = depth;
+        name
     }
 
     /// Evaluate `e` into the scratch struct `name` of type `su`, returned as
@@ -2541,16 +2558,24 @@ impl Simulator {
                 member,
                 active_tag
             );
-            self.emit_severity_text("Error", &body);
-            self.saw_fatal = true;
+            if relax_tagged_member() {
+                self.emit_severity_text("Warning", &body);
+            } else {
+                self.emit_severity_text("Error", &body);
+                self.saw_fatal = true;
+            }
         } else {
             let body = format!(
                 "Read of inactive tagged union member '{}.{}' (active member is '<uninitialized>')",
                 base.unwrap_or("<union>"),
                 member
             );
-            self.emit_severity_text("Error", &body);
-            self.saw_fatal = true;
+            if relax_tagged_member() {
+                self.emit_severity_text("Warning", &body);
+            } else {
+                self.emit_severity_text("Error", &body);
+                self.saw_fatal = true;
+            }
         }
         let (_, _, members) = self.tagged_layout(su);
         let mw = members
@@ -2559,6 +2584,152 @@ impl Simulator {
             .map(|(_, w, _)| *w)
             .unwrap_or(v.width);
         Value::new(mw.max(1))
+    }
+
+    /// Write a dot-selected member of a NAMED tagged union
+    /// (`t.Byte = 8'h3C`), validating the active tag at run time (§7.3.2/
+    /// §11.9). Returns `Some(true)` when this store is a tagged-union member
+    /// write and was handled (whether or not it was an error), `Some(false)`
+    /// on an error (after the run-time message was raised), or `None` when
+    /// `lhs` is not a tagged-union member write (caller falls through).
+    pub(super) fn try_tagged_union_member_write(
+        &mut self,
+        lhs: &Expression,
+        val: &Value,
+    ) -> Option<bool> {
+        if !self.design_has_tagged_unions() {
+            return None;
+        }
+        // Resolve `ROOT.member` from either the MemberAccess shape or a
+        // two-segment dotted Ident (module-scope signals parse that way).
+        let mut base_owned: Option<Expression> = None;
+        let (base_lookup, member) = match &lhs.kind {
+            ExprKind::MemberAccess(bm) => (bm.expr.as_ref(), bm.member.name.as_str()),
+            ExprKind::Ident(h) if h.path.len() == 2 && h.path[0].selects.is_empty() => {
+                let prefix = Expression::new(
+                    ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
+                        root: h.root,
+                        module_scoped: h.module_scoped,
+                        path: h.path[..1].to_vec(),
+                        span: h.span,
+                        cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                        cached_resolved_name: crate::ast::cache::NameCache::new(),
+                        bound: crate::ast::binding::Bound::UNSET,
+                    })),
+                    lhs.span,
+                );
+                base_owned = Some(prefix);
+                (base_owned.as_ref().unwrap(), h.path[1].name.name.as_str())
+            }
+            _ => return None,
+        };
+        if !matches!(base_lookup.kind, ExprKind::Ident(_)) {
+            // Only a bare named receiver is handled here; a nested member
+            // chain or an indexed element falls through to the generic path.
+            return None;
+        }
+        let Some((Some(root), _dt, su)) = self.tagged_union_dt_of_expr(base_lookup) else {
+            return None;
+        };
+        let cur = self
+            .get_local_or_signal(&root)
+            .unwrap_or_else(|| Value::new(self.lookup_signal_width(&root).unwrap_or(1)));
+        if let Some(out) =
+            self.tagged_union_member_write(Some(&root), &su, &cur, member, val)
+        {
+            // Store the rebuilt whole union back to the root signal. Prefer
+            // the owned prefix expression when it was synthesized (dotted
+            // Ident), else reuse the borrowed base from the MemberAccess.
+            if let Some(b) = base_owned {
+                self.assign_value(&b, &out);
+            } else {
+                self.assign_value(base_lookup, &out);
+            }
+            return Some(!self.finished);
+        }
+        Some(false)
+    }
+
+    /// IEEE 1800-2023 §7.3.2/§11.9: dot-writing a member of a tagged union
+    /// is legal only when that member is the current tag. The member's
+    /// payload is replaced in place (tag bits and the other members'
+    /// storage are left untouched). If a different member is active, this
+    /// is a run-time error, mirroring `tagged_union_member_read`.
+    /// Returns the rebuilt whole union value on success, `None` on the
+    /// mismatch/uninitialized error (after raising it).
+    pub(super) fn tagged_union_member_write(
+        &mut self,
+        base: Option<&str>,
+        su: &crate::ast::types::StructUnionType,
+        v: &Value,
+        member: &str,
+        rhs: &Value,
+    ) -> Option<Value> {
+        let (tag_w, max_w, members) = self.tagged_layout(su);
+        let tag_idx = members.iter().position(|(n, _, _)| n == member)?;
+        let mw: u32 = members[tag_idx].1;
+        if let Some((_, active_tag, _, _)) = self.decode_tagged_union_val(su, v, base) {
+            if active_tag != member {
+                let body = format!(
+                    "Write to inactive tagged union member '{}.{}' (active member is '{}')",
+                    base.unwrap_or("<union>"),
+                    member,
+                    active_tag
+                );
+                if relax_tagged_member() {
+                    self.emit_severity_text("Warning", &body);
+                    // Fall through: switch the active member to the written
+                    // member so the write takes effect and the run continues
+                    // (reference simulators keep running with the new value).
+                } else {
+                    self.emit_severity_text("Error", &body);
+                    self.saw_fatal = true;
+                    return None;
+                }
+            }
+        } else {
+            let body = format!(
+                "Write to inactive tagged union member '{}.{}' (active member is '<uninitialized>')",
+                base.unwrap_or("<union>"),
+                member
+            );
+            if relax_tagged_member() {
+                self.emit_severity_text("Warning", &body);
+            } else {
+                self.emit_severity_text("Error", &body);
+                self.saw_fatal = true;
+                return None;
+            }
+        }
+        // Rebuild the whole-union value: payload LSB-aligned with the tag
+        // bits switched to the written member. When the tag already matched
+        // this rewrites its own index, which is a no-op; when relaxing a
+        // mismatch it moves the active member so later reads see the value.
+        let total_w = (tag_w + max_w).max(1);
+        let mut out = v.clone();
+        if out.width < total_w {
+            out = out.resize(total_w);
+        }
+        for b in 0..tag_w {
+            let bit = if ((tag_idx >> b) & 1) != 0 {
+                LogicBit::One
+            } else {
+                LogicBit::Zero
+            };
+            out.set_bit((max_w + b) as usize, bit);
+        }
+        if mw > 0 {
+            let mut fitted = if rhs.is_real {
+                Value::from_u64(rhs.to_f64().to_bits(), 64).resize(mw)
+            } else {
+                rhs.resize_for_assign(mw)
+            };
+            if fitted.width != mw {
+                fitted = fitted.resize(mw);
+            }
+            out.copy_bits_from(0, &fitted, 0, mw as usize);
+        }
+        return Some(out);
     }
 
     /// IEEE 1800-2023 §7.3.2/§11.9: a tagged union stores ONE member at a
@@ -2583,8 +2754,12 @@ impl Simulator {
                 "Read of inactive tagged union member '{}.{}' (active member is '{}')",
                 base, member, tag
             );
-            self.emit_severity_text("Error", &body);
-            self.saw_fatal = true;
+            if relax_tagged_member() {
+                self.emit_severity_text("Warning", &body);
+            } else {
+                self.emit_severity_text("Error", &body);
+                self.saw_fatal = true;
+            }
             Some(Value::new(w))
         }
     }

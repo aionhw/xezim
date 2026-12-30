@@ -205,6 +205,7 @@ mod real_unpacked_concat_items;
 mod review_unpacked_concat_1322;
 mod unpacked_case_compare;
 mod unpacked_concat_fixed_row;
+mod unpacked_concat_typed_pattern_bounds;
 mod unpacked_row_pattern_store;
 mod unpacked_row_pattern_followups;
 mod unpacked_row_whole_array_store;
@@ -297,3 +298,6 @@ mod queue_element_semantics;
 mod queue_of_queues_concat;
 mod three_level_member_patterns;
 mod queue_of_struct_arrays;
+mod dynamic_to_fixed_row;
+
+mod declaration_and_selects;

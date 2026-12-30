@@ -2755,6 +2755,20 @@ impl Simulator {
         out
     }
 
+    /// §33.7 `%l`: the `library.cell` binding of the module instance
+    /// containing the display. Every definition binds from `work` (the
+    /// one library configurations resolve in), and the cell is the
+    /// definition the containing instance instantiates — not the
+    /// instance's hierarchical name, which is what `%m` prints.
+    pub(super) fn l_path(&self) -> String {
+        let scope = self.active_instance_scope();
+        let cell = self
+            .instance_by_path(&scope)
+            .map(|i| i.def_name.to_string())
+            .unwrap_or_else(|| self.current_module_def().to_string());
+        format!("work.{cell}")
+    }
+
     /// §20.12: the STATIC scope of the running statement — `m_path` with the
     /// subroutine frames dropped. Assert-control scope selection matches the
     /// scope an assertion is DECLARED in (an instance, a generate or a named

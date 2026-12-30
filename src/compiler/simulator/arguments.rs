@@ -1477,6 +1477,14 @@ impl Simulator {
             )
         };
         for m in &su.members {
+            if matches!(su.kind, crate::ast::types::StructUnionKind::Union)
+                && !std::ptr::eq(&su.members[0], m)
+            {
+                // §7.2.2/§11.4.14.1: an UNTAGGED union streams/packs as its
+                // FIRST member only; the other members are alternate views
+                // of the same storage and add no width.
+                continue;
+            }
             let mw = super::elaborate::resolve_type_width(
                 &m.data_type,
                 Some(&self.module.parameters),
@@ -1484,6 +1492,37 @@ impl Simulator {
             );
             let is_real = self.dt_is_real(&m.data_type);
             let nested = self.unpacked_struct_of(&m.data_type);
+            // §11.4.14.1 / §7.2.2: an UNTAGGED union member streams/packs as
+            // its FIRST member only (the other members are alternate views of
+            // the same storage and add no width). `unpacked_struct_of` skips
+            // unions (`spreads_member_wise` excludes them), so the member
+            // would otherwise become one opaque leaf of the widest member's
+            // width; instead emit its first member as a leaf.
+            let union_first: Option<(String, u32, bool)> =
+                match self.resolve_dt_ref(&m.data_type) {
+                    crate::ast::types::DataType::Struct(u)
+                        if matches!(
+                            u.kind,
+                            crate::ast::types::StructUnionKind::Union
+                        ) =>
+                    {
+                        u.members.first().and_then(|fm| {
+                            let fmw = super::elaborate::resolve_type_width(
+                                &fm.data_type,
+                                Some(&self.module.parameters),
+                                Some(&self.module.typedefs),
+                            );
+                            fm.declarators.first().map(|fmd| {
+                                (
+                                    fmd.name.name.clone(),
+                                    fmw,
+                                    self.dt_is_real(&fm.data_type),
+                                )
+                            })
+                        })
+                    }
+                    _ => None,
+                };
             for md in &m.declarators {
                 // §7.5/§7.10: a dynamic / queue / associative member is a
                 // collection of its own (`struct_coll_members`), not a leaf.
@@ -1531,15 +1570,28 @@ impl Simulator {
                             }
                         }
                     }
-                    None => match &nested {
-                        Some(inner) => self.unpacked_struct_leaves(
-                            &mkey,
-                            &mexpr,
-                            &inner.clone(),
-                            depth + 1,
-                            out,
-                        ),
-                        None => out.push((mkey, mexpr, mw, is_real)),
+                    None => {
+                        if let Some((fnm, fw, fr)) = &union_first {
+                            // §11.4.14.1: an untagged union member streams as
+                            // its FIRST member only.
+                            out.push((
+                                format!("{mkey}.{fnm}"),
+                                mk_member(&mexpr, fnm),
+                                *fw,
+                                *fr,
+                            ));
+                        } else {
+                            match &nested {
+                                Some(inner) => self.unpacked_struct_leaves(
+                                    &mkey,
+                                    &mexpr,
+                                    &inner.clone(),
+                                    depth + 1,
+                                    out,
+                                ),
+                                None => out.push((mkey, mexpr, mw, is_real)),
+                            }
+                        }
                     },
                 }
             }
@@ -4260,8 +4312,44 @@ impl Simulator {
         let Some((lbase, lsfx, l_nd)) = self.nd_array_operand(lvalue) else {
             return false;
         };
-        let Some((rbase, rsfx, r_nd)) = self.nd_array_operand(rvalue) else {
-            return false;
+        let (rbase, rsfx, r_nd) = match self.nd_array_operand(rvalue) {
+            Some(op) => op,
+            None => {
+                // §7.6: a dynamic array or queue assigned to a fixed-size
+                // subarray (`A[1] = B`, the LRM's own example) copies
+                // left-to-right; a size mismatch is a run-time error and
+                // no operation is performed. The dynamic source has no
+                // declared shape for `nd_array_operand`, so build its
+                // suffixes from its current size.
+                let ExprKind::Ident(h) = &rvalue.kind else {
+                    return false;
+                };
+                if !h.path.iter().all(|seg| seg.selects.is_empty())
+                    || self.ident_shadowed_by_non_collection(h)
+                {
+                    return false;
+                }
+                let name = self.resolve_hier_name(h).into_owned();
+                if !self.has_dynamic_array(&name) {
+                    return false;
+                }
+                let size = self.get_queue_size(&name);
+                if size as usize != lsfx.len() {
+                    self.emit_severity_text(
+                        "Error",
+                        &format!(
+                            "Dynamic array size mismatch assigning '{}' (size {}) to fixed array '{}' (size {})",
+                            name,
+                            size,
+                            lbase,
+                            lsfx.len()
+                        ),
+                    );
+                    return true;
+                }
+                let rsfx: Vec<String> = (0..size).map(|i| format!("[{}]", i)).collect();
+                (name, rsfx, false)
+            }
         };
         let class_array = !self.no_class_objects()
             && (Self::class_storage_owner(&lbase).is_some()

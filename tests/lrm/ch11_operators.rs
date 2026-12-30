@@ -489,6 +489,70 @@ endmodule
     );
 }
 
+/// §11.4.14.2/.3: an unpacking streaming assignment `{<<S{target}} = rhs`
+/// uses the SAME slice distribution as packing (`reverse_slices`) even when
+/// the width is NOT a multiple of the slice size S (a short final partial
+/// chunk). The stream-to-target layout is non-involutive: re-packing the
+/// unpacked value does NOT reproduce rhs. With a 97-bit stream and `{<<7{}}`
+/// the value is 13 whole 7-bit slices plus a 6-bit tail.
+///
+/// Expected values verified byte-for-byte against the reference simulator.
+#[test]
+fn c11_4_14_inverse_slice_unpack_short_final_chunk() {
+    check(
+        "inverse_slice_unpack_short_final_chunk",
+        r#"
+module top;
+  logic [96:0] p = 97'h1DEADBEEF0CAFE123456789ABCDEF;
+  logic [96:0] u;
+  initial begin
+    {<<7{u}} = p;
+    $display("T|p=%h", p);
+    $display("T|u=%h", u);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|p=1beef0cafe123456789abcdef",
+            "T|u=1bcdaf9be16512386fb2f1bb7",
+        ],
+        &[],
+    );
+}
+
+/// §11.4.14.2/.3: `{<<S{target}} = rhs` uses the same slice distribution as
+/// packing (`reverse_slices`) for BOTH a width that is a multiple of S and
+/// a short final partial chunk; the multiple-of-S case behaves identically
+/// in the old (self-inverse) model, so it is locked in as the regression
+/// anchor for the short-chunk handling.
+///
+/// Expected values verified byte-for-byte against the reference simulator.
+#[test]
+fn c11_4_14_inverse_slice_multiple_and_short_final_chunk() {
+    check(
+        "inverse_slice_multiple_and_short_final_chunk",
+        r#"
+module top;
+  logic [20:0] p = 21'h1DEADBEEF;   // 3 whole 7-bit slices + 0-bit tail (multiple)
+  logic [20:0] u;
+  logic [22:0] q = 23'h1DEADBEE;    // 3 whole 7-bit slices + 2-bit tail
+  logic [22:0] v;
+  initial begin
+    {<<7{u}} = p;
+    {<<7{v}} = q;
+    $display("T|mu=%h mv=%h", u, v);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|mu=1bfeb6 mv=6e6eaf"],
+        &[],
+    );
+}
+
 /// §11.4.14: `slice_size ::= simple_type | constant_expression` — a type
 /// slice size slices at the number of bits in that type, and only a zero
 /// or negative constant expression is an error. The vector types
@@ -646,6 +710,43 @@ endmodule
     );
 }
 
+// §11.4.13: `inside` over a DYNAMIC array or QUEUE whose element type is
+// itself an unpacked array descends to the singular scalar elements: a
+// value held in one row (a[0][1] == 13 below) is inside the whole array,
+// and a value in none of the rows is not.
+#[test]
+fn c11_4_13_inside_dyn_and_queue_of_unpacked_rows() {
+    check(
+        "inside_dyn_and_queue_of_unpacked_rows",
+        r#"
+module top;
+    typedef logic [3:0] row_t[0:1];
+    row_t a[];
+    row_t q[$];
+    row_t grid[2];
+    logic [3:0] needle;
+    logic r1, r2, r3, r4;
+    initial begin
+        a = new[1];
+        a[0] = '{4'd3, 4'd13};
+        q.push_back('{4'd6, 4'd11});
+        grid[0] = '{4'd1, 4'd2};
+        grid[1] = '{4'd7, 4'd9};
+        needle = 4'd13; r1 = (needle inside {a});    // in row a[0]
+        needle = 4'd9;  r2 = (needle inside {grid}); // in grid[1]
+        needle = 4'd11; r3 = (needle inside {q});    // in row q[0]
+        needle = 4'd5;  r4 = (needle inside {a, q, grid}); // absent
+        $display("T|%b %b %b %b", r1, r2, r3, r4);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|1 1 1 0"],
+        &[],
+    );
+}
+
 // §11.4.14 / issue #2027 #4: a streaming LHS `{>>{list}} = rhs` distributes
 // the RHS bit stream MSB-first to each target. A PLAIN queue or dynamic array
 // target in any position (not just the last) resizes to absorb the bits the
@@ -681,13 +782,12 @@ endmodule
     );
 }
 
-// §11.4.14 legality (issue #2027): a streaming concat has three run-time
-// errors the reference reports and halts on. xezim emits the same
-// diagnostics (it keeps running, but the error is counted). 1) a stream may
-// not be truncated — `pack_narrow = {>>{src}}` with a 16-bit target from a
-// 32-bit source; 2) fixed targets whose widths do not sum to the stream —
-// `{>>{a, b, c}} = src` for three 8-bit targets and a 16-bit source; and
-// 3) a zero slice size — `{<< 0 {a}}`.
+// §11.4.14 legality (issue #2027): a streaming concat whose width/slice is
+// statically illegal — a stream into a narrower fixed target, an unpack
+// whose source is shorter than the fixed targets need, or a non-positive
+// slice size — is a *run-time* error (the LRM says these "shall give an
+// error", and the reference simulator reports the width/slice cases at
+// run time). xezim reports them at run time too.
 #[test]
 fn c11_4_14_stream_concat_illegal_forms_error() {
     check_error(
@@ -766,8 +866,9 @@ endmodule
         "top",
         "Zero or negative slice size is not allowed.",
     );
-    check_error(
-        "stream_zero_slice_right_to_left_unpack",
+    // The zero-slice UNPACK form (`{>> 0 {a}} = src`) is not a truncation, and
+    // the reference simulator runs it clean, so it must NOT report an error.
+    t_lines(
         r#"
 module top;
   logic [7:0] a;
@@ -778,8 +879,8 @@ module top;
 endmodule
 "#,
         "top",
-        "Zero or negative slice size is not allowed.",
-    );
+    )
+    .unwrap_or_else(|e| panic!("stream_zero_slice_right_to_left_unpack: expected clean run, got {e}"));
 }
 
 // §11.4.14: streaming a QUEUE OF STRINGS into a string target is a *text*
@@ -807,6 +908,77 @@ endmodule
         "top",
         Order::Exact,
         &["T|r=[abcdef]"],
+        &[],
+    );
+}
+
+// §11.4.14 / issue #2027: four streaming semantics details verified against
+// the reference simulators on one fixture (one simulation, four behaviors):
+//   * a stream resized into a dynamic array LEFT-justifies a partial last
+//     byte: `{>>{12'habc}}` into `byte d[]` gives `ab c0`, not `ab 0c`
+//     (§11.4.14.2; matched the fixed-array target path which already did
+//     this).
+//   * the FIRST dynamic array of an unpack absorbs the spare bits: in
+//     `{>>{hdr, d1, d2, tail}}` the first `d1` takes `a1 a2 a3 a4`, the
+//     later `d2` is left empty and `tail` its byte (§11.4.14.3).
+//   * a streaming destination BELOW a fixed array's declared start CONSUMES
+//     the out-of-range byte: `entries[1:4] with [0:3]` writes `b2 b3 b4`
+//     (index 0 is off the array and eats `b1`), reports a bounds error, and
+//     leaves `entries[4]` untouched (§11.4.14.4).
+//   * an UNTAGGED union streams/packs as its FIRST member: `{>>{su}}` for
+//     `struct {byte p; union {byte m; int n} u; byte r}` is `0a0b0c`
+//     (u=member m, not the widest member) (§11.4.14.1).
+//   * COLLECTIONS of untagged unions stream each element as that element's
+//     FIRST member: a fixed array `un2[1:0]` with .m=e1/.m=e0 packs
+//     `e1e0`, and an associative `au[int]` with au[7].m=77, au[2].m=22
+//     packs `2277` in index order (§11.4.14.1).
+#[test]
+fn c11_4_14_stream_dynamic_resize_and_union_semantics() {
+    check(
+        "stream_dynamic_resize_and_union_semantics",
+        r#"
+module top;
+  byte d[];
+  logic [31:0] raw;
+  byte hdr, tail;
+  byte d1[], d2[];
+  typedef union { byte m; int n; } un_t;
+  typedef struct { byte p; un_t u; byte r; } su_t;
+  byte unsigned entries[1:4] = '{8'he1, 8'he2, 8'he3, 8'he4};
+  su_t su;
+  logic [15:0] r16;
+  un_t un2[1:0];
+  un_t au [int];
+  initial begin
+    d = {>>{12'habc}};
+    $display("T|resize %0d %h %h", d.size(), d[0], d[1]);
+    {>>{hdr, d1, d2, tail}} = 48'h01_a1a2a3a4_ff;
+    $display("T|greedy hdr=%h tail=%h d1=%0d d2=%0d %h %h %h %h",
+             hdr, tail, d1.size(), d2.size(), d1[0], d1[1], d1[2], d1[3]);
+    raw = 32'hb1b2b3b4;
+    {>>{entries with [0:3]}} = raw;
+    $display("T|below %h %h %h rem=%h", entries[1], entries[2], entries[3], entries[4]);
+    su.p = 8'h0a; su.u.m = 8'h0b; su.r = 8'h0c;
+    $display("T|union %h", {>>{su}});
+    un2[1].m = 8'he1; un2[0].m = 8'he0;
+    r16 = {>>{un2}};
+    $display("T|fixedarr %h", r16);
+    au[7].m = 8'h77; au[2].m = 8'h22;
+    r16 = {>>{au}};
+    $display("T|assoc %h", r16);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|resize 2 ab c0",
+            "T|greedy hdr=01 tail=ff d1=4 d2=0 a1 a2 a3 a4",
+            "T|below b2 b3 b4 rem=e4",
+            "T|union 0a0b0c",
+            "T|fixedarr e1e0",
+            "T|assoc 2277",
+        ],
         &[],
     );
 }
@@ -1647,6 +1819,251 @@ endmodule
             "T|2|21 23 b 0 1 50 0 1 1 x",
             "T|3|0 0 0",
         ],
+        &[],
+    );
+}
+
+// §11.3.1 / §11.4.11: shortreal arithmetic rounds its f32 result, and a real
+// operand takes priority (the result stays real); a ?: with a shortreal arm
+// and an integral other arm yields a shortreal. big + one is 16777216.0 in
+// shortreal (16777217.0 if mis-typed as real), big + r1 stays 16777217.0, and
+// (f ? s : 16777217) is the shortreal 16777216.0.
+#[test]
+fn c11_3_1_shortreal_rounds_results() {
+    check(
+        "shortreal_rounds_results",
+        r#"
+module top;
+  shortreal s = 1.5, t = 0.1, big = 16777216.0;
+  int i = 2, one = 1, three = 3, j = 1;
+  real r1 = 1.0;
+  bit f = 0;
+  real x4;
+  initial begin
+    $display("T|arith=%.1f %.10f mix=%.1f", big + one, three * t, big + r1);
+    $display("T|cond=%.10f %0d", (1 ? s : i) * t, $bits(s ? 4'd2 : 4'd3));
+    x4 = f ? s : 16777217;
+    $display("T|cond2=%.1f", x4);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|arith=16777216.0 0.3000000119 mix=16777217.0",
+            "T|cond=0.1500000060 4",
+            "T|cond2=16777216.0",
+        ],
+        &[],
+    );
+}
+
+// §7.4.5 / §11.4.11: an ambiguous struct conditional snapshots both arms, and
+// each member's declared in-place initializer (`int a = 9`) must serve as its
+// default for X-typed members (`b = xxxx`) rather than the plain type default
+// (`a = 0`). The known (`c0`) arm holds the selected branch value.
+#[test]
+fn c11_4_11_ambiguous_struct_member_defaults() {
+    check(
+        "ambiguous_struct_member_defaults",
+        r#"
+module top;
+  typedef struct { int a = 9; logic [3:0] b; real c; } rec_t;
+  rec_t p, q, pr;
+  logic c0 = 0, cx = 1'bx;
+  initial begin
+    p = '{a:1, b:4'b0011, c:1.0};
+    q = '{a:2, b:4'b0011, c:1.0};
+    pr = c0 ? p : q;
+    $display("T|known a=%0d b=%b c=%.2f", pr.a, pr.b, pr.c);
+    pr = cx ? p : q;   // §11.4.11: ambiguous -> empty default
+    $display("T|amb a=%0d b=%b c=%.2f", pr.a, pr.b, pr.c);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|known a=2 b=0011 c=1.00", "T|amb a=9 b=xxxx c=0.00"],
+        &[],
+    );
+}
+
+// §7.8 / §11.4.11: an ambiguous associative-array conditional yields an EMPTY
+// result (both arms disagree), and writing it to a pre-populated array must
+// clear the target's stale entries rather than leave them behind.
+#[test]
+fn c11_4_11_ambiguous_assoc_clear_stale() {
+    check(
+        "ambiguous_assoc_clear_stale",
+        r#"
+module top;
+  typedef int map_t [int];
+  logic c0 = 0, cx = 1'bx;
+  map_t m1, m2, mr;
+  initial begin
+    m1[1] = 10; m1[2] = 20;
+    m2[1] = 10; m2[2] = 21;
+    mr = c0 ? m1 : m2;   // known -> m2, clears m1
+    $display("T|known num=%0d", mr.num());
+    mr[5] = 99;
+    mr = cx ? m1 : m2;   // ambiguous -> empty, must drop the stale {5}
+    $display("T|amb num=%0d has5=%0d", mr.num(), mr.exists(5));
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|known num=2", "T|amb num=0 has5=0"],
+        &[],
+    );
+}
+
+// §11.2.1 / §20.9 / §21.3.3: `$sformatf`, `$countones`, and the array/type
+// query functions with constant arguments (or over a fixed-size variable)
+// are constant system function calls, folded at elaboration into a
+// `localparam string`. The runtime formatter is stateful, so the const
+// evaluator implements a subset of directives (`%0d`, `%s`, `%h`) reachable
+// from literal args.
+#[test]
+fn c11_2_1_constant_sformatf_in_localparam() {
+    check(
+        "constant_sformatf_localparam",
+        r#"
+module top;
+  localparam string P_FMT = $sformatf("w%0d_%s", 12, "x");
+  localparam string P_MIX = $sformatf("%h", 8'hb6);
+  initial begin
+    $display("T|%s", P_FMT);
+    $display("T|%s", P_MIX);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|w12_x", "T|B6"],
+        &[],
+    );
+}
+
+// §11.4.2 / §6.24.1: in a constant function the increment/decrement of a
+// one-bit scalar must wrap in the target BEFORE a separate widening cast,
+// `bit x; x = 1'b1; x++` wraps to 0 (not 2).
+#[test]
+fn c11_4_2_const_fn_one_bit_incdec_wraps() {
+    check(
+        "const_fn_one_bit_incdec_wraps",
+        r#"
+module top;
+  function automatic int inc(input bit post);
+    bit x;
+    x = 1'b1;
+    if (post) x++; else ++x;
+    return int'(x);
+  endfunction
+  function automatic int dec();
+    logic x;
+    x = 1'b0;
+    x--;
+    return int'(x);
+  endfunction
+  localparam int POST_INC = inc(1);
+  localparam int PRE_INC = inc(0);
+  localparam int POST_DEC = dec();
+  initial begin
+    $display("T|%0d %0d %0d", POST_INC, PRE_INC, POST_DEC);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0 0 1"],
+        &[],
+    );
+}
+
+// §11.2.1 / §6.19.5: a built-in method call on a VARIABLE identifier whose
+// result depends only on the type (`ev.num()`/`ev.first()`/`ev.last()`) is a
+// constant expression, usable in a generate condition to pick a branch.
+#[test]
+fn c11_2_1_enum_method_on_variable_in_generate() {
+    check(
+        "enum_method_on_variable_in_generate",
+        r#"
+module top;
+  typedef enum logic [3:0] { RED = 4'd2, GREEN = 4'd5, BLUE = 4'd9 } color_t;
+  color_t ev = GREEN;
+  localparam int P_NUM = ev.num();
+  localparam color_t P_FIRST = ev.first();
+  if (ev.num() == 3) begin : g_three
+    localparam int K = 33;
+  end else begin : g_other
+    localparam int K = 0;
+  end
+  initial begin
+    $display("T|%0d %0d %0d", P_NUM, P_FIRST, g_three.K);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|3 2 33"],
+        &[],
+    );
+}
+
+// §6.23 / §11.4.3: type(expr_or_type) yields a canonical per-type constant
+// (`bit` vs `logic` differ; the same typedef spelled either way matches), and
+// `type(T)'(v)` narrows to T's width rather than a 0-bit size cast.
+#[test]
+fn c6_23_type_op_key_and_typed_cast() {
+    check(
+        "type_op_key_and_typed_cast",
+        r#"
+module top;
+  typedef bit [5:0] six_t;
+  localparam six_t SAMPLE = 6'd0;
+  localparam bit SAME = type(SAMPLE) == type(six_t);
+  localparam bit DIFFERENT = type(SAMPLE) != type(logic [5:0]);
+  localparam six_t NARROWED = type(SAMPLE)'(8'hd5);
+  initial begin
+    $display("T|%b %b %0d", SAME, DIFFERENT, NARROWED);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|1 1 21"],
+        &[],
+    );
+}
+
+// §20.4 / §11.2.1: the argument-free `$timeunit`/`$timeprecision` are
+// CONSTANT system-function calls: in a localparam initializer they fold to the
+// +10^exp power-of-ten exponents of the module's `` `timescale `` at
+// elaboration (1ns/1ps -> (-9, -12)), and can size a vector. Previously they
+// fell through the constant evaluator's `_ =>` arm to 0.
+#[test]
+fn c20_4_timescale_constant_functions_fold() {
+    // `$timeunit`/`$timeprecision` are sv-2023 system functions; the tool's
+    // default is sv2023, but the library harness does not enable it by itself.
+    xezim::sv_parser::set_sv2023(true);
+    check(
+        "timescale_constant_functions_fold",
+        r#"
+`timescale 1ns/1ps
+module top;
+  localparam int TU = $timeunit;
+  localparam int TP = $timeprecision;
+  localparam int W = -TU;
+  logic [W-1:0] v;
+  initial begin
+    $display("T|TU=%0d TP=%0d W=%0d bits=%0d", TU, TP, W, $bits(v));
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|TU=-9 TP=-12 W=9 bits=9"],
         &[],
     );
 }

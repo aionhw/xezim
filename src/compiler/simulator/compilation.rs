@@ -706,6 +706,22 @@ impl Simulator {
                 }
                 acc
             });
+        // §8.9, §8.10: an object's own collection of the same name, in a class
+        // that does not declare the static one: its methods name theirs.
+        let object_colls: HashSet<&str> = self
+            .module
+            .classes
+            .values()
+            .flat_map(|cd| {
+                cd.assoc_properties
+                    .keys()
+                    .chain(cd.queue_properties.keys())
+                    .chain(cd.array_properties.keys())
+                    .chain(cd.array_nd_properties.keys())
+                    .filter(|nm| !cd.static_properties.contains(*nm))
+            })
+            .map(String::as_str)
+            .collect();
         for (nm, classes) in &name_counts {
             // A single class may be materialised under several keys in
             // `module.classes` (parameterized specializations that collapse
@@ -716,7 +732,7 @@ impl Simulator {
             uniq.sort();
             uniq.dedup();
             // A variable declared outside every class owns the bare name.
-            if uniq.len() >= 2 || outer_names.contains(nm) {
+            if uniq.len() >= 2 || outer_names.contains(nm) || object_colls.contains(nm.as_str()) {
                 colliding_names.insert(nm.to_string());
             }
         }
@@ -1325,12 +1341,13 @@ impl Simulator {
             ))
         }));
         // §8.9, §8.13: so does `class E extends P #(12)`, whose objects never
-        // construct a `P #(12)` that would size its static arrays. An argument
-        // that may name a parameter of a module with several instances waits
-        // for `new`, which knows the instance (§23.9).
+        // construct a `P #(12)` that would set up its static arrays,
+        // collections and objects. An argument that may name a parameter of
+        // a module with several instances waits for `new`, which knows the
+        // instance (§23.9).
         let per_instance = self.any_multi_modclass();
         referenced_specs.extend(self.module.classes.iter().filter_map(|(name, cd)| {
-            self.inherited_array_spec(name).filter(|(_, sig)| {
+            self.inherited_setup_spec(name).filter(|(_, sig)| {
                 !(per_instance && cd.declaring_module.is_some())
                     || !sig.contains(|c: char| c.is_ascii_alphabetic() || c == '_')
             })

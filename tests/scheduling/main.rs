@@ -12,6 +12,7 @@ fn clocking_lines(src: &str) -> Vec<String> {
 
 mod concurrent_struct_formal_geometry;
 mod always_comb_mutual_default_settle;
+mod always_event_collection_method;
 mod static_local_init_call_hoisted;
 
 mod finite_zero_delay_phase;
@@ -53,6 +54,7 @@ mod clocking_member_chains;
 mod clockgen_x_clock_stays_x;
 mod clocking_event_cycle_delay;
 mod clocking_iff_samples_this_edge;
+mod clocking_port_member_assertions;
 mod clocking_task_context;
 mod comb_collection_element_sensitivity;
 mod sequences_of_instances;
@@ -409,6 +411,7 @@ mod pending_intra_write_checkpoint;
 mod checker_event_formal_edge_actual;
 
 mod attached_call_multiplicity;
+mod sva_past_automatic;
 mod first_match_match_items;
 
 mod program_exit_24_7;
@@ -511,3 +514,6 @@ mod clocking_output_skew_scopes;
 mod vif_arrays_and_nonblocking;
 mod struct_member_read_deps;
 mod sampled_own_clock;
+mod default_disable_nested;
+
+mod declaration_and_selects;

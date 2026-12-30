@@ -159,3 +159,47 @@ endmodule
         .collect();
     assert_eq!(got, ["G|01 q=0", "G|00 q=0", "G|11 q=1", "G|10 q=0"]);
 }
+/// §29.7 Example 2 shape: the `? *` row holds the initial state when the
+/// data terminal takes its first real value at t=0 (x-to-0 is a transition),
+/// with and without an instance delay (the delay does not delay the initial
+/// value, and must not later drive the no-match x either).
+#[test]
+fn initial_state_holds_through_data_transition_at_t0() {
+    let src = r#"
+primitive dff1 (q, clk, d);
+  input clk, d;
+  output q; reg q;
+  initial q = 1'b1;
+  table
+    r 0 : ? : 0;
+    r 1 : ? : 1;
+    f ? : ? : -;
+    ? * : ? : -;
+  endtable
+endprimitive
+module top;
+  logic clk = 0, d = 0;
+  wire q0, q4, qb;
+  dff1 g0 (q0, clk, d);
+  dff1 #(4) g4 (q4, clk, d);
+  not #5 g5 (qb, q4);
+  initial begin
+    #1 $display("H|t1 q0=%b q4=%b", q0, q4);
+    #9 $display("H|t10 q0=%b q4=%b qb=%b", q0, q4, qb);
+    clk = 1;
+    #10 $display("H|rise q0=%b q4=%b", q0, q4);
+  end
+endmodule
+"#;
+    let sim = simulate(src, 100).expect("initial hold must not error");
+    let got: Vec<&str> = sim
+        .output
+        .iter()
+        .map(|o| o.message.as_str())
+        .filter(|m| m.starts_with("H|"))
+        .collect();
+    assert_eq!(
+        got,
+        ["H|t1 q0=1 q4=1", "H|t10 q0=1 q4=1 qb=0", "H|rise q0=0 q4=0"]
+    );
+}

@@ -1423,6 +1423,7 @@ impl<'a> BytecodeCompiler<'a> {
                     .member_coll_elem_index_width(root)
                     .or_else(|| self.multi_dim_unpacked_elem_width(expr).filter(|&w| w > 0))
                     .or_else(|| self.unpacked_elem_select_width(base, index))
+                    .or_else(|| self.chained_packed_select_width(expr))
                     // §7.4.1: an element of a member (`a.R[1].t[1][2]`).
                     .or_else(|| self.member_chain_width(expr))
                     .unwrap_or(1),

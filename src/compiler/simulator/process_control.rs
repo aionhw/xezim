@@ -624,6 +624,7 @@ impl Simulator {
             .chain(ctx.block_scope_saves.iter().map(|save| &save.dyn_shadowed))
             .flatten()
             .map(|(_, key)| key)
+            .chain(ctx.queue_frame_saves.iter().flatten().filter_map(|(_, s)| s.owner.as_ref()))
             .filter(|key| {
                 key.starts_with('@') && !inherited.is_some_and(|keys| keys.contains(*key))
             })

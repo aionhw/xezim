@@ -1216,6 +1216,10 @@ pub struct BytecodeCompiler<'a> {
     /// are read-only for the compiled statement; writes leave compilation so
     /// the process interpreter can preserve full local-lifetime semantics.
     process_local_names: HashSet<String>,
+    /// §6.21: the static variables of the process's blocks a process loop
+    /// holds in registers (`load_static_cells`), by the name of the cell the
+    /// interpreter keeps each in, to be written back where the loop ends.
+    loop_static_cells: Vec<(String, RegId)>,
     /// §13.4: the expression being compiled runs exactly once, with every
     /// call in it evaluated once and in source order
     /// (`calls_evaluated_once`): an `if` condition or the right-hand side of
@@ -1254,6 +1258,20 @@ pub struct BytecodeCompiler<'a> {
     /// interpreted fragment would stop the entry re-firing. Off by default;
     /// enabled only at the edge-block compile site.
     allow_expr_fallback: bool,
+    /// Compiling a process loop (`try_exec_process_loop_bytecode`), the one
+    /// site that takes the forms gated on it; methods, comb and edge blocks
+    /// keep their own rules.
+    process_loop: bool,
+    /// In a process loop, the right side of the assignment being compiled,
+    /// by address (0 for none). A `$urandom` or `$urandom_range` call with
+    /// plain arguments that is the whole right side compiles as an
+    /// expression fallback (§18.13.1, §18.13.2): the call runs in the
+    /// interpreter, in the same process, so it draws the same numbers from
+    /// the same generator (§18.14.1), and the rest of the loop stays
+    /// compiled. A call anywhere else (an operand, a condition, an index, a
+    /// case selector) keeps the statement on the interpreter, whose order of
+    /// draws a compiled operand need not keep.
+    urandom_rhs: usize,
     /// User-task table for inlining zero-arg, non-blocking task bodies.
     /// Task-enable (`task_name;`) statements that resolve here get their
     /// bodies compiled in place instead of emitting a single StmtFallback
@@ -1673,12 +1691,15 @@ impl<'a> BytecodeCompiler<'a> {
             method_ret_jumps: Vec::new(),
             decl_local_regs: std::collections::HashSet::default(),
             process_local_names: HashSet::default(),
+            loop_static_cells: Vec::new(),
             impure_inline_ok: false,
             local_kinds: HashMap::default(),
             inline_foreign: 0,
             reg_var_loop_depth: 0,
             loop_index_bounds: HashMap::default(),
             allow_expr_fallback: false,
+            process_loop: false,
+            urandom_rhs: 0,
             tasks: None,
             functions: None,
             function_scope_index: None,
@@ -2052,6 +2073,11 @@ impl<'a> BytecodeCompiler<'a> {
 
     pub fn set_expr_fallback(&mut self, allow: bool) {
         self.allow_expr_fallback = allow;
+    }
+
+    /// See `process_loop`.
+    pub fn set_process_loop(&mut self, on: bool) {
+        self.process_loop = on;
     }
 
     pub fn set_scope_hint(&mut self, scope: Option<String>) {
@@ -2693,6 +2719,21 @@ impl crate::compiler::packed_assignment_pattern_plan::PatternTypeResolver
             return None;
         }
         Some(t.clone())
+    }
+
+    fn typedef_unpacked(
+        &mut self,
+        name: &crate::ast::types::TypeName,
+    ) -> Option<(
+        Vec<crate::ast::types::UnpackedDimension>,
+        crate::ast::types::DataType,
+    )> {
+        let (key, t) = self.0.typedef_type_entry(name, None)?;
+        let dims = self.0.typedef_unpacked_dims?.get(key)?.clone();
+        if dims.is_empty() {
+            return None;
+        }
+        Some((dims, t.clone()))
     }
 
     fn const_i64(&mut self, e: &Expression) -> Option<i64> {

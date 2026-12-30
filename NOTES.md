@@ -32,6 +32,34 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A cast to an unsigned type (`time'(u)`, `bit'(u)`) makes the
   compiled expression around it unsigned (§6.24.1, §11.8.1). In
   `sb + time'(u)`, a signed `sb` was extended by its sign.
+- **Correctness** — Part-select writes to local arrays in automatic functions
+  use the current array bounds, even when another function uses the same
+  name for a smaller array (#3071). Regenerate checkpoints from older builds.
+
+- **Correctness** — A method formal whose type names an unpacked array, a
+  queue, a dynamic or an associative array (`typedef int row_t [3];`) keeps
+  its elements in every call (§6.18, §13.5). They read zero once the method
+  had been compiled, after some 30 calls.
+- **Correctness** — A struct local or formal of a class method hides a
+  collection of its class with the same name (§23.9). In a parameterized
+  class, and when another class or the module had a collection of that name
+  too, writes to its members were lost and they read 0.
+- **Performance** — A process loop that uses static integral variables of its
+  process's blocks runs compiled wherever it stands (§6.21, §9.3.4): after a
+  delay or an event control, in a nested block, and where the module has a
+  variable of that name. Each variable is held in a register and written back
+  where the loop ends. Only a loop in the declaring block, with no wait
+  before it, ran compiled.
+- **Performance** — A process loop whose assignment takes a whole `$urandom` or
+  `$urandom_range` call as its right side runs compiled (§18.13.1, §18.13.2).
+  The call runs in the interpreter and draws the same numbers from the same
+  process's generator (§18.14.1).
+- **Correctness** — A blocking store to an element of a two-dimensional array
+  of strings keeps the string's own length (§6.16, §7.4.2). Through an index
+  that isn't constant, a compiled one padded it to 1,024 bits.
+- **Correctness** — In a design with a clocking block, a concurrent assertion
+  reads a member of a packed structure that arrives through a port
+  (§23.3.3, §16.5.1). It read the whole structure.
 - **Performance** — Method compilation shares class hierarchy and string return
   information, borrows package enum constants and resolves static receivers on
   demand. Names that cannot match an interface alias bypass its lookup cache.
@@ -62,6 +90,31 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
   accumulating-variable counting idiom keeps its count.
+- **Performance** — A local of a method or task (`i`) is no longer searched for
+  among the design's signals and generate iterations of the same name (§23.9,
+  §27.4). In a class declared in an instantiated module, that search ran at
+  every comparison of the local.
+- **Correctness** — `$readmemb`/`$readmemh` convert X/Z data to 0 in
+  2-state elements, error and stop on an enumerated value out of range
+  or a digit outside the task's radix, and reject a real filename
+  (§21.4, §21.4.2), instead of loading silently.
+- **Correctness** — A failed `vpi_handle_by_name` (no such object) and a
+  `vpi_get` on a NULL handle are now reported by `vpi_chk_error` instead
+  of failing silently (§36.10.1, §38.2).
+- **Correctness** — Any number of `$fmonitor` tasks can be active at
+  once, beside the single `$monitor` (§21.3.2); `$fclose` cancels its
+  descriptor's monitor, and output to a closed descriptor is an error
+  (§21.3.1).
+- **Correctness** — `%l`/`%L` print the `library.cell` binding of the
+  containing module instance (§33.7) instead of the literal text, and
+  `vpi_get_str` answers `vpiLibrary`/`vpiCell`/`vpiConfig` for a module
+  (the defines are in `vpi_user.h` now).
+- **Correctness** — `$past` of an automatic variable in a procedural
+  concurrent assertion is its current value, and `$past(b[i])` with an
+  automatic index reads the past value of `b` at that index (§16.5.1).
+- **Correctness** — A `default disable iff` extends to assertions in nested
+  module declarations, with its signals resolving in the declaring scope
+  (§16.15). Child instances keep their own defaults.
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
@@ -98,6 +151,22 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   compiled: a testbench creating objects under three type overrides runs
   18% fewer instructions. A member access through the handle, a write to it
   or passing it to a call still runs on the interpreter.
+- **Correctness** — A typed unpacked-array pattern item of an unpacked array
+  concatenation contributes every element, including when its declared bounds
+  do not start at zero (§10.10, §10.10.1).
+
+- **Correctness** — A dynamic array or queue assigned to a fixed-size
+  subarray (`A[1] = B`) copies left-to-right, with a run-time error and no
+  copy on a size mismatch (§7.6); the copy was silently dropped.
+- **Correctness** — A sequential UDP's `initial` state survives a data
+  terminal's first real value at t=0 when a hold row matches that transition
+  (§29.7); it became x, including through an instance delay.
+- **Correctness** — Type-reference equality follows matching types
+  (§6.23, §6.22.1): array bounds and kind, anonymous struct identity and
+  size-cast result types distinguish types that compared equal, in compiled
+  code as well as the interpreter.
+- **Correctness** — `always @(q.size())` and other collection-method event
+  controls refire when the collection resizes or an element changes (§9.4.2).
 
 - **Performance** — Bytecode handles more class struct copies, indexed packed fields, dynamic
   array allocation, queue appends and package array accesses. Compiled
@@ -257,9 +326,18 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Copying a whole unpacked struct out of a class object (`v = c.s`,
   `v = c.arr[1]`, `v = c.s.inner`, `return s`) copies its queue, dynamic
   and associative array members. The target kept its old contents (§7.2.1, §7.6).
+- A whole struct assigned with `<=` to an element of a static queue, dynamic or
+  associative array of a class (`C::q[0] <= v`) is stored. It was dropped, and
+  a pattern for an element of a static dynamic array of structs with queue
+  members (`C::d[0] = '{1, '{2, 3}}`) stored wrong values (§8.9, §10.4.2).
 - A nonblocking assignment of a whole unpacked struct (`v <= w`, `c.s <= v`,
   `v <= f()`) updates its queue, dynamic and associative array members, with
   the values they had when the statement ran (§7.2.1, §10.4.2).
+- A struct argument or local named like a module variable leaves that variable's
+  queue and dynamic array members unchanged after the call (§13.5, §23.9).
+- A struct argument or local of a waiting task keeps its queue, dynamic and
+  associative array members apart from other processes. A module variable of its
+  name showed them, and two running calls of a task mixed them (§6.21, §13.3.1).
 - A struct argument of a class method, and an object's struct passed to any
   subroutine, carries its queue, dynamic and associative array members in and
   out. They arrived empty and were not copied back (§7.2.1, §13.5).
@@ -298,6 +376,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   moves. They read 0, or their array became empty (§7.4.5, §7.10.2, §10.9.1).
 - A fixed array variable pushed into a queue of arrays with a descending
   range (`int q[$][1:0]`) is no longer reversed (§7.6).
+- A whole struct or row of structs assigned below a multi-dimensional array
+  that an object holds (`c.q[0][1] = v`, `c.q[0] = '{v, w}`, `c.q[0][1] <= v`)
+  is stored. It was dropped. Such an element can also be compared, and
+  returned with its queue members (§7.2, §7.4.5, §7.10.1, §10.9.1).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
@@ -308,6 +390,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   part-select drives, as `--sdf` does (§32.4.4, §32.9).
 - Deleted queue and dynamic array elements return their struct members'
   type defaults. Member writes leave the collection empty (§7.4.6, §7.10.1).
+- A class that extends a specialization (`class D extends G#(int, 2)`) sets up
+  that specialization's static queues, dynamic and associative arrays, and
+  statics initialized by a call or `new`, before time 0. The first
+  `G#(int, 2)::q` emptied what a `D` object had stored, and a static object
+  was never built (§6.21, §8.9, §8.13, §8.25).
 - Bits of an SDF-delayed net that have drivers of their own each take the
   rise or fall delay of their own transition (§28.16, §32.4.4).
 - Static class collections of arrays (`static int q[$][$]`) keep every row
@@ -315,6 +402,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   a static collection named bare in a method prints it instead of `null`.
   Copying one member collection of arrays to another copies the rows
   (§7.4.5, §7.6, §8.9).
+- A static class collection and an object's collection of the same name in
+  another class are separate: struct elements written in the other class's
+  methods are no longer lost or stored in the static one. `foreach` over a
+  static queue in a method of a parameterized or package class visits its
+  elements, and `first`, `next` and string-queue concatenation find a static
+  collection whose name two classes declare. A package struct variable named
+  like a class keeps its queue members (§8.6, §8.9, §8.25, §23.9, §26.3).
 - UPF isolation with `-isolation_supply {}` checks the primary rails at
   the cell location, including `-location parent` (IEEE 1801 §6.48).
   Cyclic supply handle references now produce a diagnostic.
@@ -355,6 +449,61 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Static handles use the owning specialization for construction and
   member access through typedefs (§8.25). `%p` quotes string results
   from built-in methods, conditional expressions and formatting calls.
+- Streaming `{<<S{...}} = rhs` unpack now distributes the INVERSE slice
+  permutation. `reverse_slices` is self-inverse only when the slice size
+  divides the stream width exactly; with a short final partial chunk (a
+  width not a multiple of S) packing and unpacking use genuinely
+different permutations, so a 97-bit stream with `{<<7{}}` previously
+landed the unpack target equal to the pack instead of its inverse
+(§11.4.14.2/§11.4.14.3). New `Value::inverse_slices` reduces to
+`reverse_slices` in the no-remainder case.
+- Collections (fixed arrays, associative arrays, queues) whose element
+type is an untagged union stream each element as its FIRST member only
+(the remaining members are alternate views of the same storage), and an
+assoc-array union element's member write `ua[k].m = v` persists (an
+untagged UNPACKED union is now a member-spread agg element; packed
+unions stay scalar-like) (§11.4.14.1, §7.10).
+- A member of a TAGGED union can now be written with dot notation when it
+  is the current tag (`t.Byte = 8'h3C` replaces that member's payload in
+  place, tag bits unchanged); writing a member whose tag is not active is
+  a run-time error rather than a compile-time rejection (§7.3.2/§11.9).
+- `inside` over an unpacked collection whose singular ELEMENTS are
+  themselves unpacked arrays (a dynamic array or queue of fixed rows,
+  e.g. `row_t a[]` with `row_t = logic[3:0][0:1]`) now searches down to the
+  scalar-leaves, so a value inside one row matches the whole array (§11.4.13).
+- A single packed dimension is a scalar vector, not an array, so a module
+  assignment pattern for an unpacked-array typedef (`logic[3:0] qt[2] =
+  '{...}`) is no longer counted against the vector width; the count check
+  applies only to true multi-dimensional packed arrays (§10.9).
+- shortreal arithmetic and ?: results now round to f32 (single precision)
+  when an operand/arm is shortreal and no real operand is present; a real
+  operand keeps the result real (§11.3.1, §11.4.11): big + one = 16777216.0
+  but big + r1 = 16777217.0, f ? s : 16777217 = 16777216.0.
+- Streaming resize into an unpacked target LEFT-justifies a partial last
+  byte ({>>{12'habc}} into byte d[] gives ab c0, not ab 0c) and the FIRST
+  dynamic array of an unpack absorbs the spare bits, later flexible rows
+  staying empty (§11.4.14.2/.3). A with-range unpack that reaches past a
+  fixed array's declared start CONSUMES the out-of-range byte, reports a
+  bounds error, and leaves the highest entries untouched (§11.4.14.4).
+  A non-blocking assignment whose LHS is a streaming concatenation
+  ({>>{a,b,c}} <= v, {<<byte{result}} <= value) now distributes the streamed
+  bits into per-target deferred updates instead of being dropped (§11.4.14).
+- `$timeunit` and `$timeprecision` fold in constant expressions, and enum
+  built-in methods of a VARIABLE identifier are constant.
+- `--relax-tagged-member` (or `XEZIM_RELAX_TAGGED_MEMBER=1`) downgrades the
+  run-time tag-mismatch error when a tagged-union member is read or
+  dot-written out of tag to a warning, so the write takes effect (switching
+  the active member) and the run continues (§7.3.2, §11.9) — reference
+  tools report the same error as suppressible rather than aborting.
+- A whole associative-array variable used in a conditional snapshots as a
+  real Assoc aggregate and an ambiguous result clears a pre-populated
+  target's stale entries; an ambiguous conditional on a whole unpacked
+  struct honors a member's declared in-place initializer (rec_t { int a = 9;
+  ... } gives a=9) instead of a flat per-member bit merge (§11.4.11).
+- A runtime indexed part-select store (a[base +: w] / a[base -: w]) on a
+  packed vector with a negative low bound rebases the base sign-extended
+  to 32 bits, so a negative index no longer clobbers bits far out of the
+  vector or the written signal (§11.5.1).
 
 - Queue element assignments append unpacked structs at the current size.
   Copied queue arguments retain their bounds and interface queues passed by
@@ -732,6 +881,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   or through a `ref` formal (§7.4.5, §9.4.3, §13.5.2, §23.6).
 - Resolve string collection writes by the selected class property, even
   when a struct field has the same name (§6.16, §7.4).
+- A `string` member of a struct in a queue, dynamic array or
+  static array of a class takes the whole text assigned to it. The text was
+  cut or padded to the length of the member's present one (`c.q[0].s = "abc"`
+  over `"z"` stored `"c"`), as was a nonblocking write to one in any
+  associative array (§6.16, §7.2, §10.4.2).
 - Keep nested interface global clocks in their declaring scope, resolve
   constant-function fields using the local declaration, and lower fixed
   unpacked array conditionals element by element (§7.6, §11.4.11, §13.4.3,

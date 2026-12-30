@@ -2209,6 +2209,14 @@ impl<'a> BytecodeCompiler<'a> {
         } else {
             items
         };
+        // A scalar return register cannot hold a whole unpacked array.
+        if let crate::ast::types::DataType::TypeReference { name: tn, .. } = &fd.return_type
+            && let Some(table) = self.typedef_unpacked_dims
+            && self.typedef_entry(table, tn, Some(&name)).is_some_and(|(_, dims)| !dims.is_empty())
+        {
+            self.bail("unpacked_array_return");
+            return None;
+        }
         let ret_is_string = self.decl_is_string(&fd.return_type, Some(&name));
         let ret_w = if ret_is_string {
             0
@@ -2867,6 +2875,25 @@ impl<'a> BytecodeCompiler<'a> {
             return false;
         }
 
+        // §6.18: an inlined fixed array retains its typedef dimensions.
+        // Use the same register bank as an explicitly dimensioned local.
+        if decl.dimensions.is_empty()
+            && let crate::ast::types::DataType::TypeReference { name, .. } = data_type
+            && let Some(table) = self.typedef_unpacked_dims
+            && let Some((_, dims)) = self.typedef_entry(table, name, None)
+            && !dims.is_empty()
+        {
+            use crate::ast::types::UnpackedDimension as UD;
+            if dims.iter().all(|d| matches!(d, UD::Range { .. } | UD::Expression { .. })) {
+                let mut array = decl.clone();
+                array.dimensions = dims.clone();
+                return self.compile_stmt_decl_item(stmt_span, data_type, lifetime, &array);
+            }
+            if !self.method_mode {
+                self.bail("VarDecl_typedef_collection");
+                return false;
+            }
+        }
         // §6.18: a local declared through a typedef that carries
         // unpacked dims is a collection too. A queue / unsized
         // array without an initializer takes the local-collection
@@ -2921,6 +2948,16 @@ impl<'a> BytecodeCompiler<'a> {
                 && decl.dimensions.len() == 1
                 && matches!(decl.dimensions[0], UD::Queue { .. } | UD::Unsized(_))
             {
+                // §7.5, §7.10: a typedef may add an entire row. The
+                // scalar collection instructions cannot represent that row.
+                if let crate::ast::types::DataType::TypeReference { name, .. } = data_type
+                    && (self.typedef_coll_dims.contains_key(&type_name_key(name))
+                        || self.typedef_unpacked_dims.is_some_and(|table|
+                            table.get(&type_name_key(name)).is_some_and(|dims| !dims.is_empty())))
+                {
+                    self.bail("unpacked_collection_element");
+                    return false;
+                }
                 let synth = Statement::new(
                     StatementKind::VarDecl {
                         data_type: data_type.clone(),
@@ -3303,7 +3340,18 @@ impl<'a> BytecodeCompiler<'a> {
             return true;
         }
         let is_real = self.decl_is_real(data_type, None);
-        if !d.dimensions.is_empty() {
+        // §6.18: implicit dimensions belong to the element type, after
+        // any dimensions declared on the local itself.
+        let mut shape = d.dimensions.clone();
+        if let crate::ast::types::DataType::TypeReference { name, .. } = data_type
+            && let Some(table) = self.typedef_unpacked_dims
+            && let Some((_, dims)) = self.typedef_entry(
+                table, name, self.inlining_stack.last().map(String::as_str),
+            )
+        {
+            shape.extend_from_slice(dims);
+        }
+        if !shape.is_empty() {
             // A SMALL fixed-shape local array (`real row
             // [0:3]`) — the working-buffer shape every
             // interpolation helper uses — becomes one
@@ -3313,7 +3361,7 @@ impl<'a> BytecodeCompiler<'a> {
             // (queues, big or non-constant shapes) keeps the
             // AST path.
             if d.init.is_some()
-                || !self.bind_local_array(&d.name.name, &d.dimensions, data_type, is_real)
+                || !self.bind_local_array(&d.name.name, &shape, data_type, is_real)
             {
                 self.bail("Expr_Call_local_array");
                 return false;

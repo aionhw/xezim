@@ -323,6 +323,219 @@ impl Simulator {
         true
     }
 
+    /// The multi-dimensional array of unpacked structs in an object or a class
+    /// that `e` selects an element or a row of (`o.q[0][1]`, `C::q[0]`): its
+    /// storage, struct type, and number of selects and dimensions (§7.4.5).
+    fn class_struct_rows(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(String, crate::ast::types::StructUnionType, usize, usize)> {
+        let selected = match &e.kind {
+            ExprKind::Index { .. } => true,
+            ExprKind::Ident(h) => h.path.last().is_some_and(|p| !p.selects.is_empty()),
+            _ => false,
+        };
+        if self.no_class_objects()
+            || !selected
+            || !self.chain_may_name_struct_prop(e)
+            || !Self::cond_expr_is_effect_free(e, false)
+        {
+            return None;
+        }
+        let (base, selects) = Self::split_row_selects(e);
+        let name = self.expr_assoc_name(&base)?;
+        if Self::class_storage_owner(&name).is_none() && !name.contains("::")
+            || name.contains(['.', '['])
+        {
+            return None;
+        }
+        let ndims = match self.root_coll_shape(&name) {
+            Some(shape) => shape.dims.len(),
+            None => self.fixed_dims_of(&name)?.len(),
+        };
+        if ndims < 2 || selects.len() > ndims {
+            return None;
+        }
+        let su = self.queue_elem_struct(&name)?;
+        Some((name, su, selects.len(), ndims))
+    }
+
+    /// The bounds of the multi-dimensional fixed array `name`.
+    fn fixed_dims_of(&self, name: &str) -> Option<Vec<(i64, i64)>> {
+        match self.array_2d_opt(name) {
+            Some((a, b, _)) => Some(vec![a, b]),
+            None => self.array_nd_opt(name).map(|(dims, _)| dims.to_vec()),
+        }
+    }
+
+    /// The struct type of the element `e` of such an array.
+    pub(super) fn class_struct_row_elem(
+        &mut self,
+        e: &Expression,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        self.class_struct_rows(e)
+            .and_then(|(_, su, selects, ndims)| (selects == ndims).then_some(su))
+    }
+
+    /// §7.2, §7.4.5, §7.10.1, §10.9.1: a whole struct or a row of structs
+    /// assigned below a multi-dimensional array of unpacked structs that an
+    /// object holds (`o.q[0][1] = v`, `o.q[0] = '{v, w}`). The source is read
+    /// before the target changes, and stored member by member. An index
+    /// outside the array writes nothing.
+    pub(super) fn assign_class_struct_row(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
+        let Some((name, su, selects, ndims)) = self.class_struct_rows(lhs) else {
+            return false;
+        };
+        let rhs = Self::unparen(rhs);
+        if selects == ndims {
+            let held = self.hold_struct_copy(rhs, &su);
+            if let Some(path) = self.class_struct_element_path(lhs)
+                && self.class_struct_row_ready(&name, &path)
+            {
+                self.copy_unpacked_struct(&path, &held, &su);
+                self.touch_queue(&name);
+            }
+            return true;
+        }
+        if self.root_coll_shape(&name).is_none() {
+            return false;
+        }
+        let Some(row) = self.class_struct_element_path(lhs) else {
+            return false;
+        };
+        let mut rows = Vec::new();
+        let held = self.hold_struct_rows("", &row, rhs, &mut rows);
+        // A call in the source may have changed an index.
+        if held && let Some(row) = self.class_struct_element_path(lhs) {
+            for (below, source) in rows {
+                let path = format!("{row}{below}");
+                if matches!(&source, PushedRow::Collection(src) if *src == path) {
+                    continue;
+                }
+                if self.class_struct_row_ready(&name, &path) {
+                    self.store_pushed_row(&path, source);
+                } else if let PushedRow::Collection(src) = source {
+                    self.release_struct_row(&src);
+                }
+            }
+            self.touch_queue(&name);
+            return true;
+        }
+        for (_, source) in rows {
+            if let PushedRow::Collection(src) = source {
+                self.release_struct_row(&src);
+            }
+        }
+        held
+    }
+
+    /// The storage of the array `e` names, or of a row two or more selects
+    /// deep in an object (`o.q[0][1]`).
+    fn struct_array_name(&mut self, e: &Expression) -> Option<String> {
+        if let Some(name) = self.array_operand_name(e) {
+            return Some(name);
+        }
+        let (.., selects, ndims) = self.class_struct_rows(e)?;
+        (selects < ndims).then(|| self.class_struct_element_path(e))?
+    }
+
+    /// Whether `path`, an element or row of `name`, can be written. A queue
+    /// grows and an absent row is created here.
+    fn class_struct_row_ready(&mut self, name: &str, path: &str) -> bool {
+        if self.root_coll_shape(name).is_some() {
+            return self.ensure_row(path);
+        }
+        self.fixed_dims_of(name)
+            .zip(Self::path_labels(&path[name.len()..]))
+            .is_some_and(|(dims, labels)| {
+                labels.iter().zip(dims).all(|(i, (lo, hi))| (lo..=hi).contains(i))
+            })
+    }
+
+    /// Read what `rhs` gives the row `row` + `below` of a collection of arrays
+    /// of structs, as one-dimensional rows named by their selects below `row`.
+    fn hold_struct_rows(
+        &mut self,
+        below: &str,
+        row: &str,
+        rhs: &Expression,
+        out: &mut Vec<(String, PushedRow)>,
+    ) -> bool {
+        let path = format!("{row}{below}");
+        let source = match self.hold_struct_row(&path, rhs) {
+            Some(src) => Some(PushedRow::Collection(src)),
+            None => self.pushed_row_source(&path, rhs),
+        };
+        if let Some(mut source) = source {
+            // One of several rows can name another that is written first.
+            if let PushedRow::Collection(src) = &mut source
+                && !below.is_empty()
+                && !src.starts_with(STRUCT_ROW)
+                && let Some(su) = self.queue_elem_struct(&path)
+            {
+                let held = self.new_struct_row(&DataType::Struct(su.clone()), None);
+                self.copy_struct_elems(&held, src, &su);
+                *src = held;
+            }
+            out.push((below.to_string(), source));
+            return true;
+        }
+        let Some((bounds, left)) = self.coll_shape_at(&path).and_then(|(shape, depth)| {
+            match shape.dims.get(depth)? {
+                Dim::Fixed(Some(bounds)) => Some((Some(*bounds), shape.dims.len() - depth)),
+                Dim::Queue | Dim::Dyn => Some((None, 1)),
+                _ => None,
+            }
+        }) else {
+            return false;
+        };
+        let (Some(bounds), true) = (bounds, left > 1) else {
+            // §13.4.1: a call returning the array.
+            let Some(Some(src)) = self.ret_collection_operand(rhs) else {
+                return false;
+            };
+            out.push((below.to_string(), PushedRow::Collection(src)));
+            return true;
+        };
+        let labels = self.fixed_row_labels(&path, bounds);
+        let rhs = self.unpacked_pattern(rhs);
+        let items: Vec<Expression> = if let ExprKind::AssignmentPattern(items) = &rhs.kind {
+            let items = self.pattern_elems(items, &labels);
+            items.into_iter().flatten().cloned().collect()
+        } else {
+            // §7.6: the rows of an array pair by position.
+            let Some(src) = self.struct_array_name(rhs) else {
+                return false;
+            };
+            let root = src.split('[').next().unwrap_or(&src);
+            let Some(dim) = self
+                .unpacked_decl_dims_of(root)
+                .and_then(|dims| dims.get(dims.len().checked_sub(left)?).copied())
+            else {
+                return false;
+            };
+            Self::labels_in_order(dim)
+                .into_iter()
+                .map(|i| Self::index_expr(rhs, i))
+                .collect()
+        };
+        items.len() == labels.len()
+            && labels
+                .iter()
+                .zip(&items)
+                .all(|(i, item)| self.hold_struct_rows(&format!("{below}[{i}]"), row, item, out))
+    }
+
+    /// The indices of the select suffix `[1][0]`.
+    fn path_labels(suffix: &str) -> Option<Vec<i64>> {
+        suffix
+            .strip_prefix('[')?
+            .strip_suffix(']')?
+            .split("][")
+            .map(|i| i.parse().ok())
+            .collect()
+    }
+
     /// `c.m[1]` / `c.m[1][2]` (either parse shape) as the unselected member
     /// expression and its index selects, outermost first. An index may be a
     /// part-select itself (`c.m[k[3:0]]`, §7.4.5, §11.5.1). A slice of the
@@ -932,6 +1145,20 @@ impl Simulator {
     /// §7.3, tagged §7.3.2) — and both take single-signal storage instead.
     pub(super) fn spreads_member_wise(su: &crate::ast::types::StructUnionType) -> bool {
         !su.packed && !matches!(su.kind, crate::ast::types::StructUnionKind::Union)
+    }
+
+    /// Whether `su` is an unpacked struct (kept member-wise) OR an untagged
+    /// UNPACKED union (kept as one shared storage), i.e. any aggregate whose
+    /// members can be written or read individually below a collection element
+    /// (`au[k].m = v`). Tagged unions and packed aggregates (packed structs
+    /// and packed unions) are excluded — a packed aggregate is a single
+    /// scalar-like value, not a member-spread aggregate.
+    #[inline]
+    pub(super) fn is_unpacked_agg_elem(su: &crate::ast::types::StructUnionType) -> bool {
+        Self::spreads_member_wise(su)
+            || (matches!(su.kind, crate::ast::types::StructUnionKind::Union)
+                && !su.tagged
+                && !su.packed)
     }
 
     /// Whether the unpacked structs `a` and `b` have the same members — names,
@@ -4416,7 +4643,8 @@ impl Simulator {
             return self
                 .struct_elem_type(expr)
                 .or_else(|| self.class_unpacked_array_prop_of(expr).map(|(_, _, su)| su))
-                .or_else(|| self.static_fixed_array_struct_of(expr));
+                .or_else(|| self.static_fixed_array_struct_of(expr))
+                .or_else(|| self.class_struct_row_elem(expr));
         }
         // Only check plain struct-typed class properties when the leaf name can
         // actually be a struct property (so per-leaf scalar `arr[k].a` exits in O(1)).
@@ -4779,13 +5007,13 @@ impl Simulator {
         use std::borrow::Cow;
         if let Some(dt) = self.class_member_coll_type(obj_name) {
             return match self.resolve_dt_ref(dt) {
-                DataType::Struct(su) if Self::spreads_member_wise(su) => Some(Cow::Borrowed(su)),
+                DataType::Struct(su) if Self::is_unpacked_agg_elem(su) => Some(Cow::Borrowed(su)),
                 _ => None,
             };
         }
         if let Some(dt) = self.p_elem_type_ref(obj_name) {
             if let DataType::Struct(su) = self.resolve_dt_ref(dt) {
-                if Self::spreads_member_wise(su) {
+                if Self::is_unpacked_agg_elem(su) {
                     return Some(Cow::Borrowed(su));
                 }
             }
@@ -4813,7 +5041,7 @@ impl Simulator {
                             other => other.clone(),
                         };
                         if let DataType::Struct(su) = self.resolve_dt(&resolved) {
-                            if Self::spreads_member_wise(&su) {
+                            if Self::is_unpacked_agg_elem(&su) {
                                 return Some(Cow::Owned(su));
                             }
                         }
@@ -4850,7 +5078,7 @@ impl Simulator {
                                 other => other.clone(),
                             };
                             if let DataType::Struct(su) = self.resolve_dt(&resolved) {
-                                if Self::spreads_member_wise(&su) {
+                                if Self::is_unpacked_agg_elem(&su) {
                                     return Some(Cow::Owned(su));
                                 }
                             }
@@ -5591,6 +5819,104 @@ impl Simulator {
         }
     }
 
+    /// Whether `e` is statically a SHORTREAL-typed expression (§11.3.1), the
+    /// operand-kind test that decides whether a real-arithmetic RESULT is
+    /// rounded to f32 precision. Mirrors `expr_is_real_static`'s shapes; a
+    /// Number is never shortreal (an unsized real literal is `real`), and an
+    /// Ident is shortreal iff the resolved name is a shortreal declaration.
+    pub(super) fn expr_is_shortreal_static(&mut self, e: &Expression) -> bool {
+        if e.cached_width.get().is_some_and(|w| w != 64) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Number(_) => false,
+            ExprKind::Ident(h) => {
+                if h.path.len() == 1
+                    && h.root.is_none()
+                    && let Some(_) = self
+                        .local_stack
+                        .last()
+                        .and_then(|m| m.get(&h.path[0].name.name))
+                {
+                    // A block-local shortreal is stored through the same
+                    // f32-rounding write path as a signal, so its VALUE is
+                    // already shortreal-fuzzy; but we cannot tell it from a
+                    // real local here. Let a hierarchical resolve decide; if
+                    // it cannot, treat a real local as real (no rounding).
+                    return false;
+                }
+                let n = self.resolve_hier_name(h);
+                self.name_is_shortreal(&n)
+            }
+            ExprKind::Paren(x) => self.expr_is_shortreal_static(x),
+            ExprKind::Unary {
+                op: UnaryOp::Plus | UnaryOp::Minus,
+                operand,
+            } => self.expr_is_shortreal_static(operand),
+            ExprKind::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Power,
+                left,
+                right,
+            } => self.expr_is_shortreal_static(left) || self.expr_is_shortreal_static(right),
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.expr_is_shortreal_static(then_expr) || self.expr_is_shortreal_static(else_expr)
+            }
+            ExprKind::SystemCall(bx_system_call) => { let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
+                match &bx_system_call.name {
+                    name if name == "$__xz_type_cast" => args
+                        .first()
+                        .map(|a| &a.kind)
+                        .and_then(|k| match k {
+                            ExprKind::TypeLiteral(dt) => Some(dt),
+                            _ => None,
+                        })
+                        .map(|dt| super::elaborate::is_type_shortreal_resolved(dt, &self.module.typedef_types))
+                        .unwrap_or(false),
+                    name if name == "$__xz_named_cast" => args
+                        .first()
+                        .and_then(|a| self.named_cast_key(a))
+                        .and_then(|k| self.module.typedef_types.get(&k))
+                        .is_some_and(|dt| super::elaborate::is_type_shortreal_resolved(dt, &self.module.typedef_types)),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Round a real-arithmetic result to f32 when §11.3.1 makes it shortreal:
+    /// at least one operand is shortreal and none is a (non-shortreal) real
+    /// operand. `op` is the arithmetic operator and `left`/`right` its operand
+    /// expressions (|`*`/`/`| with a real or shortreal operand).
+    fn shortreal_round_result(
+        &mut self,
+        op: BinaryOp,
+        left: &Expression,
+        right: &Expression,
+        v: Value,
+    ) -> Value {
+        if !matches!(
+            op,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Power
+        ) || !v.is_real
+        {
+            return v;
+        }
+        let ls = self.expr_is_shortreal_static(left);
+        let rs = self.expr_is_shortreal_static(right);
+        let l_real_pure = self.expr_is_real_static(left) && !ls;
+        let r_real_pure = self.expr_is_real_static(right) && !rs;
+        if (ls || rs) && !l_real_pure && !r_real_pure {
+            Value::from_f64(v.to_f64() as f32 as f64)
+        } else {
+            v
+        }
+    }
+
     /// §13.4.1: `e` calls a free function declared to return a real type.
     pub(super) fn call_returns_real(&self, e: &Expression) -> bool {
         let ExprKind::Call(bx_call5) = &e.kind else {
@@ -5683,7 +6009,8 @@ impl Simulator {
         }
         let l = self.real_operand(left);
         let r = self.real_operand(right);
-        Some(Self::real_binop(op, &l, &r))
+        let r = Self::real_binop(op, &l, &r);
+        Some(self.shortreal_round_result(op, left, right, r))
     }
 
     /// `+ - *` with a REAL operand (§11.8.2), once the width probes have
@@ -5725,7 +6052,8 @@ impl Simulator {
                 Value::from_f64(v.to_f64())
             }
         };
-        Some(Self::real_binop(op, &real(l), &real(r)))
+        let r = Self::real_binop(op, &real(l), &real(r));
+        Some(self.shortreal_round_result(op, left, right, r))
     }
 
     /// `?:` with a REAL arm (§11.4.11/§11.8.2): the taken arm as a real — a
@@ -5753,21 +6081,36 @@ impl Simulator {
                 sim.real_operand(e)
             }
         };
+        // §11.4.11: if one branch is shortreal and the other is not real, the
+        // conditional RESULT is shortreal (the integral arm converts to
+        // shortreal). Round the arm value to f32 precision.
+        let ts = self.expr_is_shortreal_static(then_expr);
+        let es = self.expr_is_shortreal_static(else_expr);
+        let t_real_pure = self.expr_is_real_static(then_expr) && !ts;
+        let e_real_pure = self.expr_is_real_static(else_expr) && !es;
+        let shortreal = (ts || es) && !t_real_pure && !e_real_pure;
+        let round = |v: Value| {
+            if shortreal && v.is_real {
+                Value::from_f64(v.to_f64() as f32 as f64)
+            } else {
+                v
+            }
+        };
         Some(match c.is_nonzero() {
             Some(true) => {
                 let v = eval_arm(self, then_expr);
                 self.pop_pattern_binding_frames(frames);
-                v
+                round(v)
             }
             Some(false) => {
                 self.pop_pattern_binding_frames(frames);
-                eval_arm(self, else_expr)
+                round(eval_arm(self, else_expr))
             }
             None => {
                 let t = eval_arm(self, then_expr);
                 self.pop_pattern_binding_frames(frames);
                 let e = eval_arm(self, else_expr);
-                t.merge_unknown(&e)
+                round(t.merge_unknown(&e))
             }
         })
     }
@@ -5819,7 +6162,8 @@ impl Simulator {
             } => {
                 let l = self.real_operand(left);
                 let r = self.real_operand(right);
-                Self::real_binop(*op, &l, &r)
+                let r = Self::real_binop(*op, &l, &r);
+                self.shortreal_round_result(*op, left, right, r)
             }
             ExprKind::Unary {
                 op: UnaryOp::Minus,
@@ -6477,7 +6821,7 @@ impl Simulator {
             let root = coll.strip_suffix(&first)?.strip_suffix('.')?;
             return Some((root.to_string(), su));
         }
-        if let Some(su) = self.struct_elem_type(e) {
+        if let Some(su) = self.struct_elem_type(e).or_else(|| self.class_struct_row_elem(e)) {
             return Some((self.class_struct_element_path(e)?, su));
         }
         self.class_member_struct_elem(e)
@@ -7370,7 +7714,7 @@ impl Simulator {
     fn hold_fixed_struct_row(&mut self, elem: &str, arg: &Expression) -> Option<String> {
         let su = self.queue_elem_struct(elem)?;
         let selected = if let ExprKind::Index { expr, index } = &arg.kind
-            && let Some(coll) = self.array_operand_name(expr)
+            && let Some(coll) = self.struct_array_name(expr)
             && let Some((shape, depth)) = self.coll_shape_at(&coll)
             && depth + 2 == shape.dims.len()
             && let Dim::Fixed(Some(bounds)) = shape.dims[depth + 1]

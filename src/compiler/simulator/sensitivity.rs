@@ -2173,55 +2173,61 @@ impl Simulator {
             }
         }
         // §27.6: `gen[1].cb.v` reads the block of copy 1.
-        let Some(segs) = Self::flatten_member_path(base)
-            .or_else(|| Self::clocking_term_segs(base))
-            .or_else(|| Self::member_chain_names(base))
-        else {
-            return false;
-        };
-        let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
-        // The sampled expression can select a packed member of the clockvar.
-        // Resolve the longest block prefix and watch the full sample so
-        // writes to its fields wake dependent logic.
-        for clockvar in (1..refs.len()).rev() {
-            let Some(block) = Self::rooted_clocking_key(module, &refs[..clockvar]) else {
-                continue;
-            };
-            let member = refs[clockvar];
-            let Some(sig) = module.clocking_blocks[&block]
-                .signals
-                .iter()
-                .find(|signal| signal.name.name.rsplit('.').next() == Some(member))
-            else {
-                continue;
-            };
-            let sample = Self::clocking_mirror_name(module, &block, member);
-            // §7.4: an unpacked-array input has one sample per element.
-            match Self::clocking_array_selects(module, &Self::clocking_signal_net(sig)) {
-                None => {
-                    reads.insert(sample);
-                }
-                Some(elements) => {
-                    let mut wanted = String::new();
-                    for index in indices.iter().rev() {
-                        let Some(i) = Self::constant_array_index(index, module) else {
-                            break;
-                        };
-                        use std::fmt::Write as _;
-                        let _ = write!(wanted, "[{i}]");
+        // Try each path shape in turn: `clocking_term_segs` also matches
+        // `cb.st[1].x` (putting `[1]` into the member name `st[1]`), so
+        // fall through to `member_chain_names` when no block+signal matches.
+        for segs in [
+            Self::flatten_member_path(base),
+            Self::clocking_term_segs(base),
+            Self::member_chain_names(base),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+            // The sampled expression can select a packed member of the clockvar.
+            // Resolve the longest block prefix and watch the full sample so
+            // writes to its fields wake dependent logic.
+            for clockvar in (1..refs.len()).rev() {
+                let Some(block) = Self::rooted_clocking_key(module, &refs[..clockvar]) else {
+                    continue;
+                };
+                let member = refs[clockvar];
+                let Some(sig) = module.clocking_blocks[&block]
+                    .signals
+                    .iter()
+                    .find(|signal| signal.name.name.rsplit('.').next() == Some(member))
+                else {
+                    continue;
+                };
+                let sample = Self::clocking_mirror_name(module, &block, member);
+                // §7.4: an unpacked-array input has one sample per element.
+                match Self::clocking_array_selects(module, &Self::clocking_signal_net(sig)) {
+                    None => {
+                        reads.insert(sample);
                     }
-                    reads.extend(
-                        elements
-                            .iter()
-                            .filter(|e| wanted.starts_with(e.as_str()) || e.starts_with(&wanted))
-                            .map(|e| format!("{sample}{e}")),
-                    );
+                    Some(elements) => {
+                        let mut wanted = String::new();
+                        for index in indices.iter().rev() {
+                            let Some(i) = Self::constant_array_index(index, module) else {
+                                break;
+                            };
+                            use std::fmt::Write as _;
+                            let _ = write!(wanted, "[{i}]");
+                        }
+                        reads.extend(
+                            elements
+                                .iter()
+                                .filter(|e| wanted.starts_with(e.as_str()) || e.starts_with(&wanted))
+                                .map(|e| format!("{sample}{e}")),
+                        );
+                    }
                 }
+                for operand in operands {
+                    Self::collect_expr_reads(operand, module, reads);
+                }
+                return true;
             }
-            for operand in operands {
-                Self::collect_expr_reads(operand, module, reads);
-            }
-            return true;
         }
         false    }
 
@@ -2733,6 +2739,19 @@ impl Simulator {
                     // registered read was the elementless base and a field
                     // write never re-fired the block. A dynamic array's
                     // elements have no ids; depend on its `.size` proxy.
+                    //
+                    // §11.5.3 (#ch11): a field select on a CONSTANT-indexed
+                    // element is itself a longest static prefix — the block
+                    // is sensitive only to that field (`arr[1].f`), not to
+                    // the whole element (`arr[1].g`). Recursing into the base
+                    // would register `arr[1]`, whose `unpacked_struct_sens`
+                    // expansion pulls in every sibling member and over-wakes
+                    // the block. So when a constant index already pinned the
+                    // precise per-element field, skip the base recursion. A
+                    // VARIABLE index (`arr[i].f`) still recurses: its longest
+                    // static prefix is the whole array, and the index variable
+                    // is read inside the base.
+                    let mut already_pinned_field = false;
                     if let ExprKind::Index { expr: ib, index } = &cur.kind {
                         if let ExprKind::Ident(h) = &ib.kind {
                             let name = Self::resolve_hier_name_static(h, module);
@@ -2742,14 +2761,27 @@ impl Simulator {
                             } else if let Some(&(lo, hi, _)) = module.arrays.get(&name) {
                                 if let Some(i) = Self::constant_array_index(index, module) {
                                     if (lo..=hi).contains(&i) {
-                                        reads.insert(format!("{}[{}].{}", name, i, suffix));
+                                        let elem = format!("{}[{}]", name, i);
+                                        if module.associative_arrays.contains_key(&elem)
+                                            || module.queue_vars.contains(&elem)
+                                            || module.dynamic_arrays.contains(&elem)
+                                        {
+                                            reads.insert(format!("{elem}.size"));
+                                        } else {
+                                            reads.insert(format!("{elem}.{suffix}"));
+                                        }
+                                        already_pinned_field = true;
                                     }
                                 } else {
                                     for i in lo..=hi {
                                         reads.insert(format!("{}[{}].{}", name, i, suffix));
                                     }
                                 }
-                            } else if let Some(i) = Self::constant_array_index(index, module) {
+                            } else if let Some(i) = Self::constant_array_index(index, module)
+                                && !module.var_decl_types.contains_key(&name)
+                                && !module.packed_full_dims.contains_key(&name)
+                                && !module.packed_struct_fields.contains_key(&name)
+                            {
                                 // `gl[1].v` — a FOR-generate scope member
                                 // (§27.6) or instance-array leaf: the storage
                                 // key carries the rendered index. `gl` is
@@ -2775,13 +2807,16 @@ impl Simulator {
                                     }
                                 }
                                 reads.insert(cand);
+                                already_pinned_field = true;
                             }
                         }
                     }
                     // Non-Ident base (`(expr).member`, indexed-member, etc.) —
                     // fall back to the prior behavior of recursing into the
                     // base expression so its inner reads get registered.
-                    Self::collect_expr_reads(e, module, reads);
+                    if !already_pinned_field {
+                        Self::collect_expr_reads(e, module, reads);
+                    }
                 }
             }
             _ => {} // Number, StringLiteral, Dollar, Null, etc.
@@ -5350,6 +5385,121 @@ impl Simulator {
         changed.then_some(out)
     }
 
+    /// §9.4.2: signal names an event term must arm on for the collection
+    /// method calls it contains (`@(q.size())`, `@(q.sum() > 0)`,
+    /// `@($bits(q))`). `collect_ident_names` gathers only call arguments,
+    /// so such a term armed on an empty sensitivity and an `always` block
+    /// never refired when the collection resized or an element changed.
+    /// A resizable collection's `.size` proxy is dirtied on resize and on
+    /// element writes; a fixed array's elements are its own signals. The
+    /// caller attaches the term as `value_of`, so the wake path compares
+    /// the expression's value and an element write does not fire a
+    /// `size()` term whose value did not change.
+    fn collection_method_sens_names(&self, e: &Expression, out: &mut Vec<String>) {
+        match &e.kind {
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                self.collection_method_sens_names(inner, out)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.collection_method_sens_names(left, out);
+                self.collection_method_sens_names(right, out);
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.collection_method_sens_names(condition, out);
+                self.collection_method_sens_names(then_expr, out);
+                self.collection_method_sens_names(else_expr, out);
+            }
+            ExprKind::Concatenation(parts) => {
+                for p in parts {
+                    self.collection_method_sens_names(p, out);
+                }
+            }
+            ExprKind::Index { expr, index } => {
+                self.collection_method_sens_names(expr, out);
+                self.collection_method_sens_names(index, out);
+            }
+            ExprKind::SystemCall(sc) => {
+                // §9.4.2, §20.6.2: `@($bits(q))` changes with q's size.
+                if sc.name == "$bits" {
+                    for a in &sc.args {
+                        if let ExprKind::Ident(h) = &a.kind {
+                            self.push_collection_sens_name(h, out);
+                        }
+                    }
+                }
+                for a in &sc.args {
+                    self.collection_method_sens_names(a, out);
+                }
+            }
+            ExprKind::Call(call) => {
+                let (func, args) = (&call.func, &call.args);
+                let receiver = match &func.kind {
+                    ExprKind::Ident(h) if h.path.len() >= 2 => {
+                        let meth = &h.path.last().unwrap().name.name;
+                        (matches!(
+                            meth.as_str(),
+                            "size" | "num" | "exists" | "sum" | "product" | "and" | "or" | "xor"
+                        ) && h.path[..h.path.len() - 1]
+                            .iter()
+                            .all(|s| s.selects.is_empty()))
+                        .then(|| {
+                            let mut recv = (**h).clone();
+                            recv.path.truncate(h.path.len() - 1);
+                            recv
+                        })
+                    }
+                    ExprKind::MemberAccess(m)
+                        if matches!(
+                            m.member.name.as_str(),
+                            "size" | "num" | "exists" | "sum" | "product" | "and" | "or" | "xor"
+                        ) =>
+                    {
+                        match &m.expr.kind {
+                            ExprKind::Ident(h) => Some((**h).clone()),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(recv) = receiver {
+                    self.push_collection_sens_name(&recv, out);
+                }
+                for a in args {
+                    self.collection_method_sens_names(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn push_collection_sens_name(
+        &self,
+        hier: &HierarchicalIdentifier,
+        out: &mut Vec<String>,
+    ) {
+        let name = self.resolve_hier_name(hier).into_owned();
+        if self.module.queue_vars.contains(&name)
+            || self.module.dynamic_arrays.contains(&name)
+            || self.module.associative_arrays.contains_key(&name)
+        {
+            let proxy = format!("{name}.size");
+            if !out.contains(&proxy) {
+                out.push(proxy);
+            }
+        } else if let Some((lo, hi, _)) = self.module.arrays.get(&name) {
+            for i in *lo..=*hi {
+                let elem = format!("{name}[{i}]");
+                if !out.contains(&elem) {
+                    out.push(elem);
+                }
+            }
+        }
+    }
+
     pub(super) fn event_to_sens(&self, event: &EventControl) -> Vec<Sensitivity> {
         // §13.5.2: inside a task, an event control on a `ref` formal waits
         // on the ACTUAL (see `ref_event_control`).
@@ -5655,6 +5805,20 @@ impl Simulator {
                     let term_start = out.len();
                     let mut expanded = false;
                     let mut value_of = None;
+                    // §9.4.2: arm on the `.size` proxy (or fixed elements)
+                    // of every collection a method call in this term reads;
+                    // the non-trivial-expression block below attaches the
+                    // term as `value_of` for the value comparison.
+                    let mut coll_names = Vec::new();
+                    self.collection_method_sens_names(&ee.expr, &mut coll_names);
+                    for signal_name in coll_names {
+                        out.push(Sensitivity {
+                            signal_name,
+                            edge,
+                            iff: iff.clone(),
+                            value_of: None,
+                        });
+                    }
                     // The elements of array clocking inputs among the operands
                     // of an expression, which the loop below passes over.
                     let mut sampled: Vec<*const HierarchicalIdentifier> = Vec::new();

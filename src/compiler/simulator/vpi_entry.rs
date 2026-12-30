@@ -62,6 +62,9 @@ pub(super) mod vpi {
     pub const TIME_UNIT: c_int = 11;
     pub const TIME_PRECISION: c_int = 12;
     pub const DEF_NAME: c_int = 9;
+    pub const CELL: c_int = 51;
+    pub const CONFIG: c_int = 52;
+    pub const LIBRARY: c_int = 58;
     pub const SCALAR: c_int = 17;
     pub const VECTOR: c_int = 18;
     pub const SIGNED: c_int = 65;
@@ -1625,6 +1628,8 @@ pub(crate) extern "C" fn vpi_handle_by_name(
     scope: *mut libc::c_void,
 ) -> *mut libc::c_void {
     if name.is_null() {
+        // §36.10.1, §38.2: a failed VPI call is reported by vpi_chk_error.
+        vpi_error(vpi::ERROR, "vpi_handle_by_name: null name".into());
         return std::ptr::null_mut();
     }
     let full_name = unsafe { std::ffi::CStr::from_ptr(name) }
@@ -1632,7 +1637,7 @@ pub(crate) extern "C" fn vpi_handle_by_name(
         .trim()
         .to_string();
 
-    try_active_sim("vpi_handle_by_name", |sim| {
+    let handle = try_active_sim("vpi_handle_by_name", |sim| {
         let handle = find_by_name(sim, &full_name, scope);
         // A design without SystemVerilog sources has VHDL names only, which
         // match in any case (IEEE 1076-2008 §15.4.2) and are kept in lower case.
@@ -1645,7 +1650,16 @@ pub(crate) extern "C" fn vpi_handle_by_name(
         }
         handle
     })
-    .unwrap_or(std::ptr::null_mut())
+    .unwrap_or(std::ptr::null_mut());
+    if handle.is_null() {
+        // §36.10.1, §38.2, §38.21: no object of that name is an error the
+        // caller can retrieve with vpi_chk_error, not a silent NULL.
+        vpi_error(
+            vpi::ERROR,
+            format!("vpi_handle_by_name: no object named '{full_name}'"),
+        );
+    }
+    handle
 }
 
 fn find_by_name(
@@ -2176,6 +2190,10 @@ pub extern "C" fn vpi_get_str(
         vpi::NAME => h.name.clone(),
         vpi::FULL_NAME => h.full_name.clone(),
         vpi::DEF_NAME if h.kind == VpiKind::Module => h.def_name.clone(),
+        // §33.7: library.cell binding of a module instance.
+        vpi::LIBRARY if h.kind == VpiKind::Module => "work".to_string(),
+        vpi::CELL if h.kind == VpiKind::Module => h.def_name.clone(),
+        vpi::CONFIG if h.kind == VpiKind::Module => String::new(),
         // §38.38: the STRING spelling of the object's type, which must agree
         // with the code `vpi_get(vpiType, h)` reports. Clients print this in
         // diagnostics — cocotb logs a warning for every object whose type it
@@ -2572,6 +2590,13 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
         .unwrap_or(vpi::UNDEFINED);
     }
     let Some(h) = vpi_lookup(handle) else {
+        // §36.10.1, §38.2, §38.6: an error returns vpiUndefined and is
+        // reported by vpi_chk_error. (vpiTimeUnit/vpiTimePrecision and
+        // vpiSaveRestartID above are the NULL-handle exceptions.)
+        vpi_error(
+            vpi::ERROR,
+            format!("vpi_get({property}): null or invalid handle"),
+        );
         return vpi::UNDEFINED;
     };
     let h = h.as_ref();

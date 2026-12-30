@@ -854,7 +854,32 @@ impl Simulator {
     /// Close every file channel `raw` (MCD or FD) selects. Shared with
     /// `vpi_mcd_close`.
     pub(super) fn close_channels(&mut self, raw: i32) {
-        for k in self.resolve_output_keys(raw) {
+        // §21.3.1: active $fmonitor/$fstrobe operations on a closed
+        // descriptor are implicitly cancelled.
+        let keys = self.resolve_output_keys(raw);
+        let armed: Vec<i32> = self.fmonitors.iter().map(|m| m.5).collect();
+        let keep: Vec<bool> = armed
+            .iter()
+            .map(|fd| {
+                self.resolve_output_keys(*fd)
+                    .iter()
+                    .all(|k| !keys.contains(k))
+            })
+            .collect();
+        let mut keep = keep.iter();
+        self.fmonitors.retain(|_| *keep.next().unwrap());
+        let mut strobes = std::mem::take(&mut self.pending_strobes);
+        strobes.retain(|(tn, args, _, _)| {
+            !tn.starts_with("$fstrobe")
+                || args.first().is_none_or(|a| {
+                    let r = self.eval_expr(a).to_i64().unwrap_or(0) as i32;
+                    self.resolve_output_keys(r)
+                        .iter()
+                        .all(|k| !keys.contains(k))
+                })
+        });
+        self.pending_strobes = strobes;
+        for k in keys {
             let ku = k as u32;
             // Never close the pre-opened STDIN/STDOUT/STDERR streams.
             if ku == 0 || ku == 0x8000_0000 || ku == 0x8000_0001 || ku == 0x8000_0002 {
@@ -892,7 +917,11 @@ impl Simulator {
         // byte convention (see `sv_payload_bytes`), not the UTF-8 length
         // of the Rust string.
         let nbytes = Self::sv_payload_bytes(&payload).len() as u64;
-        self.write_channels(raw, &payload);
+        // §21.3.1: no output to a closed descriptor is allowed; report
+        // no bytes written when no channel took the payload.
+        if self.write_channels(raw, &payload) == 0 {
+            return Value::zero(32);
+        }
         Value::from_u64(nbytes, 32)
     }
 
@@ -915,9 +944,14 @@ impl Simulator {
         out
     }
 
-    /// Write `payload` to every channel `raw` (MCD or FD) selects. Shared with
-    /// `vpi_mcd_printf`.
-    pub(super) fn write_channels(&mut self, raw: i32, payload: &str) {
+    /// Write `payload` to every channel `raw` (MCD or FD) selects, and
+    /// return how many channels took it. A selected channel that is not
+    /// open (closed, or never opened) is an error (§21.3.1: no further
+    /// output to a closed descriptor is allowed): `$ferror` reports it
+    /// and a diagnostic names it once, instead of the payload vanishing
+    /// silently. Shared with `vpi_mcd_printf`.
+    pub(super) fn write_channels(&mut self, raw: i32, payload: &str) -> usize {
+        let mut written = 0usize;
         for k in self.resolve_output_keys(raw) {
             let ku = k as u32;
             if ku == 0 || ku == 0x8000_0001 {
@@ -926,12 +960,14 @@ impl Simulator {
                 self.record_output(payload.to_string());
                 self.stdout_write(payload);
                 self.clear_file_error(0x8000_0001u32 as i32);
+                written += 1;
             } else if ku == 0x8000_0002 {
                 // FD STDERR
                 let mut e = std::io::stderr();
                 let write = e.write_all(&Self::sv_payload_bytes(payload));
                 let flush = e.flush();
                 self.file_io_result(k, write.and(flush));
+                written += 1;
             } else if let Some(f) = self.file_handles.get_mut(&k) {
                 // Byte-exact (Latin-1) so `%c` round-trips every byte value
                 // through a file — see `sv_payload_bytes`.
@@ -943,11 +979,19 @@ impl Simulator {
                 };
                 self.file_writes_pending |= f.has_pending();
                 self.file_io_result(k, result);
-            } else if ku == 0x8000_0000 {
+                written += 1;
+            } else {
                 let (code, message) = BAD_FILE_DESCRIPTOR;
                 self.file_errors.insert(k, (code, message.into()));
+                self.warn_system_task_once(
+                    &format!("$fwrite-closed-{k}"),
+                    &format!(
+                        "Warning: output to file descriptor {raw:#010x} ignored: it is not open (closed or never opened; IEEE 1800 §21.3.1)"
+                    ),
+                );
             }
         }
+        written
     }
 
     /// Write out every handle's buffered output. Called wherever the files may
@@ -1538,6 +1582,126 @@ impl Simulator {
         Some((default_radix, trimmed.to_string()))
     }
 
+
+    /// §21.4: a memory file contains only whitespace, comments and numbers
+    /// in the task's radix (x, z and _ allowed in the digits). Anything
+    /// else is not a number of that radix.
+    fn mem_token_valid(digits: &str, radix: u32) -> bool {
+        !digits.is_empty()
+            && digits.chars().all(|c| {
+                c == '_'
+                    || matches!(c, 'x' | 'X' | 'z' | 'Z' | '?')
+                    || c.to_digit(radix).is_some()
+            })
+    }
+
+    fn readmem_error(&mut self, task: &str, msg: &str) {
+        let m = format!("[xezim][error] {task}: {msg} (t={})", self.time);
+        self.record_output(m.clone());
+        self.stdout_writeln(&m);
+        self.error_count += 1;
+    }
+
+    /// §21.4: the file name is a string literal, a string variable, or an
+    /// integral value holding characters — never a real. Returns true (and
+    /// reports) when the argument is statically real.
+    fn readmem_filename_is_real(&mut self, task: &str, arg: &Expression) -> bool {
+        if matches!(arg.kind, ExprKind::StringLiteral(_)) || !self.expr_is_real_static(arg) {
+            return false;
+        }
+        self.readmem_error(
+            task,
+            "filename must be a string or integral value, not a real",
+        );
+        true
+    }
+
+    /// §21.4: both comment forms may appear in a memory file. `//` runs to
+    /// the end of its line (cut by the loaders); `/* ... */` may span
+    /// lines and is replaced by a space here. A `/*` inside a `//` comment
+    /// opens nothing.
+    fn strip_mem_block_comments(content: &str) -> std::borrow::Cow<'_, str> {
+        if !content.contains("/*") {
+            return std::borrow::Cow::Borrowed(content);
+        }
+        let mut out = String::with_capacity(content.len());
+        let mut rest = content;
+        loop {
+            let block = rest.find("/*");
+            let line = rest.find("//");
+            match (block, line) {
+                (Some(b), Some(l)) if l < b => {
+                    let end = rest[l..].find('\n').map_or(rest.len(), |e| l + e);
+                    out.push_str(&rest[..end]);
+                    rest = &rest[end..];
+                }
+                (Some(b), _) => {
+                    out.push_str(&rest[..b]);
+                    out.push(' ');
+                    match rest[b + 2..].find("*/") {
+                        Some(e) => rest = &rest[b + 2 + e + 2..],
+                        None => break,
+                    }
+                }
+                (None, _) => {
+                    out.push_str(rest);
+                    break;
+                }
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// §21.4 / §21.4.2: one word of a memory file, checked against the
+    /// element type. An invalid digit, or a value out of range for an
+    /// enumerated element, is an error and no further data is read. X/Z
+    /// bits loaded into a 2-state element convert to 0.
+    fn readmem_word(
+        digits: &str,
+        radix: u32,
+        width: u32,
+        two_state: bool,
+        enum_members: Option<&[(String, u64)]>,
+    ) -> Result<Value, String> {
+        if !Self::mem_token_valid(digits, radix) {
+            let kind = match radix {
+                2 => "binary",
+                8 => "octal",
+                10 => "decimal",
+                _ => "hexadecimal",
+            };
+            return Err(format!("'{digits}' is not a {kind} number"));
+        }
+        let val = Value::from_str_radix(digits, radix, width);
+        if let Some(members) = enum_members.filter(|m| !m.is_empty())
+            && width <= 64
+        {
+            let mask = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+            let ok = !val.has_xz()
+                && val
+                    .to_u64()
+                    .is_some_and(|v| members.iter().any(|(_, mv)| v == mv & mask));
+            if !ok {
+                return Err(format!(
+                    "value '{digits}' is out of range for the enumerated element type"
+                ));
+            }
+        }
+        Ok(if two_state && val.has_xz() {
+            val.to_two_state()
+        } else {
+            val
+        })
+    }
+
+    fn memory_elem_two_state(&self, name: &str) -> bool {
+        self.module.two_state_signals.contains(name)
+            || name
+                .rsplit('.')
+                .next()
+                .is_some_and(|leaf| self.module.two_state_signals.contains(leaf))
+    }
+
     pub(super) fn read_memory_file(&mut self, args: &[Expression], default_radix: u32) -> Value {
         self.read_memory_text(args, default_radix, None)
     }
@@ -1591,6 +1755,9 @@ impl Simulator {
             (false, 10) => "$readmemd",
             (false, _) => "$readmemh",
         };
+        if text.is_none() && self.readmem_filename_is_real(task, &args[0]) {
+            return Value::zero(32);
+        }
         if let Some(mem) = self.nd_memory_target(&args[1]) {
             return self.read_nd_memory_file(args, default_radix, mem, task, text);
         }
@@ -1658,7 +1825,10 @@ impl Simulator {
             self.array_first_id.get(mem_name.as_str()).copied()
         };
         let mut assoc_changed = false;
-        for raw_line in content.lines() {
+        let content = Self::strip_mem_block_comments(&content);
+        let two_state = self.memory_elem_two_state(&mem_name);
+        let enum_members = self.declared_enum_members(&mem_name);
+        'load: for raw_line in content.lines() {
             let line = raw_line.split("//").next().unwrap_or("").trim();
             if line.is_empty() {
                 continue;
@@ -1666,8 +1836,15 @@ impl Simulator {
             for raw_tok in line.split_whitespace() {
                 if let Some(rest) = raw_tok.strip_prefix('@') {
                     let addr_hex = rest.trim_start_matches("0x").trim_start_matches("0X");
-                    if let Some(a) = Self::memory_file_address(addr_hex, key) {
-                        next_addr = Some(key_order(a, bias));
+                    match Self::memory_file_address(addr_hex, key) {
+                        Some(a) => next_addr = Some(key_order(a, bias)),
+                        None => {
+                            self.readmem_error(
+                                task,
+                                &format!("'@{rest}' is not a hexadecimal address"),
+                            );
+                            break 'load;
+                        }
                     }
                     continue;
                 }
@@ -1682,7 +1859,19 @@ impl Simulator {
                 }
                 next_addr = addr.checked_add(step);
                 if !empty_dyn && addr >= min_idx && addr <= max_idx {
-                    let val = Value::from_str_radix(&digits, radix, width);
+                    let val = match Self::readmem_word(
+                        &digits,
+                        radix,
+                        width,
+                        two_state,
+                        enum_members.as_deref(),
+                    ) {
+                        Ok(v) => v,
+                        Err(msg) => {
+                            self.readmem_error(task, &msg);
+                            break 'load;
+                        }
+                    };
                     if assoc {
                         assoc_changed |=
                             self.assoc_memory_store(&mem_name, key_order(addr, bias), val);
@@ -2107,15 +2296,25 @@ impl Simulator {
         };
         let mut loaded = 0usize;
         let mut next_addr = Some(start);
-        for raw_line in content.lines() {
+        let content = Self::strip_mem_block_comments(&content);
+        let two_state = self.memory_elem_two_state(&mem.base);
+        let enum_members = self.declared_enum_members(&mem.base);
+        'load: for raw_line in content.lines() {
             let line = raw_line.split("//").next().unwrap_or("").trim();
             for raw_tok in line.split_whitespace() {
                 if let Some(rest) = raw_tok.strip_prefix('@') {
                     let addr_hex = rest.trim_start_matches("0x").trim_start_matches("0X");
                     // A negative address is written as its 64-bit two's
                     // complement (`{:x}` of an `i64`).
-                    if let Ok(a) = u64::from_str_radix(addr_hex, 16) {
-                        next_addr = Some(a as i64);
+                    match u64::from_str_radix(addr_hex, 16) {
+                        Ok(a) => next_addr = Some(a as i64),
+                        Err(_) => {
+                            self.readmem_error(
+                                task,
+                                &format!("'@{rest}' is not a hexadecimal address"),
+                            );
+                            break 'load;
+                        }
                     }
                     continue;
                 }
@@ -2131,7 +2330,19 @@ impl Simulator {
                 next_addr = addr.checked_add(step);
                 if addr >= lo && addr <= hi {
                     let idx = mem.indices(addr);
-                    let val = Value::from_str_radix(&digits, radix, mem.width);
+                    let val = match Self::readmem_word(
+                        &digits,
+                        radix,
+                        mem.width,
+                        two_state,
+                        enum_members.as_deref(),
+                    ) {
+                        Ok(v) => v,
+                        Err(msg) => {
+                            self.readmem_error(task, &msg);
+                            break 'load;
+                        }
+                    };
                     match self.elem_cell(&mem.base, &idx) {
                         Some(id) => {
                             self.fast_signal_write_id(id, &val);

@@ -91,11 +91,23 @@ impl Simulator {
                 && let Some(idx_lists) = self.member_dim_indices(&dims)
                 && self
                     .with_formal_value_storage(expr, &dt, &dims, |sim, name| {
-                        let total: u64 = idx_lists.iter().map(|l| l.len() as u64).product();
-                        for j in 0..total {
-                            if let Some(v) =
-                                sim.get_signal_value_by_name(&format!("{name}[{j}]"))
-                            {
+                        // §10.10: the pattern storage is indexed by the
+                        // declared bounds (`AI3[1:3]` holds `[1]`..`[3]`),
+                        // so read back the declared indices in
+                        // left-to-right order, not `0..total` — the latter
+                        // missed `[0]` and dropped the last element.
+                        let mut names = vec![name.to_string()];
+                        for list in &idx_lists {
+                            let mut next = Vec::with_capacity(names.len() * list.len());
+                            for prefix in &names {
+                                for ix in list {
+                                    next.push(format!("{prefix}[{ix}]"));
+                                }
+                            }
+                            names = next;
+                        }
+                        for leaf in &names {
+                            if let Some(v) = sim.get_signal_value_by_name(leaf) {
                                 all_vals.push(v);
                             }
                         }

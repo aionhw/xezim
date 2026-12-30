@@ -8,7 +8,7 @@
 use crate::ast::expr::{AssignmentPatternItem, ExprKind, Expression, MemberAccessData};
 use crate::ast::types::{
     DataType, IntegerAtomType, IntegerVectorType, PackedDimension, Signing, StructUnionKind,
-    StructUnionType, TypeName,
+    StructUnionType, TypeName, UnpackedDimension,
 };
 use xezim_core::Value;
 
@@ -33,6 +33,16 @@ pub(crate) trait PatternTypeResolver {
     /// The self-determined type of `e`, when known: a declared variable, a
     /// typed pattern, a cast or a call.
     fn expr_type(&mut self, e: &Expression) -> Option<DataType>;
+    /// The unpacked dimensions and element type of a typedef that carries
+    /// unpacked dimensions (`typedef logic MD [][2:0];`), for §6.22.1(f)
+    /// matching: such a typedef is not a packed type, so `typedef_target`
+    /// declines it, but its array kind and bounds still distinguish it.
+    fn typedef_unpacked(
+        &mut self,
+        _name: &TypeName,
+    ) -> Option<(Vec<UnpackedDimension>, DataType)> {
+        None
+    }
 }
 
 /// The `::`-joined key of a scoped name `a::b`, written as a member-access
@@ -1392,8 +1402,31 @@ impl PlanBuilder<'_> {
         }
     }
 
+    /// §6.22.1(f): one unpacked dimension's matching signature: the array
+    /// kind, fixed bounds, queue bound, or associative index type.
+    fn unpacked_dim_sig(&mut self, d: &UnpackedDimension) -> Option<DimSig> {
+        Some(match d {
+            UnpackedDimension::Range { left, right, .. } => {
+                DimSig::Fixed(self.r.const_i64(left)?, self.r.const_i64(right)?)
+            }
+            UnpackedDimension::Expression { expr, .. } => {
+                let n = self.r.const_i64(expr)?;
+                (n > 0).then_some(DimSig::Fixed(0, n - 1))?
+            }
+            UnpackedDimension::Unsized(_) => DimSig::Dynamic,
+            UnpackedDimension::Queue { max_size, .. } => DimSig::Queue(match max_size {
+                Some(e) => Some(self.r.const_i64(e)?),
+                None => None,
+            }),
+            UnpackedDimension::Associative { data_type, .. } => DimSig::Assoc(match data_type {
+                Some(dt) => Some(Box::new(self.signature(dt)?)),
+                None => None,
+            }),
+        })
+    }
+
     fn signature(&mut self, dt: &DataType) -> Option<TypeSig> {
-        let mut dims: Vec<(i64, i64)> = Vec::new();
+        let mut dims: Vec<DimSig> = Vec::new();
         let mut owned: Option<DataType> = None;
         for _ in 0..64 {
             let cur = owned.as_ref().unwrap_or(dt);
@@ -1401,7 +1434,14 @@ impl PlanBuilder<'_> {
                 DataType::TypeReference {
                     name, dimensions, ..
                 } if dimensions.is_empty() => {
-                    owned = Some(self.r.typedef_target(name)?);
+                    if let Some((unpacked, elem)) = self.r.typedef_unpacked(name) {
+                        for d in &unpacked {
+                            dims.push(self.unpacked_dim_sig(d)?);
+                        }
+                        owned = Some(elem);
+                    } else {
+                        owned = Some(self.r.typedef_target(name)?);
+                    }
                 }
                 DataType::IntegerVector {
                     kind,
@@ -1515,7 +1555,7 @@ impl PlanBuilder<'_> {
                 // A packed array: its outer dimension, then its element.
                 other => match self.view(other)? {
                     Shape::Array { left, right, elem } => {
-                        dims.push((left, right));
+                        dims.push(DimSig::Packed(left, right));
                         owned = Some(elem);
                     }
                     _ => return None,
@@ -1603,9 +1643,44 @@ enum TypeSigLeaf {
 }
 
 #[derive(PartialEq, Eq)]
+enum DimSig {
+    Packed(i64, i64),
+    Fixed(i64, i64),
+    Dynamic,
+    Queue(Option<i64>),
+    Assoc(Option<Box<TypeSig>>),
+}
+
+#[derive(PartialEq, Eq)]
 struct TypeSig {
-    dims: Vec<(i64, i64)>,
+    dims: Vec<DimSig>,
     leaf: TypeSigLeaf,
+}
+
+/// §6.22.1 matching of `a` carrying declarator unpacked dimensions
+/// `a_dims` (left/right bounds, in declared order) against `b` likewise.
+pub(crate) fn types_match_with_unpacked(
+    a: &DataType,
+    a_dims: &[(i64, i64)],
+    b: &DataType,
+    b_dims: &[(i64, i64)],
+    r: &mut dyn PatternTypeResolver,
+) -> bool {
+    let mut builder = PlanBuilder {
+        r,
+        uncovered: false,
+    };
+    let sig = |builder: &mut PlanBuilder<'_>, dt: &DataType, dims: &[(i64, i64)]| {
+        let mut sig = builder.signature(dt)?;
+        let mut all: Vec<DimSig> = dims.iter().map(|&(l, r)| DimSig::Fixed(l, r)).collect();
+        all.append(&mut sig.dims);
+        sig.dims = all;
+        Some(sig)
+    };
+    match (sig(&mut builder, a, a_dims), sig(&mut builder, b, b_dims)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
 }
 
 pub(crate) fn keyed_type_name(

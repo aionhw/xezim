@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  An open-source SystemVerilog simulator, written in Rust.<br>
+  Xezim, formerly known as <code>sisvsim</code>, is an open-source SystemVerilog simulator written in Rust.<br>
   RTL, gate-level and UVM simulation in one command, from source to results.
 </p>
 
@@ -329,7 +329,7 @@ verified against the language standard and against a commercial reference
 simulator. Longer term, the project looks at cloud-scale and distributed
 multi-CPU simulation.
 
-The project was previously developed under the name `sisSIM`.
+The project was previously developed under the name `sisvsim`.
 
 ## Contributors
 

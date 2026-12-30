@@ -658,12 +658,20 @@ impl Simulator {
     }
 
     /// §8.9, §8.13: the specialization that class `class_name`, not
-    /// parameterized itself, extends, when it brings in static fixed arrays.
-    pub(super) fn inherited_array_spec(&self, class_name: &str) -> Option<(String, String)> {
+    /// parameterized itself, extends, when it brings in statics to set up
+    /// before they are used: collections, fixed arrays, and those whose
+    /// initializer calls a function or constructs an object.
+    pub(super) fn inherited_setup_spec(&self, class_name: &str) -> Option<(String, String)> {
         let mut cur = self.get_class_def(class_name)?.extends.as_deref();
         for _ in 0..64 {
             let cd = self.get_class_def(cur?)?;
-            if !cd.static_fixed_arrays.is_empty() && self.class_is_parameterized(&cd.name) {
+            let set_up = !cd.static_fixed_arrays.is_empty()
+                || !cd.static_collections.is_empty()
+                || cd.property_inits.iter().any(|(prop, init)| {
+                    cd.static_properties.contains(prop)
+                        && (Self::expr_contains_call(init) || Self::static_new_args(init).is_some())
+                });
+            if set_up && self.class_is_parameterized(&cd.name) {
                 return self.inherited_param_spec(class_name);
             }
             cur = cd.extends.as_deref();
@@ -1253,7 +1261,8 @@ impl Simulator {
     }
 
     /// The running method's own store of the bare collection `name`, when
-    /// that name is one of `clashing_class_colls`.
+    /// that name is one of `clashing_class_colls` and no local struct or
+    /// array of structs hides it (§23.9).
     #[cold]
     #[inline(never)]
     pub(super) fn own_clashing_coll(&self, name: &str) -> Option<String> {
@@ -1261,6 +1270,7 @@ impl Simulator {
             .contains(name)
             .then(|| self.instance_assoc_member(name))
             .flatten()
+            .filter(|_| !self.frame_struct_hides(name))
     }
 
     /// Does the static collection `member` need per-DECLARING-class storage?
@@ -2820,7 +2830,16 @@ impl Simulator {
                 if !h.path[0].selects.is_empty() && self.indexed_colls_live() {
                     return self.selected_ident_coll_name(expr);
                 }
-                self.instance_assoc_member(&h.path[0].name.name)
+                let name = &h.path[0].name.name;
+                // A conditional-aggregate result temp (`__xz_cond_aggregate_*`)
+                // holds an associative-array value; resolve it as one so a
+                // whole-collection copy clears the target's stale entries.
+                if name.starts_with("__xz_cond_aggregate")
+                    && self.module.associative_arrays.contains_key(name)
+                {
+                    return Some(name.clone());
+                }
+                self.instance_assoc_member(name)
             }
             // Flattened `obj.member` as a 2-segment hierarchical Ident.
             ExprKind::Ident(h) if h.path.len() == 2 => {

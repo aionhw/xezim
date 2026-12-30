@@ -319,3 +319,5 @@ fn successive_library_simulations_write_distinct_coverage_databases() {
     assert_eq!(original, retained);
     assert_ne!(original, later);
 }
+
+mod declaration_and_selects;

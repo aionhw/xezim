@@ -9455,6 +9455,129 @@ endmodule
             sim.case_ctl.len()
         );
     }
+
+    /// IEEE 1800-2023 §§7.2, 7.4.2, 10.3: constant-indexed nested packed-struct
+    /// member continuous assignments inside a submodule (`HierRoot::Root` on
+    /// the RHS) must compile to direct `LoadSignalRange`/`BlockingAssignRange`
+    /// pairs (never materializing a >512-bit intermediate slice) and lower to
+    /// `CombPlan::Ts`, preserving signedness and ascending range geometry.
+    #[test]
+    fn nested_packed_struct_cont_assign_fuses_and_lowers_two_state() {
+        let source = r#"
+package hp;
+  typedef struct packed { logic [31:0] value; } dw_t;
+  typedef struct packed { dw_t [7:0] dw; } ent_t;
+  typedef struct packed { ent_t [3:0] e; } out_t; // 4*8*32 = 1024 bits (>512b)
+  typedef struct packed { logic signed [15:0] s; logic [15:0] u; } pair_t;
+  typedef struct packed { pair_t [0:3] p; } asc_t;
+endpackage
+
+module regblk import hp::*; (
+  input logic clk,
+  input logic [31:0] din,
+  output out_t hw_s,
+  output logic [3:0][7:0][31:0] hw_f,
+  output logic signed [31:0] s_ext
+);
+  out_t fs_s, o_s;
+  logic [3:0][7:0][31:0] o_f;
+  asc_t a_src, a_dst;
+  for (genvar i = 0; i < 4; i++) begin : g_e
+    for (genvar j = 0; j < 8; j++) begin : g_d
+      always_ff @(posedge clk) fs_s.e[i].dw[j].value <= din ^ (i * 8 + j);
+      assign o_s.e[i].dw[j].value = fs_s.e[i].dw[j].value;
+      assign o_f[i][j] = fs_s.e[i].dw[j].value;
+    end
+  end
+  assign hw_s = o_s;
+  assign hw_f = o_f;
+  for (genvar k = 0; k < 4; k++) begin : g_a
+    assign a_dst.p[k].s = a_src.p[k].s;
+    assign a_dst.p[k].u = a_src.p[k].u;
+  end
+  always_ff @(posedge clk) begin
+    a_src.p[2].s <= -16'sd123;
+    a_src.p[2].u <= 16'hBEEF;
+  end
+  assign s_ext = a_dst.p[2].s;
+endmodule
+
+module top import hp::*; ;
+  logic clk = 0;
+  logic [31:0] din = 32'hA5A5_0000;
+  out_t o_s;
+  logic [3:0][7:0][31:0] o_f;
+  logic signed [31:0] s_ext;
+  logic [31:0] sum_s, sum_f;
+  regblk u (.clk(clk), .din(din), .hw_s(o_s), .hw_f(o_f), .s_ext(s_ext));
+  always #5 clk = ~clk;
+  initial begin
+    #12;
+    din = 32'h1234_5600;
+    #10;
+    sum_s = 0;
+    sum_f = 0;
+    for (int i = 0; i < 4; i++) begin
+      for (int j = 0; j < 8; j++) begin
+        sum_s = sum_s ^ o_s.e[i].dw[j].value;
+        sum_f = sum_f ^ o_f[i][j];
+      end
+    end
+    #1 $finish;
+  end
+endmodule
+"#;
+        let sim = crate::simulate(source, 100).expect("simulate nested packed struct");
+        assert!(sim.finished);
+        assert_eq!(sim.error_count, 0);
+        let sum_s = sim.get_signal("sum_s").and_then(Value::to_u64);
+        let sum_f = sim.get_signal("sum_f").and_then(Value::to_u64);
+        assert!(sum_s.is_some() && sum_s == sum_f, "sum_s={sum_s:?} sum_f={sum_f:?}");
+        assert_eq!(
+            sim.get_signal("s_ext").and_then(Value::to_i64),
+            Some(-123),
+            "signed nested packed-struct member must sign-extend"
+        );
+        assert_eq!(
+            sim.get_signal("u.a_dst")
+                .map(|v| (v.to_u128() >> 32) & 0xffff),
+            Some(0xBEEF),
+            "ascending packed-struct array member must preserve slot order"
+        );
+
+        let os_id = *sim.signal_name_to_id.get("u.o_s").expect("u.o_s") as u32;
+        let of_id = *sim.signal_name_to_id.get("u.o_f").expect("u.o_f") as u32;
+        let (eidx, entry) = sim
+            .comb_entries
+            .iter()
+            .enumerate()
+            .find(|(_, e)| {
+                e.cold.write_signal_ids.contains(&os_id)
+                    && e.cold.write_signal_ids.contains(&of_id)
+                    && matches!(e.item, CombItem::CompiledContAssign { .. })
+            })
+            .expect("missing amalgamated CompiledContAssign for u.o_s and u.o_f");
+        let CombItem::CompiledContAssign { compiled } = &entry.item else {
+            unreachable!()
+        };
+        assert_eq!(
+            compiled.instructions.len(),
+            128,
+            "should compile to 2 insns * (32 + 32) fields"
+        );
+        assert!(
+            compiled.instructions.iter().all(|i| matches!(
+                i,
+                super::bytecode::Insn::LoadSignalRange(_)
+                    | super::bytecode::Insn::BlockingAssignRange(_)
+            )),
+            "should contain only LoadSignalRange/BlockingAssignRange"
+        );
+        assert!(
+            matches!(sim.comb_plan.get(eidx), Some(CombPlan::Ts(_))),
+            "amalgamated nested packed-struct cont-assign must lower to CombPlan::Ts"
+        );
+    }
 }
 
 /// `Value`'s real compare for `TsInsn::FCmp` `kind` (see there).

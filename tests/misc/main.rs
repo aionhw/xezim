@@ -481,3 +481,5 @@ mod semantic_edges;
 mod return_variable_default;
 mod return_variable_scope;
 mod scoped_timing_regressions;
+mod readmem_value_checks;
+mod fmonitor_multiple_and_closed_write;

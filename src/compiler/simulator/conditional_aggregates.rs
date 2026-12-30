@@ -220,6 +220,7 @@ impl Simulator {
                     dt,
                     &[],
                     false,
+                    None,
                 ));
             }
         } else {
@@ -230,7 +231,7 @@ impl Simulator {
                 return;
             }
             let item = self.unpacked_pattern(&frozen).clone();
-            values.push(self.snapshot_aggregate_shape(&item, dt, &[], false));
+            values.push(self.snapshot_aggregate_shape(&item, dt, &[], false, None));
         }
     }
 
@@ -301,6 +302,16 @@ impl Simulator {
             if self.struct_copy_target_ref(&name).1.is_some() {
                 return true;
             }
+            // §7.4.5 / §11.4.11: a whole packed-unpacked or unpacked
+            // collection variable (`map_t mr;`, `int q[$]`) is an aggregate
+            // operand: a conditional on it takes an aggregate result, not a
+            // flat packed merge.
+            if self
+                .p_elem_type_ref(name.as_str())
+                .is_some_and(|dt| self.type_is_unpacked_collection(dt))
+            {
+                return true;
+            }
         }
         // §7.2.2, §11.4.11: an element of a class property's collection of
         // structs (`q[2]`, `this.arr[k]`, `arr[k].inner`) is a whole
@@ -313,6 +324,19 @@ impl Simulator {
             && self.chain_may_name_struct_prop(e)
             && self.struct_elem_type(e).is_some()
         {
+            return true;
+        }
+        // §7.2.2, §11.4.11: a plain unpacked struct variable, formal, local
+        // or member (`rec_t p, q;`) is a whole structure — its conditional
+        // result is an aggregate, not a packed scalar, so an ambiguous
+        // condition yields the result type's Table 7-1 member defaults.
+        // struct_storage_of takes the member-array/`<%d>.m` paths too, but
+        // the index/member match above already covered collections; reach
+        // only scalar struct variables here so a whole-struct conditional
+        // does not fall through to a flat packed merge.
+        let fnm = self.flat_member_name(e);
+        let struct_root = fnm.as_deref().is_some_and(|n0| self.struct_root_possible(n0));
+        if struct_root && self.struct_storage_of(e).is_some() {
             return true;
         }
         self.class_prop_struct_of(e).is_some()
@@ -631,7 +655,7 @@ impl Simulator {
                     e.span,
                 );
                 let dims = vec![(0..self.get_queue_size(&name) as i64).collect()];
-                return Some(self.snapshot_aggregate_shape(&ident, &dt, &dims, true));
+                return Some(self.snapshot_aggregate_shape(&ident, &dt, &dims, true, None));
             }
             // Unpacked struct functions use the existing packed transport.
             if let Some(su) = self.unpacked_struct_of(&dt) {
@@ -649,7 +673,7 @@ impl Simulator {
                     }],
                     e.span,
                 );
-                return Some(self.snapshot_aggregate_shape(&ident, &dt, &[], false));
+                return Some(self.snapshot_aggregate_shape(&ident, &dt, &[], false, None));
             }
             return None;
         }
@@ -670,7 +694,7 @@ impl Simulator {
                 } else {
                     self.member_dim_indices(&dims).unwrap_or_default()
                 };
-                return Some(self.snapshot_aggregate_shape(e, &dt, &indices, dynamic));
+                return Some(self.snapshot_aggregate_shape(e, &dt, &indices, dynamic, None));
             }
         }
         // A pattern takes its type from the assignment context. Inspect a
@@ -707,6 +731,23 @@ impl Simulator {
             .or_else(|| self.class_prop_struct_of(probe).map(DataType::Struct))
             .or_else(|| self.struct_elem_type(probe).map(DataType::Struct))
             .or_else(|| self.context_struct_type(context))?;
+        // §11.4.11: a whole associative-array variable (`map_t mr;`) is an
+        // aggregate operand. Build its Assoc snapshot (top-level keys + elem
+        // default) rather than a flat scalar, so an ambiguous conditional
+        // yields an empty default and a whole-collection copy clears stale
+        // entries. A member-array/`<%d>.m` assoc already routed through
+        // `snapshot_declared_member`; reach only whole bare assoc variables.
+        if let Some(n) = name.as_deref()
+            && self.module.associative_arrays.contains_key(n)
+            && self.flat_member_name(probe).is_some()
+        {
+            use crate::ast::types::UnpackedDimension as UD;
+            let ud = [UD::Associative {
+                data_type: None,
+                span: e.span,
+            }];
+            return Some(self.snapshot_declared_member(e, &dt, &ud, None));
+        }
         let dynamic = name
             .as_ref()
             .is_some_and(|n| self.has_dynamic_array(n));
@@ -744,7 +785,7 @@ impl Simulator {
         {
             dims = d.into_iter().map(|(l, r)| (l..=r).collect()).collect();
         }
-        Some(self.snapshot_aggregate_shape(e, &dt, &dims, dynamic))
+        Some(self.snapshot_aggregate_shape(e, &dt, &dims, dynamic, None))
     }
 
     /// The unpacked struct type `context` gives an operand whose own
@@ -778,6 +819,7 @@ impl Simulator {
         dt: &DataType,
         dims: &[Vec<i64>],
         dynamic: bool,
+        init: Option<&Expression>,
     ) -> AggregateValue {
         let kind = if let Some(indices) = dims.first() {
             let pattern = if let ExprKind::AssignmentPattern(items) = &e.kind {
@@ -792,7 +834,7 @@ impl Simulator {
                     None => Some(Self::index_expr(e, *idx)),
                 };
                 if let Some(elem) = elem {
-                    values.push(self.snapshot_aggregate_shape(&elem, dt, &dims[1..], false));
+                    values.push(self.snapshot_aggregate_shape(&elem, dt, &dims[1..], false, init));
                 }
             }
             AggregateKind::Array {
@@ -821,6 +863,7 @@ impl Simulator {
                                 &child,
                                 &member.data_type,
                                 &decl.dimensions,
+                                decl.init.as_ref(),
                             ),
                         ));
                     }
@@ -857,7 +900,23 @@ impl Simulator {
                     value
                 }
             };
-            let default = if matches!(
+            // §7.4.5 Table 7-1: a struct member with a declared in-place
+            // initializer (e.g. `int a = 9`) carries that value as its default,
+            // so an ambiguous conditional on the enclosing struct resolves to
+            // that member default rather than the plain type default.
+            let mut initialized = |init: &Expression| {
+                let w = value.width.max(1);
+                let raw = self.eval_expr_typed(init, w, false);
+                let two_state = super::elaborate::is_type_two_state_resolved(
+                    &resolved,
+                    &self.module.typedef_types,
+                );
+                let is_real = value.is_real;
+                let signed = self.type_is_signed_concrete(&resolved);
+                self.fit_local_decl_init(raw, w, &resolved, two_state, is_real, signed)
+            };
+            let default = if let Some(init) = init { initialized(init) }
+            else if matches!(
                 &resolved,
                 DataType::Simple {
                     kind: crate::ast::types::SimpleType::String,
@@ -894,6 +953,7 @@ impl Simulator {
         expr: &Expression,
         dt: &DataType,
         dims: &[crate::ast::types::UnpackedDimension],
+        init: Option<&Expression>,
     ) -> AggregateValue {
         use crate::ast::types::UnpackedDimension as UD;
         if matches!(
@@ -951,7 +1011,7 @@ impl Simulator {
                             }],
                             expr.span,
                         );
-                        (key, self.snapshot_declared_member(&leaf, dt, &dims[1..]))
+                        (key, self.snapshot_declared_member(&leaf, dt, &dims[1..], init))
                     })
                     .collect();
                 return AggregateValue {
@@ -965,7 +1025,7 @@ impl Simulator {
             }
             let mut indices = vec![(0..self.get_queue_size(&name) as i64).collect()];
             indices.extend(self.member_dim_indices(&dims[1..]).unwrap_or_default());
-            return self.snapshot_aggregate_shape(expr, dt, &indices, true);
+            return self.snapshot_aggregate_shape(expr, dt, &indices, true, init);
         }
         // §10.9.1: a pattern for a queue or dynamic array member has one
         // element per item.
@@ -974,10 +1034,10 @@ impl Simulator {
         {
             let mut indices = vec![(0..self.pattern_ordered(items).len() as i64).collect()];
             indices.extend(self.member_dim_indices(&dims[1..]).unwrap_or_default());
-            return self.snapshot_aggregate_shape(Self::unparen(expr), dt, &indices, true);
+            return self.snapshot_aggregate_shape(Self::unparen(expr), dt, &indices, true, init);
         }
         let indices = self.member_dim_indices(dims).unwrap_or_default();
-        self.snapshot_aggregate_shape(expr, dt, &indices, false)
+        self.snapshot_aggregate_shape(expr, dt, &indices, false, init)
     }
 
     /// The pattern of the typed pattern `e`, `T'{...}`, when `T` is not

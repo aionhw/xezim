@@ -245,7 +245,7 @@ endmodule
 }
 
 #[test]
-fn union_syntax_type_and_tagged_write_rejections() {
+fn union_syntax_type_rejections() {
     for body in [
         "typedef union packed { bit [7:0] a; bit [15:0] b; } u_t; u_t u;",
         "module sub #(parameter W=8); typedef union packed { logic [W-1:0] a; logic [15:0] b; } u_t; endmodule module top; sub #(8) s(); endmodule",
@@ -260,9 +260,6 @@ fn union_syntax_type_and_tagged_write_rejections() {
         "typedef union { event e; int i; } u_t; u_t u;",
         "typedef struct { string s; } s_t; typedef union { s_t a; int i; } u_t; u_t u;",
         "typedef union tagged packed { void A; string B; } u_t; u_t u;",
-        "typedef union tagged { void Inv; int Val; } u_t; u_t u; initial u.Val = 5;",
-        "typedef union tagged { void Inv; int Val; } u_t; u_t u; initial u.Val <= 5;",
-        "typedef union tagged { void Inv; int Val; } u_t; u_t u; assign u.Val = 5;",
     ] {
         let src = if body.contains("module top;") {
             body.to_string()
@@ -292,4 +289,114 @@ endmodule
     .expect("simulation runs to report runtime error");
     assert!(sim.error_count > 0);
     assert!(sim.saw_fatal);
+}
+
+/// IEEE 1800-2023 §11.9: dot-writing a tagged-union member is legal at
+/// compile time; it is a run-time error only when the current tag does not
+/// match the member (mirrors the inactive-member read test above).
+#[test]
+fn tagged_union_inactive_member_write_sets_fatal_and_error() {
+    let sim = simulate(
+        r#"
+module top;
+  typedef union tagged { void Inv; int Val; } u_t;
+  u_t u;
+  initial begin
+    u = tagged Inv;
+    u.Val = 5;
+  end
+endmodule
+"#,
+        10,
+    )
+    .expect("simulation runs to report runtime error");
+    assert!(sim.error_count > 0);
+    assert!(sim.saw_fatal);
+}
+
+/// IEEE 1800-2023 §11.9 non-blocking write to a tagged-union member is also
+/// a run-time tag-check, not a compile rejection.
+#[test]
+fn tagged_union_inactive_member_nba_write_sets_fatal_and_error() {
+    let sim = simulate(
+        r#"
+module top;
+  typedef union tagged { void Inv; int Val; } u_t;
+  u_t u;
+  initial begin
+    u = tagged Inv;
+    u.Val <= 5;
+  end
+endmodule
+"#,
+        10,
+    )
+    .expect("simulation runs to report runtime error");
+    assert!(sim.error_count > 0);
+    assert!(sim.saw_fatal);
+}
+
+const RELAX_TAGGED_SV: &str = r#"
+module top;
+  typedef union tagged { void Inv; int Val; } u_t;
+  u_t u;
+  int r;
+  initial begin
+    u.Val = 5;
+    r = u.Val;
+    $display("RELAXED_END r=%0d", r);
+  end
+endmodule
+"#;
+
+/// Runs the design through the real CLI with the given extra switches and
+/// env vars. Returns (exit_status, combined stdout+stderr).
+fn run_cli_relaxed(switches: &[&str], envs: &[(&str, &str)]) -> (bool, String) {
+    let dir = std::env::temp_dir().join(format!("xezim_relax_tagged_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tb = dir.join("tb.sv");
+    std::fs::write(&tb, RELAX_TAGGED_SV).unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"));
+    cmd.current_dir(&dir)
+        .env_remove("XEZIM_RELAX_TAGGED_MEMBER")
+        .envs(envs.iter().copied())
+        .args(switches)
+        .arg("--simulate")
+        .arg("-s")
+        .arg("top")
+        .arg("--no-cache")
+        .arg("tb.sv");
+    let out = cmd.output().expect("run xezim");
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    (out.status.success(), text)
+}
+
+/// IEEE 1800-2023 §7.3.2/§11.9: the run-time tag-mismatch error is
+/// a run-time error (not a compile rejection). `--relax-tagged-member`
+/// (and its XEZIM_RELAX_TAGGED_MEMBER=1 spelling) downgrade it to a
+/// non-fatal warning so such designs run.
+#[test]
+fn relax_tagged_member_downgrades_inactive_write_to_warning() {
+    // Default: the run-time error makes the run fail (fatal).
+    let (ok, text) = run_cli_relaxed(&[], &[]);
+    assert!(!ok, "expected fatal exit without the relax switch: {text}");
+    assert!(
+        text.contains("Write to inactive tagged union member"),
+        "missing runtime error: {text}"
+    );
+
+    // Flag: the error is downgraded to a warning and the run completes.
+    let (ok, text) = run_cli_relaxed(&["--relax-tagged-member"], &[]);
+    assert!(ok, "expected success with --relax-tagged-member: {text}");
+    assert!(
+        text.contains("Write to inactive tagged union member"),
+        "warning should still be emitted: {text}"
+    );
+    assert!(text.contains("RELAXED_END r=5"), "{text}");
+
+    // Environment spelling is the same opt-in as the flag.
+    let (ok, text) = run_cli_relaxed(&[], &[("XEZIM_RELAX_TAGGED_MEMBER", "1")]);
+    assert!(ok, "expected success with XEZIM_RELAX_TAGGED_MEMBER=1: {text}");
+    assert!(text.contains("RELAXED_END r=5"), "{text}");
 }

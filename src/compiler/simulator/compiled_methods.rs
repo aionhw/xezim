@@ -2825,8 +2825,12 @@ impl Simulator {
             for port in ports {
                 // An unpacked formal (`input bit [7:0] data[]`) is a whole
                 // array; its packed type alone passed the scalar gate below,
-                // so the register held no elements and `data[0]` read 0.
-                if !port.dimensions.is_empty() {
+                // so the register held no elements and `data[0]` read 0. So is
+                // a formal of a typedef of such an array (§6.18).
+                if !port.dimensions.is_empty()
+                    || (self.named_type_unpacked_dims(&port.data_type))
+                        .is_some_and(|dims| !dims.is_empty())
+                {
                     trace_decline("formal_unpacked");
                     self.compiled_method_skip.insert((cid, mid, spec_id));
                     return None;
@@ -4407,6 +4411,10 @@ impl Simulator {
                         &self.module.arrays,
                         &self.widths,
                     );
+                    // §7.4.1: the same declared labels and packed strides
+                    // govern signal stores in methods and processes.
+                    compiler.set_packed_elem_widths(&self.module.packed_signal_elem_widths);
+                    compiler.set_packed_full_dims(&self.module.packed_full_dims);
                     compiler.set_array_first_id(&self.array_first_id);
                     compiler.set_array_nd_first_id(&self.array_nd_first_id);
                     compiler.set_unpacked_structs(&self.unpacked_struct_leaves);

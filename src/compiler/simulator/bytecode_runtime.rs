@@ -305,6 +305,7 @@ Insn::Replicate(d, s, n) => {
         // of the operands." `{1{x}}` is still a concatenation, so it
         // must not hand the operand's sign flag through.
         let mut result = val;
+        result.is_fill = false;
         result.is_signed = false;
         $r[*d as usize] = result;
     } else {
@@ -843,9 +844,6 @@ impl Simulator {
                 }
                 Insn::LoadArrayElem(b_load_array_elem) => {
     let (dest, array_name, idx_reg) = (&b_load_array_elem.dest, &b_load_array_elem.array, &b_load_array_elem.index_reg);
-                    // Direct compute via array_first_id — no format!() / no
-                    // HashMap miss on cell access. Parallel-path equivalent
-                    // of the sequential array_elem_ids cache.
                     // §7.4.6 / §11.5.1: an UNKNOWN index reads x, NOT element 0.
                     // `to_u64()` returns None for an x/z value, and the old
                     // `unwrap_or(0)` silently read arr[0] — an AES S-box
@@ -2696,7 +2694,7 @@ impl Simulator {
                 }
                 let idx_val = self.vm_regs[*idx_reg as usize].clone();
                 let store: Option<String> = if let Some(name) = member.strip_prefix("\0static:") {
-                    Some(self.spec_static_coll_key(name).into_owned())
+                    Some(self.own_static_coll_store(name))
                 } else if let Some(name) = member.strip_prefix("\0pkg:") {
                     Some(name.to_owned())
                 }else if let Some(bare_name) =
@@ -3206,7 +3204,7 @@ impl Simulator {
             // arm's exact conversion so ForeachNext can only move it.
             Insn::ForeachKeys(b_foreach_keys) => {let (slot, handle_reg, member) = (&b_foreach_keys.slot, &b_foreach_keys.handle_reg, &b_foreach_keys.member);
                 let store: Option<String> = if let Some(name)=member.strip_prefix("\0static:") {
-                    Some(self.spec_static_coll_key(name).into_owned())
+                    Some(self.own_static_coll_store(name))
                 } else if let Some(name)=member.strip_prefix("\0pkg:") {Some(name.to_owned())} else if let Some(bare_name) =
                     Self::split_local_coll_marker(member)
                 {
@@ -4374,6 +4372,7 @@ impl Simulator {
                         // must not hand the operand's sign flag through.
                         let v = self.vm_regs[s].clone();
                         let mut result = v;
+                        result.is_fill = false;
                         result.is_signed = false;
                         self.vm_regs[d] = result;
                     } else {
@@ -5613,13 +5612,6 @@ impl Simulator {
                     }
                 }
                 Insn::LoadArrayElem(b_load_array_elem2) => {let (dest, array_name, idx_reg) = (&b_load_array_elem2.dest, &b_load_array_elem2.array, &b_load_array_elem2.index_reg);
-                    // Use the dense array_elem_ids Vec cache — eliminates
-                    // the per-call `format!("{}[{}]", name, idx)` allocation
-                    // and HashMap lookup, which alone cost ~500ns/call and
-                    // dominated c910's per-cycle bytecode execution
-                    // (thousands of array reads per clock). The cache is
-                    // populated lazily by `get_array_elem_id` on first
-                    // miss; subsequent calls are a Vec index away.
                     // §7.4.6 / §11.5.1: an UNKNOWN index reads x, NOT element 0.
                     // `to_u64()` returns None for an x/z value, and the old
                     // `unwrap_or(0)` silently read arr[0] — an AES S-box

@@ -236,6 +236,13 @@ impl<'a> BytecodeCompiler<'a> {
         {
             self.emit(Insn::SetSigned(result));
         }
+        // §11.5.1: invalid bits of a two-state select read as zero,
+        // including the missing portion of a partially valid range.
+        let result = if matches!(expr.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_)) {
+            self.two_state_select_value(expr, result)
+        } else {
+            result
+        };
         let propagates = matches!(
             expr.kind,
             ExprKind::Binary { .. }
@@ -921,6 +928,25 @@ impl<'a> BytecodeCompiler<'a> {
                 Some(dest)
             }
             ExprKind::Binary { op, left, right } => {
+                // §6.23: a type-reference comparison is matching types
+                // (§6.22.1), not a value comparison; the compiled
+                // `$__xz_type_op` placeholder is constant 0, so both sides
+                // compared equal. Route it to the interpreter.
+                let is_type_op = |e: &Expression| {
+                    matches!(&e.kind, ExprKind::SystemCall(c) if c.name == "$__xz_type_op")
+                };
+                if matches!(
+                    op,
+                    BinaryOp::Eq | BinaryOp::Neq | BinaryOp::CaseEq | BinaryOp::CaseNeq
+                ) && is_type_op(left)
+                    && is_type_op(right)
+                {
+                    if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "type_op_eq") {
+                        return Some(r);
+                    }
+                    self.bail("type_op_eq");
+                    return None;
+                }
                 // §11.4.7: `&&` / `||` / `->` do not evaluate the right operand
                 // once the left decides the result. Matters whenever it has an
                 // effect (`h != null && h.f()` must not call through null;
@@ -2361,6 +2387,11 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let idx = self.compile_expr(index, 0)?;
                 let idx = match sel_dim {
+                    Some(d) if d.0.min(d.1) < 0 && self.lrm_self_width(index) > 32 => {
+                        // §7.4.1: a wide signed index requires a signed
+                        // label offset of the same width.
+                        self.emit_packed_elem_offset(Some(d), index, idx, 1)
+                    }
                     Some(d) => {
                         let idx = self.widen_part_select_base(index, idx);
                         self.emit_packed_slot_index(Some(d), idx)
@@ -3354,6 +3385,13 @@ impl<'a> BytecodeCompiler<'a> {
                     // §6.24.1, §6.12.1: `longint'(r)` rounds a real operand.
                     self.emit_real_to_int_fit(r, inner, w);
                     self.emit(Insn::Resize(r, w));
+                    // §5.7.1: a one-bit cast gives the operand a fixed
+                    // width even if it came from an unbased fill literal.
+                    let r = if w == 1 {
+                        let fixed = self.alloc_reg();
+                        self.emit(Insn::Replicate(fixed, r, 1));
+                        fixed
+                    } else { r };
                     // §6.24.1: the cast value is what a variable of the
                     // target type holds, so a 2-state target (`int'`,
                     // `bit [7:0]'`) maps x/z bits to 0.
@@ -3580,6 +3618,32 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     Some(r)
                 }
+                // §18.13.1, §18.13.2: see `urandom_rhs`. Anywhere but the
+                // whole right side of an assignment, and with a seed argument,
+                // an argument with a call, a select, a write or a
+                // hierarchical name, or inside an inlined body, the call
+                // keeps the statement on the interpreter, as before.
+                "$urandom" | "$urandom_range"
+                    if self.urandom_rhs == expr as *const Expression as usize
+                        && !self.allow_ast_fallback
+                        && self.inlining_stack.is_empty()
+                        && if name == "$urandom" {
+                            args.is_empty()
+                        } else {
+                            (1..=2).contains(&args.len())
+                        }
+                        && args.iter().all(Self::urandom_arg_plain) =>
+                {
+                    let saved = (self.allow_ast_fallback, self.allow_expr_fallback);
+                    self.allow_ast_fallback = true;
+                    self.allow_expr_fallback = true;
+                    let r = self.emit_expr_fallback(expr, ctx_width, "urandom");
+                    (self.allow_ast_fallback, self.allow_expr_fallback) = saved;
+                    if r.is_none() {
+                        self.bail("SystemCall_other");
+                    }
+                    r
+                }
                 other => {
                     let _ = other;
                     if std::env::var_os("XEZIM_PROBE_SYSCALL").is_some() {
@@ -3747,6 +3811,35 @@ impl<'a> BytecodeCompiler<'a> {
                         return Some(dest);
                     }
                 }
+                // §7.2, §7.4.2: `s.e[1].dw[0].value` with constant indices
+                // is one static range of `s`, as `compile_packed_member_read`
+                // reads a plain member path. Checked before
+                // `compile_indexed_packed_member` so nested constant-indexed
+                // packed-struct member reads fuse directly to `LoadSignalRange`
+                // instead of materializing an oversized intermediate slice.
+                // §7.2.1: the member keeps its declared type's sign (the
+                // element selects on the way only pick the element), so the
+                // read compiles only when that type is known.
+                if let Some((base_id, key, path, off, w)) =
+                    self.packed_const_member_path_target(expr)
+                    && let Some(signed) = self.packed_member_signed(
+                        &key,
+                        &path
+                            .split('.')
+                            .map(|seg| seg.split('[').next().unwrap_or(seg))
+                            .collect::<Vec<_>>()
+                            .join("."),
+                    )
+                {
+                    let root = self.alloc_reg();
+                    self.emit(Insn::LoadSignal(root, as_sig_id(base_id)));
+                    let dest = self.alloc_reg();
+                    self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, root, off + w - 1, off)));
+                    if signed {
+                        self.emit(Insn::SetSigned(dest));
+                    }
+                    return Some(dest);
+                }
                 let member_start = self.insns.len();
                 let member_reg = self.next_reg;
                 if let Some(dest) = self.compile_indexed_packed_member(base, &member.name) {
@@ -3836,32 +3929,6 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::LoadConst(r, Box::new(v)));
                         return Some(r);
                     }
-                }
-                // §7.2, §7.4.2: `s.e[1].dw[0].value` with constant indices
-                // is one static range of `s`, as `compile_packed_member_read`
-                // reads a plain member path.
-                // §7.2.1: the member keeps its declared type's sign (the
-                // element selects on the way only pick the element), so the
-                // read compiles only when that type is known.
-                if let Some((base_id, key, path, off, w)) =
-                    self.packed_const_member_path_target(expr)
-                    && let Some(signed) = self.packed_member_signed(
-                        &key,
-                        &path
-                            .split('.')
-                            .map(|seg| seg.split('[').next().unwrap_or(seg))
-                            .collect::<Vec<_>>()
-                            .join("."),
-                    )
-                {
-                    let root = self.alloc_reg();
-                    self.emit(Insn::LoadSignal(root, as_sig_id(base_id)));
-                    let dest = self.alloc_reg();
-                    self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, root, off + w - 1, off)));
-                    if signed {
-                        self.emit(Insn::SetSigned(dest));
-                    }
-                    return Some(dest);
                 }
                 let start = self.insns.len();
                 let reg = self.next_reg;
@@ -4084,6 +4151,15 @@ impl<'a> BytecodeCompiler<'a> {
                     } else {
                         store_reg
                     };
+                    // §11.3.6: an assignment whose target is a concatenation
+                    // returns an UNSIGNED value as wide as the sum of the
+                    // target widths — even when every target is signed,
+                    // independently of the RHS signedness (`({a,b}=8'shff)` on
+                    // signed 3-bit `a`/5-bit `b` returns 255, not -1). Mark
+                    // the result unsigned; the store already executed.
+                    if matches!(lvalue.kind, ExprKind::Concatenation(_)) {
+                        self.emit(Insn::ClearSigned(out));
+                    }
                     if ctx_width > 0 && ctx_width > width && !self.lvalue_is_real(lvalue) {
                         // Resize is in-place (`Resize(dst, w)` reads+rewrites
                         // `dst`); when `out` is the lvalue's own live register
@@ -5542,6 +5618,40 @@ impl crate::compiler::elaborate::ParamLookup for InstanceParams<'_> {
             }
         }
         out
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    /// An argument of `$urandom_range` that the interpreter can evaluate on
+    /// its own each time the call runs: literals and names of one part
+    /// without selects, combined by operators, with no call, assignment or
+    /// increment. A hierarchical name (`blk.v`, `top.blk.v`) may reach a
+    /// static variable the loop holds in a register (`load_static_cells`),
+    /// whose cell the interpreter would read before the loop writes it
+    /// back (§6.21, §23.6); the fallback hands the interpreter only the
+    /// names it finds as written.
+    fn urandom_arg_plain(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(_) => true,
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && !h.module_scoped
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && !h.path[0].scoped
+            }
+            ExprKind::Paren(inner) => Self::urandom_arg_plain(inner),
+            ExprKind::Unary { op, operand } => {
+                !matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PreDecr | UnaryOp::PostIncr | UnaryOp::PostDecr
+                ) && Self::urandom_arg_plain(operand)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::urandom_arg_plain(left) && Self::urandom_arg_plain(right)
+            }
+            _ => false,
+        }
     }
 }
 

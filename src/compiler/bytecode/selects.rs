@@ -1085,13 +1085,21 @@ impl<'a> BytecodeCompiler<'a> {
         if base_lo == 0 {
             return idx_reg;
         }
+        // §7.4.1: a signed negative label must stay negative against the
+        // (32-bit) low-bound constant. `compile_expr` yields a narrow signed
+        // index; widening it sign-extends so `i - R` lands on the physical
+        // bit (e.g. `s[base+:9]` at base=-10 on `[81:-15]` strikes bits
+        // 5..13, not 517..525 from reading the narrow index unsigned).
+        let wide = self.alloc_reg();
+        self.emit(Insn::MoveResize(wide, idx_reg, 32));
         let base_reg = self.alloc_reg();
         self.emit(Insn::LoadConst(
             base_reg,
             Box::new(Value::from_u64(base_lo as u64, 32)),
         ));
         let adj = self.alloc_reg();
-        self.emit(Insn::Sub(adj, idx_reg, base_reg));
+        self.emit(Insn::Sub(adj, wide, base_reg));
+        self.emit(Insn::SetSigned(adj));
         adj
     }
 
