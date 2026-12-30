@@ -1154,6 +1154,7 @@ impl Simulator {
                         // §18.5.3: `default :/ w` items as explicit ranges.
                         self.expand_dist_defaults(handle, &mut con.items);
                         self.scope_constraint_items(handle, &cname, &mut con.items);
+                        self.normalize_super_constraint_items(&class_name, &mut con.items);
                         // §18.5.9: an item that reads a rand variable of an
                         // enclosing object of this call through a handle
                         // back to it (`item.addr`) constrains that object's
@@ -1195,6 +1196,16 @@ impl Simulator {
         // §18.7 — inline `randomize() with { … }` constraints join the class's
         // constraint set for THIS call (and are solved last, so they win the
         // fixpoint's final word on any variable they pin).
+        // §8.15/§18.7: `super.member` in the inline block is the object's
+        // inherited member (see `normalize_super_constraint_items`); the
+        // passes below also walk `inline` on its own, so normalize the
+        // slice they see as well as the copy pushed here.
+        let inline_owned: Option<Vec<ConstraintItem>> = (!inline.is_empty()).then(|| {
+            let mut items = inline.to_vec();
+            self.normalize_super_constraint_items(&class_name, &mut items);
+            items
+        });
+        let inline: &[ConstraintItem] = inline_owned.as_deref().unwrap_or(inline);
         if !inline.is_empty() {
             constraints.push(ClassConstraint {
                 is_static: false,

@@ -131,6 +131,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   control is resensitized to that control by `resume()` (§9.7); a
   trigger or edge during suspension no longer advances it past the wait.
   Regenerate older checkpoints to use the new suspended-process state.
+- **Randomization** — `super.member` in a class or inline constraint now
+  names the inherited random variable, so `randomize() with {super.x < 5}`
+  solves like the plain and `this.` spellings (§8.15, §18.7).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
