@@ -6324,6 +6324,7 @@ impl Simulator {
         }
         self.queue_key_scratch = size_key;
         let (shape, rows) = self.member_rows_save(name, &signals);
+        let cells = self.member_cells_save(name);
         let save = if take {
             QueueLocalSave {
                 signals,
@@ -6337,6 +6338,7 @@ impl Simulator {
                 assoc_table: class_metadata!(self.assoc_tables, remove(name)),
                 shape,
                 rows,
+                cells,
             }
         } else {
             QueueLocalSave {
@@ -6351,6 +6353,7 @@ impl Simulator {
                 assoc_table: self.assoc_tables.get(name).cloned(),
                 shape,
                 rows,
+                cells,
             }
         };
         let mut key = self.queue_name_pool.pop().unwrap_or_default();
@@ -6385,6 +6388,49 @@ impl Simulator {
             })
             .collect();
         (Some(shape), rows)
+    }
+
+    /// The first signal-table cell of the module variable's struct member
+    /// `name` (`v.q`) and its highest index: the elaborator gives such a queue
+    /// or dynamic array cells for its first elements.
+    fn member_cells(&self, name: &str) -> Option<(usize, u64)> {
+        if !name.contains('.') || !self.has_dynamic_array(name) {
+            return None;
+        }
+        match self.array_first_id.get(name) {
+            Some(&(first, 0, hi)) if !is_packed_id(first) && hi >= 0 => Some((first, hi as u64)),
+            _ => None,
+        }
+    }
+
+    /// §7.2, §13.5: the elements `save_queue_local` keeps for a struct member
+    /// whose elements are in the signal table.
+    fn member_cells_save(&self, name: &str) -> Option<Vec<Value>> {
+        let (first, hi) = self.member_cells(name)?;
+        let n = self.get_queue_size(name).min(hi + 1) as usize;
+        Some(self.signal_table[first..first + n].to_vec())
+    }
+
+    /// Put back what `member_cells_save` kept. `used` is the callee's size: its
+    /// further elements are emptied.
+    fn restore_member_cells(&mut self, name: &str, cells: Vec<Value>, used: u64, size: Value) {
+        let Some(&(first, _, hi)) = self.array_first_id.get(name) else {
+            return;
+        };
+        let kept = cells.len();
+        for (i, v) in cells.into_iter().enumerate() {
+            self.store_named_cell(first + i, v);
+        }
+        for i in kept..used.min(hi as u64 + 1) as usize {
+            let id = first + i;
+            let v = Value::zero(self.signal_widths[id].max(1));
+            self.store_named_cell(id, v);
+        }
+        let size_key = Self::name_with_suffix(name, ".size");
+        let size_id = self.signal_name_to_id.get(size_key.as_str()).copied();
+        if let Some(id) = size_id {
+            self.store_named_cell(id, size);
+        }
     }
 
     /// Put back what `member_rows_save` kept, in place of the callee's.
@@ -6560,6 +6606,7 @@ impl Simulator {
             if self.has_coll_rows && name.contains('.') {
                 self.drop_seq_rows(&name);
             }
+            let used = if save.cells.is_some() { self.get_queue_size(&name) } else { 0 };
             for k in self.sig_elem_keys(&name) {
                 self.sig_remove(&k);
             }
@@ -6581,9 +6628,17 @@ impl Simulator {
                 assoc_table,
                 shape,
                 rows,
+                cells,
             } = save;
             if self.has_coll_rows && name.contains('.') {
                 self.restore_member_rows(&name, shape, rows);
+            }
+            if let Some(cells) = cells {
+                let size = signals
+                    .iter()
+                    .find(|(k, _)| *k == size_key)
+                    .map_or_else(|| Self::int_count(cells.len() as u64), |(_, v)| v.clone());
+                self.restore_member_cells(&name, cells, used, size);
             }
             for (k, v) in signals {
                 self.sig_insert(k, v);

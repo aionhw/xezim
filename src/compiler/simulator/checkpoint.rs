@@ -126,6 +126,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §10.4.2: NbaSlow::struct_pattern.
 // §14.3, §4.4.2: clocking blocks tick again in the late passes of a slot.
 // §6.21 (#3071): element IDs for transient arrays are no longer cached.
+// §13.5: QueueLocalSave::cells.
 const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb8";
 
 #[derive(Default)]
