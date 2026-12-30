@@ -1,7 +1,7 @@
 //! IEEE 1800 §40.3.2. Select instances before changing counters. The
 //! interpreter, compiled blocks and checkpoint restores share these masks.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::compiler::simulator) struct Control {
@@ -9,6 +9,10 @@ pub(in crate::compiler::simulator) struct Control {
     pub(super) toggles: BTreeSet<usize>,
     assertions: BTreeSet<String>,
     pub(super) loaded: BTreeMap<usize, Vec<super::database::Group>>,
+    // §19.9: saved rows whose covergroup type has not been constructed yet;
+    // each row is moved into `loaded` when a matching instance is created.
+    #[serde(default)]
+    pub(super) pending: BTreeMap<String, VecDeque<super::database::Group>>,
     site_overrides: BTreeMap<String, BTreeSet<usize>>,
     // The report aggregates source sites. Retain each instance's share so
     // that resetting one cannot erase a sibling's results.
