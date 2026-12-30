@@ -8,6 +8,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — An event control with a list, such as `@(c.m or e)` or
+  `always @(c.m or posedge clk)`, resumes when a class event in it is
+  triggered, whatever the other terms are: declared events, signals, edges,
+  class variables, and terms with an `iff` guard (§9.4.2, §15.5). Such a
+  trigger was missed, or the process went on at once. `@(e or c.n)` also
+  waits for a change of the class variable. Regenerate checkpoints from older
+  builds.
+
 - **Correctness** — A class property, method formal, local or return value
   declared with a type parameter is an event when the parameter is bound to
   `event` (`C#(event)`, or a typedef of it, or `extends C#(event)`): a

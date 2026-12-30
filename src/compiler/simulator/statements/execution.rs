@@ -1260,34 +1260,46 @@ impl Simulator {
                     // the waiter on a wake marker and run the scheduler until
                     // the event fires; the body then runs below (#204).
                     TimingControl::Event(e) if self.dpi_export_depth > 0 => {
+                        let plan = self.event_list_plan(e);
                         let (id, wpid, wake) = self.sync_wait_target();
-                        let mut key = None;
-                        if let Some(fname) = self.event_control_field_name(e) {
-                            key = self.resolve_this_event_field(&fname);
-                        }
-                        if key.is_none() {
-                            if let Some(expr) = Self::event_control_single_expr(e) {
-                                key = self.expr_handle_event_field(&expr);
-                                if key.is_none() {
-                                    key = self.expr_instance_event_field_general(&expr);
+                        if let Some(plan) = plan {
+                            self.park_event_list(wpid, plan, e, stmt.span, wake);
+                        } else {
+                            let mut key = None;
+                            if let Some(fname) = self.event_control_field_name(e) {
+                                key = self.resolve_this_event_field(&fname);
+                            }
+                            if key.is_none() {
+                                if let Some(expr) = Self::event_control_single_expr(e) {
+                                    key = self.expr_handle_event_field(&expr);
+                                    if key.is_none() {
+                                        key = self.expr_instance_event_field_general(&expr);
+                                    }
                                 }
                             }
-                        }
-                        if let Some(key) = key {
-                            self.instance_event_waiters.push(InstanceEventWaiter {
-                                key: InstanceEventKeys::One(key),
-                                pid: wpid,
-                                continuation: wake,
-                            });
-                        } else {
-                            let sens = self.event_to_sens(e);
-                            let is_clk_ev = self.is_clocking_event(e);
-                            let w = self.make_event_waiter_kind(wpid, sens, wake, is_clk_ev);
-                            self.park_event_waiter(w);
+                            if let Some(key) = key {
+                                self.instance_event_waiters.push(InstanceEventWaiter {
+                                    key: InstanceEventKeys::One(key),
+                                    pid: wpid,
+                                    continuation: wake,
+                                });
+                            } else {
+                                let sens = self.event_to_sens(e);
+                                let is_clk_ev = self.is_clocking_event(e);
+                                let w = self.make_event_waiter_kind(wpid, sens, wake, is_clk_ev);
+                                self.park_event_waiter(w);
+                            }
                         }
                         self.sync_wait(id);
                     }
                     TimingControl::Event(e) => {
+                        if let Some(plan) = self.event_list_plan(e) {
+                            let pid = self.current_pid;
+                            let cont = vec![*stmt.clone()].into();
+                            self.park_event_list(pid, plan, e, stmt.span, cont);
+                            self.break_flag = true;
+                            return;
+                        }
                         // Class-field named event parked from the synchronous
                         // executor (a `fork ... join_none` body executing
                         // inline, e.g. a heartbeat start function): route to the

@@ -135,7 +135,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.25: the widths of properties per specialization are no longer saved.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
 // §8.25: event_type_names_cell.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc1";
+// §9.4.2: InstanceEventKeys::Linked.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc2";
 
 #[derive(Default)]
 struct Session {

@@ -1989,19 +1989,24 @@ impl Simulator {
         })
     }
 
-    /// §15.5.5: the identity key of a class-property event: the null key once
-    /// the property holds `null`, else the event object its slot holds, or the
-    /// slot itself while it has never shared one.
+    /// §15.5.5: the identity key of the class event in slot `k`: the null key
+    /// once the property holds `null`, else the event object the slot holds, or
+    /// the slot itself while it has never shared one.
+    fn class_event_canon(&self, k: &(usize, String)) -> String {
+        match self.event_obj_ids.get(k).copied() {
+            Some(Self::EVENT_OBJ_NULL_ID) => Self::EVENT_NULL_KEY.to_string(),
+            Some(id) => format!("\u{2}obj{id}"),
+            None => {
+                let stamp = Self::instance_event_stamp_key(k);
+                self.event_aliases.get(&stamp).cloned().unwrap_or(stamp)
+            }
+        }
+    }
+
+    /// `class_event_canon` of the class-property event that `e` names.
     fn class_event_operand_key(&mut self, e: &Expression) -> Option<String> {
         if let Some(k) = self.expr_instance_event_elem(e) {
-            return Some(match self.event_obj_ids.get(&k).copied() {
-                Some(Self::EVENT_OBJ_NULL_ID) => Self::EVENT_NULL_KEY.to_string(),
-                Some(id) => format!("\u{2}obj{id}"),
-                None => {
-                    let stamp = Self::instance_event_stamp_key(&k);
-                    self.event_aliases.get(&stamp).cloned().unwrap_or(stamp)
-                }
-            });
+            return Some(self.class_event_canon(&k));
         }
         let leaf = match &e.kind {
             ExprKind::Ident(h) => h
@@ -2026,14 +2031,7 @@ impl Simulator {
         let k = self
             .instance_event_slot(e)
             .filter(|k| self.class_prop_declared_event(k.0, &k.1))?;
-        Some(match self.event_obj_ids.get(&k).copied() {
-            Some(Self::EVENT_OBJ_NULL_ID) => Self::EVENT_NULL_KEY.to_string(),
-            Some(id) => format!("\u{2}obj{id}"),
-            None => {
-                let stamp = Self::instance_event_stamp_key(&k);
-                self.event_aliases.get(&stamp).cloned().unwrap_or(stamp)
-            }
-        })
+        Some(self.class_event_canon(&k))
     }
 
     /// `.triggered` stamp key for a per-instance class event. Instance events
@@ -2630,13 +2628,269 @@ impl Simulator {
             let obj_key = format!("\u{2}obj{id}");
             self.event_triggered_time.insert(obj_key.clone(), now);
             let woken = self.instance_event_waiters.take_key(&(0, obj_key));
-            for (pid, cont) in woken {
-                self.wake_now(pid, cont);
-            }
+            self.wake_event_waiters(woken);
         }
         for key in slots {
             self.fire_instance_event_slot(&key);
         }
+    }
+
+    /// Resume the processes `take_key` returned, in this time slot.
+    fn wake_event_waiters(&mut self, woken: Vec<(usize, ProcCont)>) {
+        for (pid, cont) in woken {
+            if self.instance_event_waiters.is_linked(pid) {
+                self.end_linked_wait(pid);
+            }
+            self.wake_now(pid, cont);
+        }
+    }
+
+    /// §9.4.2: one term of the event list that `pid` waits for has occurred.
+    /// Drop what the process parked for the other terms.
+    pub(super) fn end_linked_wait(&mut self, pid: usize) {
+        self.instance_event_waiters.remove_pid(pid);
+        self.event_waiters.remove_where(true, |p| p == pid);
+        // A condition waiter that is being re-checked sits in the event queue.
+        self.event_queue.remove_pid(pid);
+        self.condition_waiters.retain(|(p, _)| *p != pid);
+        self.ready_condition_waiters.retain(|(p, _)| *p != pid);
+        self.unindex_cond_waiter(pid);
+        if let Some(cond) = self.cond_waiter_conditions.remove(&pid) {
+            self.vc_release(&cond);
+        }
+    }
+
+    /// Can term `e` of an event list name an event that has no signal: a class
+    /// property, or a local or formal of the running subroutine?
+    fn term_may_be_unbacked_event(&mut self, e: &Expression) -> bool {
+        let mut e = e;
+        loop {
+            e = match &e.kind {
+                ExprKind::Paren(inner) => inner,
+                ExprKind::Index { expr, .. } => expr,
+                _ => break,
+            };
+        }
+        let leaf = match &e.kind {
+            ExprKind::Ident(h) => match h.path.last() {
+                Some(s) => s.name.name.as_str(),
+                None => return false,
+            },
+            ExprKind::MemberAccess(m) => m.member.name.as_str(),
+            _ => return false,
+        };
+        self.class_event_names().contains(leaf)
+            || (!self.local_stack.is_empty() && self.local_event_handle(leaf).is_some())
+    }
+
+    /// Does a list of several terms name an event without a signal?
+    pub(super) fn event_list_has_class_event(&mut self, event: &EventControl) -> bool {
+        matches!(event, EventControl::EventExpr(terms)
+            if terms.len() > 1 && terms.iter().any(|t| self.term_may_be_unbacked_event(&t.expr)))
+    }
+
+    /// What a process waits for at an event list (§9.4.2) that the signal
+    /// sensitivities alone do not cover: one with a class event, or one that
+    /// mixes a declared event with values that have no signal. `None` for
+    /// every other list, and when no term can be waited for.
+    pub(super) fn event_list_plan(&mut self, event: &EventControl) -> Option<EventListPlan> {
+        let EventControl::EventExpr(terms) = event else {
+            return None;
+        };
+        if terms.len() < 2 || !self.any_events_possible() {
+            return None;
+        }
+        if !self.event_list_has_class_event(event) {
+            let declared = terms.iter().any(|t| {
+                t.edge.is_none()
+                    && Self::plain_ident_name(&t.expr).is_some_and(|n| self.module.events.contains(&n))
+            });
+            if !declared || !terms.iter().any(|t| self.edge_wait_operand(&t.expr)) {
+                return None;
+            }
+        }
+        let mut plan = EventListPlan::default();
+        let (mut named, mut class_event) = (false, false);
+        for t in terms {
+            // §15.5.2: an event is waited for by its trigger. The list keeps
+            // the event a handle refers to now (§15.5.5).
+            if t.edge.is_none()
+                && let Some(canon) = self
+                    .static_class_event_key(&t.expr)
+                    .map(|k| self.class_event_canon(&k))
+                    .or_else(|| self.event_operand_key(&t.expr))
+            {
+                named = true;
+                class_event |= self.term_may_be_unbacked_event(&t.expr);
+                self.plan_event_term(canon, t.iff.clone(), &mut plan);
+                continue;
+            }
+            let one = EventControl::EventExpr(vec![t.clone()]);
+            let mut inner = &t.expr;
+            while let ExprKind::Paren(p) = &inner.kind {
+                inner = p;
+            }
+            let cond = if t.edge.is_none() && t.iff.is_none() {
+                match self.vif_value_change_cond(&one) {
+                    Some(c) => Some(c),
+                    None => match self.class_prop_value_change_cond(&one) {
+                        Some(c) => Some(c),
+                        // An automatic local is sampled in its frame.
+                        None if Self::plain_ident_name(inner)
+                            .is_some_and(|n| self.is_shadowed_by_non_event_local(&n)) =>
+                        {
+                            Some(self.value_change_cond(inner.clone()))
+                        }
+                        None => None,
+                    },
+                }
+            } else {
+                self.class_prop_edge_cond(&one)
+            };
+            match cond {
+                Some(c) => plan.conds.push(c),
+                None => {
+                    let sens = self.event_to_sens(&one);
+                    plan.sens.extend(sens);
+                }
+            }
+        }
+        for s in plan.sens.iter_mut() {
+            if !self.signal_name_to_id.contains_key(s.signal_name.as_str())
+                && let Some(resolved) = self.resolve_sens_name_via_handles(&s.signal_name)
+            {
+                s.signal_name = resolved;
+            }
+        }
+        let resolved: Vec<bool> = plan.sens.iter().map(|s| self.sens_term_resolves(s)).collect();
+        let mut keep = resolved.into_iter();
+        plan.sens.retain(|_| keep.next().unwrap_or(false));
+        // A class event can also be an alias of one that has a signal.
+        let used = !plan.keys.is_empty()
+            || !plan.guarded.is_empty()
+            || (named && !plan.conds.is_empty())
+            || (class_event && !plan.sens.is_empty());
+        if !used {
+            for c in &plan.conds {
+                self.vc_release(c);
+            }
+            return None;
+        }
+        Some(plan)
+    }
+
+    /// Add the event with canonical name `canon` to `plan`, as
+    /// `park_canon_event_wait_cont` waits for a single one.
+    fn plan_event_term(
+        &mut self,
+        canon: String,
+        iff: Option<Expression>,
+        plan: &mut EventListPlan,
+    ) {
+        let key = if canon == Self::EVENT_NULL_KEY {
+            return;
+        } else if let Some(id) = Self::parse_instance_event_obj_id(&canon) {
+            if id == Self::EVENT_OBJ_NULL_ID {
+                return;
+            }
+            (0, canon)
+        } else if let Some(slot) = Self::parse_instance_event_slot_key(&canon) {
+            slot
+        } else if canon.starts_with("\u{3}ev#") {
+            (0, canon)
+        } else if self.signal_name_to_id.contains_key(canon.as_str()) {
+            plan.sens.push(Sensitivity {
+                signal_name: canon,
+                edge: EdgeKind::AnyEdge,
+                iff: iff.map(std::rc::Rc::new),
+                value_of: None,
+            });
+            return;
+        } else {
+            self.unbacked_event_key(&canon)
+        };
+        match iff {
+            Some(guard) => plan.guarded.push((key, guard)),
+            None => plan.keys.push(key),
+        }
+    }
+
+    /// Park `pid` for the terms of `plan`; `cont` runs once, when the first
+    /// of them occurs.
+    pub(super) fn park_event_list(
+        &mut self,
+        pid: usize,
+        plan: EventListPlan,
+        event: &EventControl,
+        span: crate::ast::Span,
+        cont: ProcCont,
+    ) {
+        // Intra-assignment waits share one id; a linked wait needs its own.
+        let pid = if is_intra_nba_pid(pid) {
+            self.alloc_intra_cond_pid()
+        } else {
+            pid
+        };
+        let null = || Box::new(Statement::new(StatementKind::Null, span));
+        let after = |stmt: Statement| {
+            let mut wrapped = ProcCont::from_vec(vec![stmt]);
+            wrapped.next = Some(Arc::new(cont.clone()));
+            wrapped
+        };
+        // §9.4.2.3: a trigger while the guard is false leaves the process
+        // waiting for the whole list.
+        for (key, guard) in plan.guarded {
+            let gate = Statement::new(
+                StatementKind::If {
+                    unique_priority: None,
+                    condition: guard,
+                    then_stmt: null(),
+                    else_stmt: Some(Box::new(Statement::new(
+                        StatementKind::TimingControl {
+                            control: TimingControl::Event(event.clone()),
+                            stmt: null(),
+                        },
+                        span,
+                    ))),
+                },
+                span,
+            );
+            let continuation = after(gate);
+            self.instance_event_waiters.push(InstanceEventWaiter {
+                key: InstanceEventKeys::Linked(vec![key]),
+                pid,
+                continuation,
+            });
+        }
+        if let Some(cond) = plan.conds.into_iter().reduce(|left, right| {
+            Expression::new(
+                ExprKind::Binary {
+                    op: BinaryOp::LogOr,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+                span,
+            )
+        }) {
+            let wait = Statement::new(
+                StatementKind::Wait {
+                    condition: cond.clone(),
+                    stmt: null(),
+                },
+                span,
+            );
+            let continuation = after(wait);
+            self.park_condition_waiter(pid, continuation, &cond);
+        }
+        if !plan.sens.is_empty() {
+            let w = self.make_event_waiter_kind(pid, plan.sens, cont.clone(), false);
+            self.park_event_waiter(w);
+        }
+        self.instance_event_waiters.push(InstanceEventWaiter {
+            key: InstanceEventKeys::Linked(plan.keys),
+            pid,
+            continuation: cont,
+        });
     }
 
     fn fire_instance_event_slot(&mut self, key: &(usize, String)) {
@@ -2652,9 +2906,7 @@ impl Simulator {
             }
         }
         let woken = self.instance_event_waiters.take_key(key);
-        for (pid, cont) in woken {
-            self.wake_now(pid, cont);
-        }
+        self.wake_event_waiters(woken);
     }
 
     /// The class-member event slot `e` names — `h.evs[i]`, `ev` in a method of
@@ -3013,9 +3265,7 @@ impl Simulator {
             let woken = self
                 .instance_event_waiters
                 .take_key(&(0, canon.to_string()));
-            for (pid, cont) in woken {
-                self.wake_now(pid, cont);
-            }
+            self.wake_event_waiters(woken);
             let slots = self.event_obj_slots.get(&id).cloned().unwrap_or_default();
             for slot in slots {
                 self.fire_instance_event_slot(&slot);
@@ -3042,9 +3292,7 @@ impl Simulator {
             let woken = self
                 .instance_event_waiters
                 .take_key(&(0, canon.to_string()));
-            for (pid, cont) in woken {
-                self.wake_now(pid, cont);
-            }
+            self.wake_event_waiters(woken);
             self.settle_combinatorial();
             return;
         }
@@ -3114,9 +3362,7 @@ impl Simulator {
             // Its `.triggered` stamp, kept apart per activation like the wait.
             self.event_triggered_time.insert(key.1.clone(), now);
             let woken = self.instance_event_waiters.take_key(&key);
-            for (pid, cont) in woken {
-                self.wake_now(pid, cont);
-            }
+            self.wake_event_waiters(woken);
         }
         // Preserve scheduler, force, VPI and combinational checkpoints. A
         // listener-only guard would skip work unrelated to this event's fanout.

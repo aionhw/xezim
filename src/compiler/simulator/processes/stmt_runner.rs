@@ -1506,6 +1506,9 @@ impl Simulator {
             {
                 if self.wait_condition_true(condition) {
                     self.vc_release(condition);
+                    if self.instance_event_waiters.is_linked(pid) {
+                        self.end_linked_wait(pid);
+                    }
                     self.cond_progress = self.cond_progress.wrapping_add(1);
                     // §9.7.4: in `wait (c) @(posedge clk);` the statement
                     // the condition guards is an event control. Run through
@@ -1685,6 +1688,7 @@ impl Simulator {
                     {
                         if matches!(event_body.kind, StatementKind::Null)
                             && !self.is_clocking_event(event)
+                            && !self.event_list_has_class_event(event)
                         {
                             let sens = self.event_to_sens(event);
                             let has_real = sens.iter().any(|s| self.sens_term_resolves(s));
@@ -2762,36 +2766,12 @@ impl Simulator {
             }
         };
 
-        // §9.4.2 / §15.5: an OR of class events parks on their identities.
-        if let EventControl::EventExpr(terms) = event
-            && terms.len() > 1
-            && terms.iter().all(|t| {
-                t.edge.is_none()
-                    && t.iff.is_none()
-                    && Self::class_scope_chain(&t.expr).is_some()
-            })
-        {
-            let keys: Option<Vec<_>> = terms
-                .iter()
-                .map(|term| {
-                    self.expr_instance_event_field_general(&term.expr)
-                        .or_else(|| {
-                            Self::plain_ident_name(&term.expr)
-                                .and_then(|n| self.resolve_this_event_field(&n))
-                        })
-                        .or_else(|| self.static_class_event_key(&term.expr))
-                })
-                .collect();
-            if let Some(keys) = keys {
-                let mut continuation = materialize(self, target);
-                Self::set_pending_intra_rearm(&mut continuation, count, event);
-                self.instance_event_waiters.push(InstanceEventWaiter {
-                    key: InstanceEventKeys::Any(keys),
-                    pid,
-                    continuation,
-                });
-                return Ok(());
-            }
+        // §9.4.2 / §15.5: a list with class events.
+        if let Some(plan) = self.event_list_plan(event) {
+            let mut cont = materialize(self, target);
+            Self::set_pending_intra_rearm(&mut cont, count, event);
+            self.park_event_list(pid, plan, event, span, cont);
+            return Ok(());
         }
         // §14.11 `##0`: SYNCHRONIZE to default clocking event when already due.
         if let EventControl::Identifier(id) = event {
