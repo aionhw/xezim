@@ -2530,6 +2530,42 @@ impl<'a> Ck<'a> {
         None
     }
 
+    /// §8.30.3–§8.30.5: the builtin `std::weak_reference` instance/static
+    /// methods have FIXED signatures even though the class is not in
+    /// `module.classes` (so `class_method` finds none). `clear()` is a void
+    /// function with no arguments (§8.30.4); `get()` takes no arguments
+    /// (§8.30.3); `get_id(T obj)` takes exactly one (§8.30.5). Routing them
+    /// through the generic `check_call`/`check_call_kind` rejects
+    /// `wr.clear(1)` (too many arguments) and `int x = wr.clear();`
+    /// (void used as a value).
+    fn weak_reference_builtin_sig(member: &str) -> Option<Sig> {
+        use crate::ast::types::PortDirection;
+        let port = |name: &str| PortSig {
+            name: name.to_string(),
+            dir: PortDirection::Input,
+            ty: Ty::Unknown,
+            has_default: false,
+        };
+        Some(match member {
+            "get" => Sig {
+                ret: Ty::Unknown,
+                ports: vec![],
+                is_task: false,
+            },
+            "clear" => Sig {
+                ret: Ty::Void,
+                ports: vec![],
+                is_task: false,
+            },
+            "get_id" => Sig {
+                ret: Ty::int(Some(64), true, false),
+                ports: vec![port("obj")],
+                is_task: false,
+            },
+            _ => return None,
+        })
+    }
+
     /// Whether `member` is one of an enum written in a parameter of `class`
     /// or of its bases.
     fn class_param_enum_member(&self, class: &str, member: &str) -> bool {
@@ -4204,10 +4240,19 @@ impl<'a> Ck<'a> {
                     }
                     ExprKind::MemberAccess(bx_member_access9) => {let (expr, member) = (&bx_member_access9.expr, &bx_member_access9.member);
                         self.walk_value(expr, true);
-                        if let Ty::Class(c) = self.ty_of(expr)
-                            && let Some(sig) = self.class_method(&c, &member.name)
-                        {
-                            self.check_call(&member.name, &sig, args, e.span);
+                        if let Ty::Class(c) = self.ty_of(expr) {
+                            if let Some(sig) = self.class_method(&c, &member.name) {
+                                self.check_call(&member.name, &sig, args, e.span);
+                            } else if class_base(&c) == "weak_reference"
+                                && let Some(sig) = Self::weak_reference_builtin_sig(&member.name)
+                            {
+                                // §8.30.4/§8.30.5: `clear()` (void, no args),
+                                // `get()` (no args) and `get_id(obj)` (one arg)
+                                // are builtins with a FIXED signature.
+                                // `clear(1)` and `int x = wr.clear()` are illegal.
+                                self.check_call(&member.name, &sig, args, e.span);
+                                self.check_call_kind(&member.name, &sig, value, e.span);
+                            }
                         }
                     }
                     _ => {}

@@ -202,6 +202,16 @@ impl Simulator {
     /// §8.30.5: `static function longint get_id(T obj)` — returns 0 for null,
     /// or a unique, deterministic nonzero `longint` per live referent object.
     pub(super) fn weak_ref_get_id(&mut self, obj_arg: Option<&Expression>) -> Value {
+        // §8.30.5: the single `obj` positional may be given by name
+        // (`::get_id(.obj(b))`). The call-binding keeps the named arg as a
+        // `NamedArg` node, which eval_expr would not treat as the handle.
+        let obj_arg = obj_arg.map(|a| match &a.kind {
+            ExprKind::NamedArg(n) => n
+                .expr
+                .as_deref()
+                .unwrap_or(a),
+            _ => a,
+        });
         let referent = obj_arg
             .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as usize)
             .unwrap_or(0);

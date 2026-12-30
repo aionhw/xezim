@@ -7234,6 +7234,23 @@ impl Simulator {
                             return Value::from_string("logic");
                         }
                     }
+                    // §20.6.1: a function/method CALL result takes its
+                    // declared return type — `$typename(mklong())` is
+                    // "longint" for `function longint mklong()`, and the
+                    // builtin `weak_reference::get_id` likewise returns
+                    // `longint`. `call_return_type` resolves both.
+                    if let ExprKind::Call(bx_call4) = &arg.kind {
+                        let ret = self.call_return_type(&bx_call4.func);
+                        if let Some(ref ret) = ret
+                            && matches!(
+                                ret,
+                                crate::ast::types::DataType::IntegerVector { .. }
+                                    | crate::ast::types::DataType::IntegerAtom { .. }
+                            )
+                        {
+                            return Value::from_string(&self.typename_of_dt(ret));
+                        }
+                    }
                 }
                 Value::from_string("logic")
             }

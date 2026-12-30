@@ -7462,9 +7462,43 @@ impl Simulator {
             }
         }
         // 3. module-scope signal (get_expr_type_name returns "mailbox" here).
+        // §8.30.1: a USER class that SHADOWS a builtin container name — e.g.
+        // `package p; class weak_reference #(type T=int); ... endclass endpackage`,
+        // used as `p::weak_reference#(B) wr = new;` — must NOT be misread as
+        // the builtin `std::weak_reference` (get_expr_type_name returns the
+        // collapsed bare leaf `weak_reference`, losing the `p::` scope).
+        // Since the builtin containers are never in `module.classes`, a
+        // module var whose declared type resolves to a user-declared class is
+        // a real class handle, not a container.
+        let is_user_class_var = || {
+            let ExprKind::Ident(h) = &lvalue.kind else { return false };
+            if h.path.len() != 1 {
+                return false;
+            }
+            let Some(dt) = self.module.var_decl_types.get(&h.path[0].name.name) else {
+                return false;
+            };
+            let crate::ast::types::DataType::TypeReference { name, .. } = self.resolve_dt_ref(dt)
+            else {
+                return false;
+            };
+            // §8.30.1: `pkg::weak_reference` names a USER class, not the
+            // builtin `std::weak_reference`. Rebuild the fully-scoped name
+            // from the scopes the parser kept (`::` prefix, outermost first).
+            let mut base = name.name.name.clone();
+            for s in name.scopes.iter().rev() {
+                base = format!("{}::{base}", s.name.name);
+            }
+            self.module.classes.contains_key(&base)
+        };
         self.get_expr_type_name(lvalue)
             .as_deref()
-            .and_then(|t| self.builtin_container_kind(t))
+            .and_then(|t| {
+                if is_user_class_var() {
+                    return None;
+                }
+                self.builtin_container_kind(t)
+            })
             // 4. a member of an unpacked struct, whatever holds the struct.
             .or_else(|| match self.lvalue_static_type(lvalue)? {
                 DataType::TypeReference { name, .. } => {

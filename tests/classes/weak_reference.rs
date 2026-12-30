@@ -297,3 +297,91 @@ endmodule
         "expected missing member error, got: {err}"
     );
 }
+
+/// §8.30.4/§8.30.5: the builtin `weak_reference` methods have a FIXED
+/// signature. `clear()` is a void function with no arguments; `int x =
+/// wr.clear();` has no value to use. `clear(1)` passes too many arguments.
+#[test]
+fn weak_reference_clear_arity_and_void() {
+    const SRC: &str = r#"
+class Foo;
+endclass
+module tb;
+  initial begin
+    Foo f = new;
+    int x;
+    weak_reference#(Foo) wr = new(f);
+    wr.clear(1);
+    x = wr.clear();
+    $display("done x=%0d", x);
+  end
+endmodule
+"#;
+    let err = sim_err(SRC);
+    assert!(
+        err.contains("too many arguments to 'clear'"),
+        "expected arity error for 'clear(1)', got: {err}"
+    );
+    assert!(
+        err.contains("void function 'clear' has no value"),
+        "expected void-used-as-value error for 'x = wr.clear()', got: {err}"
+    );
+}
+
+/// §8.30.5: `$typename(weak_reference#(T)::get_id(obj)) == "longint"` and
+/// `get_id(.obj(b))` with a named argument resolve to the same value.
+#[test]
+fn weak_reference_get_id_typename_and_named_arg() {
+    const SRC: &str = r#"
+class Base; endclass
+class Sub extends Base; endclass
+module top;
+  typedef std::weak_reference#(Base) base_ref;
+  typedef std::weak_reference#(Sub)  sub_ref;
+  Sub s = new;
+  Base b = s;
+  initial begin
+    $display("tn=%s longint=%0d named_eq=%0d (exp longint 1 1)",
+             $typename(base_ref::get_id(b)),
+             type(base_ref::get_id(b)) == type(longint),
+             base_ref::get_id(.obj(b)) == sub_ref::get_id(s));
+  end
+endmodule
+"#;
+    let out = sim_ok(SRC, 10);
+    assert!(
+        out.contains("tn=longint longint=1 named_eq=1"),
+        "expected typename/named-arg output, got: {out}"
+    );
+}
+
+/// §8.30.1: a package-scoped user class named `weak_reference` is a USER
+/// class, not the builtin `std::weak_reference`. Assignment through a module
+/// `user_pkg::weak_reference#(Base)` variable must construct the user class
+/// (not get hijacked into the builtin container).
+#[test]
+fn weak_reference_user_class_shadowing() {
+    const SRC: &str = r#"
+class Base; endclass
+class Sub extends Base; int marker; endclass
+package user_pkg;
+  class weak_reference #(type T = Base);
+    int marker;
+    static int id = 42;
+  endclass
+endpackage
+module top;
+  initial begin
+    Sub s = new;
+    user_pkg::weak_reference#(Base) shadow = new;
+    shadow.marker = 42;
+    $display("shadow=%0d", shadow.marker);
+  end
+endmodule
+"#;
+    let out = sim_ok(SRC, 10);
+    assert!(
+        out.contains("shadow=42"),
+        "expected user-class weak_reference field, got: {out}"
+    );
+}
