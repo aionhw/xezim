@@ -266,6 +266,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   scope (§8.25). A class using a later class as a property type needs a
   forward declaration (§8.27). Virtual interface collection arguments
   passed by reference update the bound instance (§13.5.2, §25.9).
+- A class that extends a specialization whose own base takes a computed
+  argument (`class M #(int U) extends B#(U + 1)`, `class L extends M#(6)`)
+  shares the statics of `B#(7)`; it had a store of its own (§8.13, §8.25).
 - Packed member port connections retain the parent scope, and interface
   arrays of packed structs retain their declared index direction. Selecting
   a signed element in native code preserves its width (§7.4.1, §23.3.3).
