@@ -5874,6 +5874,7 @@ impl Simulator {
             class_prop_dim_cache: std::cell::RefCell::new(HashMap::default()),
             sva_sites: Vec::new(),
             pure_stats: Default::default(),
+            pure_stats_op: Default::default(),
             seq_monitor_names: std::collections::HashMap::new(),
             awaited_sequences,
             sva_calls_off: false,

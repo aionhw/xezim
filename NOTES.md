@@ -8,6 +8,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — A boolean of a concurrent assertion that reads `$past`,
+  `$rose`, `$fell`, `$stable` or `$changed` is compiled too, and so are the
+  operand of each such function and the gate of `$past`, which run at every tick
+  of the function's clock (§16.9.3). `$sampled`, a `$past` whose number of ticks
+  isn't a literal, and a boolean with a function whose operand can have an effect
+  (a call, an increment, an assignment) stay with the interpreter, and so do
+  single evaluations that need a sample the history doesn't have or that find
+  the history in the state another use of the same named property left.
+  `[PROF] pure_exprs sampled_operand` counts the compiled operands and gates.
+- **Correctness** — `$past` before its operand has the history it asks for has
+  the sign of the operand (§16.9.3). It was unsigned; the bits were the same.
 - **Performance** — A `typedef` in a method body that names the type it named
   the last time leaves the design's type tables alone, and with them the plans
   of method calls, structure layouts and names of collection members that are
@@ -32,7 +43,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   compiled the first time they are evaluated, and later evaluations run the
   program (§16.7). The interpreter looked up every name and worked out every
   width again at each clock tick. A boolean stays with the interpreter when it
-  uses a sequence's local variable, a sampled-value function, a function that
+  uses a sequence's local variable, `$sampled`, a function that
   isn't inlined, a name through `$root`, a clocking block, a class or a virtual
   interface (`cb.d`, `S::d`, `vif.d`), an automatic variable, a string, a real,
   or a dynamic, associative or queue array, and in some cases of `===`, fill

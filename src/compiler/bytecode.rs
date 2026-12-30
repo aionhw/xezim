@@ -1783,6 +1783,23 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// Bind `name` to a fresh register that the caller fills before the
+    /// program runs: an input of `width` bits, signed or not, read like a
+    /// local variable.
+    pub fn bind_input(&mut self, name: &str, width: u32, signed: bool) -> RegId {
+        let reg = self.alloc_reg();
+        self.local_var_regs.insert(name.to_string(), (reg, width));
+        self.local_kinds.insert(
+            reg,
+            LocalKind::Int {
+                width,
+                signed,
+                two_state: false,
+            },
+        );
+        reg
+    }
+
     /// Make the active process's innermost frame visible to a compiled,
     /// non-suspending statement. Each local is loaded once on block entry and
     /// then behaves like any other register-backed operand.

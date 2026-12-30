@@ -669,7 +669,7 @@ impl Simulator {
         prec_exp - self.tick_exp()
     }
 
-    fn exprs_structurally_eq(a: &Expression, b: &Expression) -> bool {
+    pub(super) fn exprs_structurally_eq(a: &Expression, b: &Expression) -> bool {
         if std::mem::discriminant(&a.kind) != std::mem::discriminant(&b.kind) {
             return false;
         }
