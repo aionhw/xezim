@@ -131,7 +131,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21: the names of the static block variables.
 // §21.3.2: fmonitors (the active $fmonitor tasks, §21.3.2).
 // §19.9: saved coverage rows pending instance construction.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbd";
+// P1: ClassLayout::handle_slots and ::type_param_slots.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xbe";
 
 #[derive(Default)]
 struct Session {

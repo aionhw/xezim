@@ -809,9 +809,25 @@ impl Simulator {
             let Some(object) = self.heap.get(handle).and_then(Option::as_ref) else {
                 continue;
             };
-            for (property, value) in object.iter_props() {
-                if !self.class_property_has_no_handles(handle, property) {
-                    trace.trace_value(value)?;
+            if let Some(layout) = object.layout.as_deref() {
+                for &slot in layout.handle_slots.iter() {
+                    trace.trace_value(&object.fields[slot as usize])?;
+                }
+                for &slot in layout.type_param_slots.iter() {
+                    if !self.class_property_has_no_handles(handle, &layout.keys[slot as usize]) {
+                        trace.trace_value(&object.fields[slot as usize])?;
+                    }
+                }
+                for (property, value) in object.unslotted_props() {
+                    if !self.class_property_has_no_handles(handle, property) {
+                        trace.trace_value(value)?;
+                    }
+                }
+            } else {
+                for (property, value) in object.unslotted_props() {
+                    if !self.class_property_has_no_handles(handle, property) {
+                        trace.trace_value(value)?;
+                    }
                 }
             }
             if let (Some(layout), Some(colls)) =

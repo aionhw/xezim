@@ -127,7 +127,7 @@ impl Simulator {
                 .is_some_and(|m| m.contains_key(root))
             || self.this_stack.last().copied().flatten().is_some_and(|h| {
                 self.heap.get(h).and_then(|o| o.as_ref()).is_some_and(|i| {
-                    i.prop_keys().into_iter().any(|k| {
+                    i.prop_keys().any(|k| {
                         k.strip_prefix(root)
                             .is_some_and(|r| r.is_empty() || r.starts_with('.'))
                     })
