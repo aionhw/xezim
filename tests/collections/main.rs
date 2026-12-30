@@ -128,6 +128,7 @@ mod foreach_subarray;
 mod assoc_coll_rows;
 mod local_array_write_bounds;
 mod dyn_rows_copy_595;
+mod dyn_rows_output_formal;
 mod dyn_row_print_order_597;
 
 mod row_of_2d_array_assign;
