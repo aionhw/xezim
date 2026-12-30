@@ -4312,8 +4312,44 @@ impl Simulator {
         let Some((lbase, lsfx, l_nd)) = self.nd_array_operand(lvalue) else {
             return false;
         };
-        let Some((rbase, rsfx, r_nd)) = self.nd_array_operand(rvalue) else {
-            return false;
+        let (rbase, rsfx, r_nd) = match self.nd_array_operand(rvalue) {
+            Some(op) => op,
+            None => {
+                // §7.6: a dynamic array or queue assigned to a fixed-size
+                // subarray (`A[1] = B`, the LRM's own example) copies
+                // left-to-right; a size mismatch is a run-time error and
+                // no operation is performed. The dynamic source has no
+                // declared shape for `nd_array_operand`, so build its
+                // suffixes from its current size.
+                let ExprKind::Ident(h) = &rvalue.kind else {
+                    return false;
+                };
+                if !h.path.iter().all(|seg| seg.selects.is_empty())
+                    || self.ident_shadowed_by_non_collection(h)
+                {
+                    return false;
+                }
+                let name = self.resolve_hier_name(h).into_owned();
+                if !self.has_dynamic_array(&name) {
+                    return false;
+                }
+                let size = self.get_queue_size(&name);
+                if size as usize != lsfx.len() {
+                    self.emit_severity_text(
+                        "Error",
+                        &format!(
+                            "Dynamic array size mismatch assigning '{}' (size {}) to fixed array '{}' (size {})",
+                            name,
+                            size,
+                            lbase,
+                            lsfx.len()
+                        ),
+                    );
+                    return true;
+                }
+                let rsfx: Vec<String> = (0..size).map(|i| format!("[{}]", i)).collect();
+                (name, rsfx, false)
+            }
         };
         let class_array = !self.no_class_objects()
             && (Self::class_storage_owner(&lbase).is_some()
