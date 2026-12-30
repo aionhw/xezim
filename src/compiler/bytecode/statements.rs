@@ -643,6 +643,11 @@ impl<'a> BytecodeCompiler<'a> {
         Simulator::select_mentions_dollar(target)
     }
 
+    /// The operand of an increment names a local of the body being inlined.
+    fn operand_is_inlined_local(&self, operand: &Expression) -> bool {
+        matches!(&operand.kind, ExprKind::Ident(h) if self.names_inlined_local(h))
+    }
+
     /// §11.4.2: an increment or decrement statement in a module process
     /// (`q[0].cnt--;`, `lane_bits[k]++;`) behaves as the blocking assignment
     /// `x = x + 1` (`x - 1`), so it compiles through exactly that assignment
@@ -2350,7 +2355,12 @@ impl<'a> BytecodeCompiler<'a> {
                         op: UnaryOp::PostIncr,
                         operand,
                     } => {
-                        if let Some(sig_id) = self.expr_to_signal_id(operand) {
+                        // §6.21, §13.4: inside an inlined body a local of the
+                        // callee shadows a module signal of the same name; it
+                        // compiles through the assignment lowering below.
+                        if !self.operand_is_inlined_local(operand)
+                            && let Some(sig_id) = self.expr_to_signal_id(operand)
+                        {
                             let r = self.alloc_reg();
                             self.emit(Insn::LoadSignal(r, as_sig_id(sig_id)));
                             let one = self.alloc_reg();
@@ -2415,7 +2425,12 @@ impl<'a> BytecodeCompiler<'a> {
                         op: UnaryOp::PostDecr,
                         operand,
                     } => {
-                        if let Some(sig_id) = self.expr_to_signal_id(operand) {
+                        // §6.21, §13.4: inside an inlined body a local of the
+                        // callee shadows a module signal of the same name; it
+                        // compiles through the assignment lowering below.
+                        if !self.operand_is_inlined_local(operand)
+                            && let Some(sig_id) = self.expr_to_signal_id(operand)
+                        {
                             let r = self.alloc_reg();
                             self.emit(Insn::LoadSignal(r, as_sig_id(sig_id)));
                             let one = self.alloc_reg();

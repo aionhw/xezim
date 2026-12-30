@@ -18,6 +18,22 @@ impl BytecodeCompiler<'_> {
         self.fn_is_pure_in_ext(fd, key, false)
     }
 
+    /// An increment or decrement used as a statement (`n++;`, `--k;`): its
+    /// only effect is the write to its operand.
+    fn is_update_expr(e: &Expression) -> bool {
+        let mut e = e;
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        matches!(
+            &e.kind,
+            ExprKind::Unary {
+                op: UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr,
+                ..
+            }
+        )
+    }
+
     /// `allow_ext_reads`: additionally accept free names as module-state
     /// READS (the caller has established they resolve unambiguously — see
     /// `compile_pure_call`). Assignment TARGETS are always held to the strict
@@ -486,6 +502,14 @@ impl BytecodeCompiler<'_> {
                     while let ExprKind::Paren(inner) = &e.kind {
                         e = inner;
                     }
+                    expr_ok(e, bound, me, ext)
+                }
+                // §11.4.2: `n++;` as a statement writes only its operand,
+                // exactly as the blocking assignment `n = n + 1;` it
+                // abbreviates. The increment arm holds that operand to the
+                // function's own names, so it is as pure; a resolution
+                // function counting its drivers (§6.6.7) is written either way.
+                StatementKind::Expr(e) if BytecodeCompiler::is_update_expr(e) => {
                     expr_ok(e, bound, me, ext)
                 }
                 StatementKind::While { condition, body } => {
