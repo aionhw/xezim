@@ -111,6 +111,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Correctness** — A `default disable iff` extends to assertions in nested
   module declarations, with its signals resolving in the declaring scope
   (§16.15). Child instances keep their own defaults.
+- **Correctness** — A process suspended while waiting on an event
+  control is resensitized to that control by `resume()` (§9.7); a
+  trigger or edge during suspension no longer advances it past the wait.
+  Regenerate older checkpoints to use the new suspended-process state.
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
