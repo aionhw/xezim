@@ -8,6 +8,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A class property, method formal, local or return value
+  declared with a type parameter is an event when the parameter is bound to
+  `event` (`C#(event)`, or a typedef of it, or `extends C#(event)`): a
+  trigger wakes the processes waiting for it, `triggered` reads its state and
+  assigning another event merges the two (§8.25, §15.5). A process waiting
+  for one never woke.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

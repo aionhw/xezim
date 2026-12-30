@@ -3602,6 +3602,20 @@ impl Simulator {
                     .then_some(i)
             })
             .collect();
+        // §8.25, §15.5: so is a formal typed by a parameter bound to `event`.
+        let event_formals: Vec<bool> = td
+            .ports
+            .iter()
+            .map(|port| {
+                port.dimensions.is_empty()
+                    && match &default_receiver {
+                        Some((handle, class)) => {
+                            self.method_dt_is_event(handle.unwrap_or(0), class, &port.data_type)
+                        }
+                        None => self.is_event_data_type(&port.data_type),
+                    }
+            })
+            .collect();
         if let Some(saved) = saved_type_context {
             self.current_spec = saved;
         }
@@ -3828,7 +3842,7 @@ impl Simulator {
             }
             match port.direction {
                 PortDirection::Output | PortDirection::Inout => {
-                    if port.dimensions.is_empty() && self.is_event_data_type(&port.data_type) {
+                    if event_formals[i] {
                         let canon = if port.direction == PortDirection::Output {
                             self.fresh_unbacked_event_key(&port.name.name)
                         } else if arg_supplied(i) {
@@ -3974,7 +3988,7 @@ impl Simulator {
                     // the stale value captured at call time, cancelling the
                     // edge before the main loop delivered it: the trigger
                     // "happened" and the caller's `@e` waiter still hung.
-                    if port.dimensions.is_empty() && self.is_event_data_type(&port.data_type) {
+                    if event_formals[i] {
                         continue;
                     }
                     static REF_DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -4011,7 +4025,7 @@ impl Simulator {
                     }
                 }
                 _ => {
-                    if port.dimensions.is_empty() && self.is_event_data_type(&port.data_type) {
+                    if event_formals[i] {
                         let canon = if arg_supplied(i) {
                             self.event_handle_capture_key(&args[i])
                                 .unwrap_or_else(|| Self::EVENT_NULL_KEY.to_string())

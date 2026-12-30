@@ -275,6 +275,7 @@ impl Simulator {
                     .map(|dt| {
                         // Named events must never lower to LoadClassMember/StoreClassMember.
                         !self.class_dt_is_event(&cur, dt)
+                            && !self.event_param_prop(&cur, p, dt)
                             && (
                                 // Step 6: enum-typed properties are integral heap
                                 // Values (width of the enum's base) — loadable.
@@ -2331,18 +2332,18 @@ impl Simulator {
     }
 
     /// Does `body` declare, at any depth, an `event` local (including typedefs)?
-    fn declares_event_local(&self, cname: &str, body: &[Statement]) -> bool {
+    fn declares_event_local(&self, handle: usize, cname: &str, body: &[Statement]) -> bool {
         use crate::ast::stmt::StatementKind;
         body.iter().any(|s| match &s.kind {
-            StatementKind::VarDecl { data_type, .. } => self.class_dt_is_event(cname, data_type),
-            _ => self.declares_event_local_in(cname, &Self::sub_stmts(s)),
+            StatementKind::VarDecl { data_type, .. } => self.method_dt_is_event(handle, cname, data_type),
+            _ => self.declares_event_local_in(handle, cname, &Self::sub_stmts(s)),
         })
     }
 
-    fn declares_event_local_in(&self, cname: &str, stmts: &[&Statement]) -> bool {
+    fn declares_event_local_in(&self, handle: usize, cname: &str, stmts: &[&Statement]) -> bool {
         stmts
             .iter()
-            .any(|s| self.declares_event_local(cname, std::slice::from_ref(*s)))
+            .any(|s| self.declares_event_local(handle, cname, std::slice::from_ref(*s)))
     }
 
     fn declares_vif_local_in(&self, stmts: &[&Statement]) -> bool {
@@ -2627,9 +2628,9 @@ impl Simulator {
                 self.compiled_method_skip.insert((cid, mid, spec_id));
                 return None;
             }
-            if ports.iter().any(|p| self.class_dt_is_event(cname, &p.data_type))
-                || self.declares_event_local(cname, body)
-                || matches!(&kind, CompiledBodyKind::Function(f) if self.class_dt_is_event(cname, &f.return_type))
+            if ports.iter().any(|p| self.method_dt_is_event(handle, cname, &p.data_type))
+                || self.declares_event_local(handle, cname, body)
+                || matches!(&kind, CompiledBodyKind::Function(f) if self.method_dt_is_event(handle, cname, &f.return_type))
             {
                 trace_decline("event-subroutine");
                 self.compiled_method_skip.insert((cid, mid, spec_id));

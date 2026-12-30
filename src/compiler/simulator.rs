@@ -394,7 +394,8 @@ thread_local! {}
 // 5f91: a variable is not folded to the value of a parameter that it hides (§23.9).
 // 5f92: unpacked struct arguments keep their member bindings across calls (§13.5.1).
 // 5f93: scoped packed selects retain their element width in methods (§7.4.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f93;
+// 5f94: a type parameter bound to `event` keeps the interpreter (§8.25, §15.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f94;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -3708,6 +3709,9 @@ pub struct Simulator {
     class_real_props: HashSet<String>,
     /// Every class property name declared `event`, built on first use.
     class_event_prop_names: Option<std::rc::Rc<HashSet<String>>>,
+    /// The classes of the objects constructed so far that bind a type
+    /// parameter to `event` (`note_event_type_params`).
+    event_param_classes: HashSet<String>,
     /// Fast-path NBA buffer: pre-resolved (signal_id, value) pairs.
     nba_fast: Vec<NbaFast>,
     /// Pattern target writes collected before scheduling their NBA updates.
@@ -4351,6 +4355,9 @@ pub struct Simulator {
     /// See `class_member_names`.
     #[serde(skip)]
     class_member_names_cell: std::cell::OnceCell<ClassMemberNames>,
+    /// The names of the `event` type (`event_type_names`), built on first use.
+    #[serde(skip)]
+    event_type_names_cell: std::cell::OnceCell<HashSet<String>>,
     /// `$bits` operands known to be neither class-typed nor dynamically
     /// sized (§20.6.2), see `special_bits_operand`: a direct-mapped table of
     /// (operand expression address, its name's address, its name's length).

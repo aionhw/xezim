@@ -1966,7 +1966,7 @@ impl Simulator {
             if cd
                 .property_types
                 .get(*seg)
-                .is_some_and(|dt| self.class_dt_is_event(&cd.name, dt))
+                .is_some_and(|dt| self.object_prop_is_event(h, &cd.name, seg, dt))
             {
                 return None;
             }

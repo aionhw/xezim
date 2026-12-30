@@ -4616,7 +4616,7 @@ impl Simulator {
         } else {
             self.current_spec.clone()
         };
-        let Some(spec) = spec else {
+        let Some(spec) = spec.or_else(|| self.event_binding_spec(handle)) else {
             return 0;
         };
         if let Some(&id) = self.compiled_spec_intern.get(&spec) {

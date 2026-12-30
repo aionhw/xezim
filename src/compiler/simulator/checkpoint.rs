@@ -134,7 +134,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.7: SuspendedProc carries the event waiter it re-arms on resume.
 // §8.25: the widths of properties per specialization are no longer saved.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc0";
+// §8.25: event_type_names_cell.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc1";
 
 #[derive(Default)]
 struct Session {
@@ -918,6 +919,7 @@ checkpoint_once_cells!(
     struct_coll_member_prop_names,
     indexed_coll_roots,
     class_member_names_cell,
+    event_type_names_cell,
     covergroup_leaf_names,
     chained_coll_member_names,
 );
@@ -1738,6 +1740,7 @@ checkpoint_state!(
     event_healed,
     event_measure,
     event_obj_ids,
+    event_param_classes,
     event_obj_slots,
     event_phase,
     event_queue,

@@ -62,6 +62,188 @@ impl Simulator {
         false
     }
 
+    /// The spellings that can name the `event` type as a class type argument:
+    /// `event` and the typedefs of it (§6.18).
+    fn event_type_names(&self) -> &HashSet<String> {
+        self.event_type_names_cell.get_or_init(|| {
+            let mut names: HashSet<String> = HashSet::default();
+            names.insert("event".to_string());
+            let mut add = |n: &str| {
+                names.insert(n.to_string());
+                names.insert(n.rsplit(['.', ':']).next().unwrap_or(n).to_string());
+            };
+            for (n, dt) in &self.module.typedef_types {
+                if self.is_event_data_type(dt) {
+                    add(n);
+                }
+            }
+            for (cn, cd) in &self.module.classes {
+                for (n, dt) in &cd.typedef_targets {
+                    if self.class_dt_is_event(cn, dt) {
+                        add(n);
+                    }
+                }
+            }
+            names
+        })
+    }
+
+    /// Does `bound`, what a class type parameter is bound to, name `event`?
+    pub(super) fn type_binding_is_event(&self, bound: &str) -> bool {
+        let bound = bound.trim();
+        self.event_type_names().contains(bound)
+            && (bound == "event"
+                || self
+                    .resolve_type_binding_dt(bound)
+                    .is_some_and(|dt| self.is_event_data_type(&dt)))
+    }
+
+    /// The type parameter of class `cn` that `dt` names, through the class's
+    /// own typedefs.
+    fn class_dt_type_param<'a>(&'a self, cn: &str, mut dt: &'a DataType) -> Option<&'a str> {
+        let cd = self.module.classes.get(cn)?;
+        if cd.type_param_names.is_empty() {
+            return None;
+        }
+        for _ in 0..16 {
+            let DataType::TypeReference {
+                name,
+                dimensions,
+                type_args,
+                ..
+            } = dt
+            else {
+                return None;
+            };
+            if !dimensions.is_empty() || !type_args.is_empty() || !name.scopes.is_empty() {
+                return None;
+            }
+            let tn = name.name.name.as_str();
+            if cd.type_param_names.iter().any(|t| t == tn) {
+                return Some(tn);
+            }
+            dt = self.class_local_typedef(cn, tn)?;
+        }
+        None
+    }
+
+    /// §8.25: is `dt`, the type of a formal, local or return value of a method
+    /// of class `cn`, `event` for the object `handle` (0: for the active
+    /// specialization), a type parameter bound to `event` included?
+    pub(super) fn method_dt_is_event(&self, handle: usize, cn: &str, dt: &DataType) -> bool {
+        self.class_dt_is_event(cn, dt)
+            || self.class_dt_type_param(cn, dt).is_some_and(|tp| {
+                (handle != 0)
+                    .then(|| self.obj_type_param(handle, cn, tp))
+                    .flatten()
+                    .or_else(|| self.resolve_type_param_with(tp, &self.current_spec))
+                    .is_some_and(|b| self.type_binding_is_event(&b))
+            })
+    }
+
+    /// §8.25: is property `field` of the object `handle`, declared `dt` in
+    /// class `cn`, an `event`, a type parameter bound to `event` included?
+    /// `note_event_type_params` lists the latter by name, so other properties
+    /// are decided without looking a binding up.
+    pub(super) fn object_prop_is_event(
+        &self,
+        handle: usize,
+        cn: &str,
+        field: &str,
+        dt: &DataType,
+    ) -> bool {
+        self.class_dt_is_event(cn, dt)
+            || (self.event_param_prop(cn, field, dt)
+                && self
+                    .class_dt_type_param(cn, dt)
+                    .and_then(|tp| self.obj_type_param(handle, cn, tp))
+                    .is_some_and(|b| self.type_binding_is_event(&b)))
+    }
+
+    /// Is property `field` of class `cn`, declared `dt`, one that a type
+    /// parameter makes an `event` in some object constructed so far?
+    pub(super) fn event_param_prop(&self, cn: &str, field: &str, dt: &DataType) -> bool {
+        self.class_event_prop_names
+            .as_ref()
+            .is_some_and(|n| n.contains(field))
+            && self.class_dt_type_param(cn, dt).is_some()
+    }
+
+    /// §8.25: a class that binds a type parameter of a base to `event`
+    /// (`extends C#(event)`) runs the methods of `C` with events, so it shares
+    /// no compiled plan with a class extending another specialization: a
+    /// `(class, "event")` key for the object `handle` of such a class.
+    #[inline]
+    pub(super) fn event_binding_spec(&self, handle: usize) -> Option<(String, String)> {
+        if self.event_param_classes.is_empty() {
+            return None;
+        }
+        let inst = self.heap.get(handle)?.as_ref()?;
+        self.event_param_classes
+            .contains(inst.class_name.as_str())
+            .then(|| (inst.class_name.to_string(), "event".to_string()))
+    }
+
+    /// §8.25, §15.5: list the properties of the new object `handle` that a
+    /// type parameter of its class (`chain[0]`) or of an ancestor makes an
+    /// `event`, beside the ones declared so (`class_event_names`).
+    pub(super) fn note_event_type_params(
+        &mut self,
+        handle: usize,
+        chain: &[std::sync::Arc<super::elaborate::ElaboratedClass>],
+    ) {
+        let named = {
+            let names = self.event_type_names();
+            self.heap
+                .get(handle)
+                .and_then(|o| o.as_ref())
+                .is_some_and(|i| i.type_bindings().values().any(|b| names.contains(b.trim())))
+                || chain.iter().any(|cd| {
+                    cd.extends_type_args.iter().any(|a| names.contains(a.trim()))
+                        || cd.type_param_defaults.iter().any(|(_, d)| names.contains(d.trim()))
+                })
+        };
+        if !named {
+            return;
+        }
+        let mut found: Vec<String> = Vec::new();
+        let binds = chain.iter().any(|cd| {
+            cd.type_param_names.iter().any(|tp| {
+                self.obj_type_param(handle, &cd.name, tp)
+                    .is_some_and(|b| self.type_binding_is_event(&b))
+            })
+        });
+        if !binds {
+            return;
+        }
+        if let Some(leaf) = chain.first()
+            && !self.event_param_classes.contains(&leaf.name)
+        {
+            self.event_param_classes.insert(leaf.name.clone());
+        }
+        for cd in chain {
+            for (p, dt) in &cd.property_types {
+                if let Some(tp) = self.class_dt_type_param(&cd.name, dt)
+                    && self
+                        .obj_type_param(handle, &cd.name, tp)
+                        .is_some_and(|b| self.type_binding_is_event(&b))
+                {
+                    found.push(p.clone());
+                }
+            }
+        }
+        let known = self.class_event_names();
+        found.retain(|p| !known.contains(p));
+        if found.is_empty() {
+            return;
+        }
+        let mut names = (*known).clone();
+        names.extend(found);
+        self.class_event_prop_names = Some(std::rc::Rc::new(names));
+        // `ident_slow` lists these names too.
+        self.class_member_names_cell = std::cell::OnceCell::new();
+    }
+
     pub(super) fn note_event_handle_live(&mut self) {
         if self.next_event_obj_id == 0 {
             self.next_event_obj_id = 1;
@@ -907,7 +1089,7 @@ impl Simulator {
                 break;
             };
             if let Some(dt) = cd.property_types.get(field) {
-                return self.class_dt_is_event(&cn, dt);
+                return self.object_prop_is_event(handle, &cn, field, dt);
             }
             cur = cd.extends.clone();
         }
@@ -2090,7 +2272,7 @@ impl Simulator {
                 return false;
             };
             if let Some(dt) = cd.property_types.get(field) {
-                return self.class_dt_is_event(&cn, dt)
+                return self.object_prop_is_event(handle, cn, field, dt)
                     && (cd.array_properties.contains_key(field)
                         || cd.array_nd_properties.contains_key(field));
             }
@@ -2691,7 +2873,7 @@ impl Simulator {
                 return false;
             };
             if let Some(dt) = cd.property_types.get(base) {
-                return self.class_dt_is_event(&cd.name, dt);
+                return self.object_prop_is_event(handle, &cd.name, base, dt);
             }
             cur = cd.extends.as_deref();
         }
