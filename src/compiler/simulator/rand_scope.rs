@@ -55,7 +55,7 @@ impl Simulator {
                 if rand_mode {
                     names.extend(def.random_properties.iter().cloned());
                 } else {
-                    for (con_name, con) in &def.constraints {
+                    for (con_name, con) in def.constraints.iter() {
                         if con.is_static {
                             static_blocks.push((name.to_string(), con_name.clone()));
                         } else {
@@ -579,7 +579,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(name) else {
                 break;
             };
-            for prop in &cd.property_order {
+            for prop in cd.property_order.iter() {
                 let prop = if seen.insert(prop.clone()) {
                     prop.clone()
                 } else {

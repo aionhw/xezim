@@ -84,7 +84,7 @@ impl Simulator {
             .get_mut(cname)
             .map(std::sync::Arc::make_mut)
         {
-            for (a, t) in cd.extends_type_args.iter_mut().zip(texts) {
+            for (a, t) in std::sync::Arc::make_mut(&mut cd.extends_type_args).iter_mut().zip(texts) {
                 if let Some(t) = t {
                     *a = t;
                 }
@@ -272,7 +272,7 @@ impl Simulator {
             && let Some(cd) = self.module.classes.get_mut(cname).map(std::sync::Arc::make_mut)
         {
             for (i, new_text) in updates {
-                cd.extends_type_args[i] = new_text;
+                std::sync::Arc::make_mut(&mut cd.extends_type_args)[i] = new_text;
             }
         }
     }
@@ -318,7 +318,7 @@ impl Simulator {
             .get_mut(cname)
             .map(std::sync::Arc::make_mut)
         {
-            for (a, t) in cd.extends_type_args.iter_mut().zip(texts) {
+            for (a, t) in std::sync::Arc::make_mut(&mut cd.extends_type_args).iter_mut().zip(texts) {
                 if let Some(t) = t {
                     *a = t;
                 }
@@ -391,7 +391,7 @@ impl Simulator {
         }
         let order = &pcd.param_order;
         let mut texts: Vec<Option<String>> = vec![None; order.len()];
-        for a in &cd.extends_type_args {
+        for a in cd.extends_type_args.iter() {
             if let Some((n, v)) = Self::named_spec_arg(a) {
                 if let Some(i) = order.iter().position(|p| p == n) {
                     texts[i] = Some(v.to_string());
@@ -399,7 +399,7 @@ impl Simulator {
             }
         }
         let mut exprs: Vec<Option<Expression>> = vec![None; order.len()];
-        for e in &cd.extends_args {
+        for e in cd.extends_args.iter() {
             if let ExprKind::NamedArg(__z) = &e.kind
             {
                 if let Some(x) = __z.expr.as_ref() {
@@ -477,8 +477,8 @@ impl Simulator {
             .get_mut(cname)
             .map(std::sync::Arc::make_mut)
         {
-            cd.extends_type_args = new_texts;
-            cd.extends_args = new_exprs;
+            cd.extends_type_args = std::sync::Arc::new(new_texts);
+            cd.extends_args = std::sync::Arc::new(new_exprs);
         }
     }
 
@@ -861,7 +861,7 @@ impl Simulator {
             .map(|s| s.trim().to_string())
             .collect();
         let mut out = Vec::new();
-        for (prop, dt) in &cd.property_types {
+        for (prop, dt) in cd.property_types.iter() {
             if cd.virtual_iface_properties.contains_key(prop) {
                 continue;
             }
@@ -975,7 +975,7 @@ impl Simulator {
                 break;
             };
             let mut binds: HashMap<String, String> = HashMap::default();
-            for tp in &parent.type_param_names {
+            for tp in parent.type_param_names.iter() {
                 let frag = parent
                     .param_order
                     .iter()
@@ -997,7 +997,7 @@ impl Simulator {
                     binds.insert(tp.clone(), b);
                 }
             }
-            for (prop, dt) in &parent.property_types {
+            for (prop, dt) in parent.property_types.iter() {
                 if seen.contains(prop.as_str())
                     || parent.virtual_iface_properties.contains_key(prop)
                     || parent.static_properties.contains(prop)
@@ -1058,7 +1058,7 @@ impl Simulator {
         }
         let mut c = (*orig).clone();
         c.name = name.clone();
-        c.virtual_iface_properties.extend(adds);
+        std::sync::Arc::make_mut(&mut c.virtual_iface_properties).extend(adds);
         self.module
             .classes
             .insert(name.clone(), std::sync::Arc::new(c));
@@ -1172,7 +1172,7 @@ impl Simulator {
         if let Some(tp) = self.dep_type_param(cname) {
             // A type parameter takes no `#(...)`: any `extends BASE(args)`
             // arguments are the base constructor's (§8.7) and stay.
-            c.extends_type_args = self.base_projection_args(&tp, &b);
+            c.extends_type_args = std::sync::Arc::new(self.base_projection_args(&tp, &b));
         }
         self.module
             .classes
@@ -1235,7 +1235,7 @@ impl Simulator {
             }
             if let Some(cd) = self.module.classes.get_mut(c).map(std::sync::Arc::make_mut) {
                 for (i, full) in fixed {
-                    cd.type_param_defaults[i].1 = full;
+                    std::sync::Arc::make_mut(&mut cd.type_param_defaults)[i].1 = full;
                 }
             }
         }
@@ -1254,7 +1254,7 @@ impl Simulator {
             if let Some(e) = &cd.extends {
                 if cd.type_param_names.iter().any(|t| t == e) {
                     self.dep_base
-                        .insert(c.clone(), (e.clone(), cd.extends_type_args.clone()));
+                        .insert(c.clone(), (e.clone(), (*cd.extends_type_args).clone()));
                 }
             }
         }
@@ -1287,7 +1287,7 @@ impl Simulator {
                         .any(|p| Self::replace_ident_token(a, p, "\u{1}") != *a)
                 });
                 if names_param {
-                    let ea = cd.extends_type_args.clone();
+                    let ea = (*cd.extends_type_args).clone();
                     self.dep_base.insert(c.clone(), (e, ea));
                     added = true;
                 }
@@ -1322,7 +1322,7 @@ impl Simulator {
                 if let Some(cd) = self.module.classes.get_mut(c).map(std::sync::Arc::make_mut) {
                     cd.extends = Some(bkey.clone());
                     if let Some(proj) = proj {
-                        cd.extends_type_args = proj;
+                        cd.extends_type_args = std::sync::Arc::new(proj);
                     }
                 }
                 self.dep_default.insert(c.clone(), bkey);
@@ -1353,7 +1353,7 @@ impl Simulator {
                 continue;
             }
             let args: Vec<String> = if direct {
-                cd.extends_type_args.clone()
+                (*cd.extends_type_args).clone()
             } else {
                 targs
             };
@@ -1374,7 +1374,7 @@ impl Simulator {
             let key = self.ensure_spec_class(&b, &args);
             if let Some(cd) = self.module.classes.get_mut(c).map(std::sync::Arc::make_mut) {
                 if (!direct && cd.extends_type_args.is_empty()) || (direct && !args.is_empty()) {
-                    cd.extends_type_args = args;
+                    cd.extends_type_args = std::sync::Arc::new(args);
                 }
                 cd.extends = Some(key);
             }
@@ -1476,7 +1476,7 @@ impl Simulator {
                 {
                     cd.extends = Some(real);
                     if cd.extends_type_args.is_empty() && !resolved_args.is_empty() {
-                        cd.extends_type_args = resolved_args;
+                        cd.extends_type_args = std::sync::Arc::new(resolved_args);
                     }
                 }
             }
@@ -1534,7 +1534,7 @@ impl Simulator {
                 .get_mut(cname)
                 .map(std::sync::Arc::make_mut)
             {
-                cd.virtual_iface_properties.extend(adds);
+                std::sync::Arc::make_mut(&mut cd.virtual_iface_properties).extend(adds);
                 vif_added = true;
             }
         }
@@ -1701,7 +1701,7 @@ impl Simulator {
                 if let Some(cd) = self.get_class_def(&cname) {
                     let is_param = self.class_is_parameterized(&cd.name);
                     if is_param {
-                        for (prop, is_assoc, w) in &cd.static_collections {
+                        for (prop, is_assoc, w) in cd.static_collections.iter() {
                             static_colls.push((
                                 cd.name.clone(),
                                 prop.clone(),
@@ -1710,7 +1710,7 @@ impl Simulator {
                                 cd.property_inits.get(prop).cloned(),
                             ));
                         }
-                        for (prop, _, _, w) in &cd.static_fixed_arrays {
+                        for (prop, _, _, w) in cd.static_fixed_arrays.iter() {
                             static_fixed.push((
                                 cd.name.clone(),
                                 prop.clone(),
@@ -1719,7 +1719,7 @@ impl Simulator {
                             ));
                         }
                     }
-                    for (prop, expr) in &cd.property_inits {
+                    for (prop, expr) in cd.property_inits.iter() {
                         if is_param
                             && cd.static_properties.contains(prop)
                             && !cd.static_collections.iter().any(|(n, ..)| n == prop)
@@ -2334,7 +2334,7 @@ impl Simulator {
                     // argument would shift one slot left; the textual list keeps
                     // every position.
                     let mut v: Vec<String> = Vec::with_capacity(cd.extends_type_args.len());
-                    for t in &cd.extends_type_args {
+                    for t in cd.extends_type_args.iter() {
                         let t = t.trim();
                         if Self::spec_projection(t).is_some() {
                             // `BASE#[i]`: an argument of this class's binding of
@@ -2775,10 +2775,10 @@ impl Simulator {
         for class in scopes {
             let definition = self.module.classes.get(class)?;
             let arguments = Self::split_spec_args(&signature(class));
-            for parameter in &definition.type_param_names {
+            for parameter in definition.type_param_names.iter() {
                 parameters.remove(parameter);
             }
-            for (parameter, _) in &definition.param_defaults {
+            for (parameter, _) in definition.param_defaults.iter() {
                 parameters.remove(parameter);
             }
             let mut supplied = Vec::new();
@@ -2792,7 +2792,7 @@ impl Simulator {
             }
             for _ in 0..definition.param_defaults.len() {
                 let mut changed = false;
-                for (parameter, initializer) in &definition.param_defaults {
+                for (parameter, initializer) in definition.param_defaults.iter() {
                     if supplied.contains(&parameter.as_str()) || parameters.contains_key(parameter)
                     {
                         continue;
@@ -2812,10 +2812,10 @@ impl Simulator {
                         parameters = self.copy_param_table();
                         for scope in self.class_parameter_scopes(class) {
                             let definition = self.module.classes.get(scope)?;
-                            for parameter in &definition.type_param_names {
+                            for parameter in definition.type_param_names.iter() {
                                 parameters.remove(parameter);
                             }
-                            for (parameter, _) in &definition.param_defaults {
+                            for (parameter, _) in definition.param_defaults.iter() {
                                 parameters.remove(parameter);
                             }
                         }
@@ -4700,9 +4700,9 @@ impl Simulator {
             let parent: &str = cd.extends.as_deref()?;
             if let Some(pcd) = self.module.classes.get(parent) {
                 let order: Vec<String> = if pcd.param_order.is_empty() {
-                    pcd.type_param_names.clone()
+                    (*pcd.type_param_names).clone()
                 } else {
-                    pcd.param_order.clone()
+                    (*pcd.param_order).clone()
                 };
                 let mut next: std::collections::HashMap<String, String> =
                     std::collections::HashMap::new();
@@ -4768,9 +4768,9 @@ impl Simulator {
         carried: &std::collections::HashMap<String, String>,
     ) -> String {
         let order: Vec<String> = if cd.param_order.is_empty() {
-            cd.type_param_names.clone()
+            (*cd.type_param_names).clone()
         } else {
-            cd.param_order.clone()
+            (*cd.param_order).clone()
         };
         let mut out: Vec<String> = Vec::with_capacity(order.len());
         for (i, p) in order.iter().enumerate() {
@@ -5133,7 +5133,7 @@ impl Simulator {
         }
         let mut scope = module.parameters.clone();
         for c in chain.iter().rev() {
-            for (name, init) in &c.param_defaults {
+            for (name, init) in c.param_defaults.iter() {
                 if let Some(init) = init {
                     let v = super::elaborate::eval_const_expr_val_env(init, &scope);
                     // A default that cannot fold here (a type-parameter
@@ -5268,7 +5268,7 @@ impl Simulator {
             {
                 return None;
             }
-            for (td_name, dt) in &cd.typedef_targets {
+            for (td_name, dt) in cd.typedef_targets.iter() {
                 if !matches!(dt, DataType::Enum(_)) {
                     continue;
                 }
@@ -5371,7 +5371,7 @@ impl Simulator {
             if let Some(cd) = cd
                 && cd.is_interface
             {
-                for imp in &cd.implements {
+                for imp in cd.implements.iter() {
                     if !seen.contains(imp) {
                         chain_classes.push(imp.clone());
                         seen.push(imp.clone());
@@ -5414,7 +5414,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(cn).filter(|_| guard < 64) else {
                 break;
             };
-            for (td_name, dt) in &cd.typedef_targets {
+            for (td_name, dt) in cd.typedef_targets.iter() {
                 let DataType::Enum(et) = dt else {
                     continue;
                 };

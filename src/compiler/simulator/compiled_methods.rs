@@ -420,7 +420,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
             };
-            for (p, dt) in &cd.property_types {
+            for (p, dt) in cd.property_types.iter() {
                 // Statics live in the class-static store, not an instance's
                 // unslotted side map — a struct-cell read/write through `this`
                 // would miss them. Exclude (`cd.static_properties`).
@@ -1030,7 +1030,7 @@ impl Simulator {
                 let Some(cd) = self.module.classes.get(&c) else {
                     break;
                 };
-                for (td_name, dt) in &cd.typedef_targets {
+                for (td_name, dt) in cd.typedef_targets.iter() {
                     if !matches!(dt, DataType::Enum(_)) {
                         continue;
                     }
@@ -2765,7 +2765,7 @@ impl Simulator {
                 .module
                 .classes
                 .get(cname)
-                .map(|cd| cd.type_param_names.clone());
+                .map(|cd| (*cd.type_param_names).clone());
             let returns_type_param =
                 cd_type_params
                     .as_ref()
@@ -3930,7 +3930,7 @@ impl Simulator {
                             // Reuse the inheritance walk. Only the effective declaration
                             // may supply the binding, never a hidden base property.
                             for (owner, cd) in seen.iter().zip(&chain) {
-                                for (name, (iface, _)) in &cd.virtual_iface_properties {
+                                for (name, (iface, _)) in cd.virtual_iface_properties.iter() {
                                     facts.vif_instances.entry(iface.clone()).or_default();
                                     if cd.static_properties.contains(name)
                                         || cd.array_properties.contains_key(name)
@@ -4332,7 +4332,7 @@ impl Simulator {
                         let Some(cd) = self.module.classes.get(&cn) else {
                             break;
                         };
-                        for name in &cd.type_param_names {
+                        for name in cd.type_param_names.iter() {
                             let binding = self.obj_type_param(handle, &cn, name).and_then(
                                 |binding| {
                                     self.bound_type_dt(&binding)
@@ -4349,7 +4349,7 @@ impl Simulator {
                                 unresolved_type_names.insert(name.clone());
                             }
                         }
-                        for (name, dt) in &cd.typedef_targets {
+                        for (name, dt) in cd.typedef_targets.iter() {
                             if matches!(dt, DataType::Enum(_)) {
                                 if let Some(members) = self.module.enum_members.get(name) {
                                     for (member, _) in members {
@@ -4530,7 +4530,7 @@ impl Simulator {
                         && let Some(cd) = self.module.classes.get(cname)
                         && !cd.type_param_names.is_empty()
                     {
-                        for (n, dt) in &cd.property_types {
+                        for (n, dt) in cd.property_types.iter() {
                             if let DataType::TypeReference { name, .. } = dt
                                 && cd.type_param_names.contains(&name.name.name)
                                 && !cd.static_properties.contains(n)
@@ -8053,7 +8053,7 @@ impl Simulator {
             if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
                 break;
             }
-            for (name, dt) in &cd.property_types {
+            for (name, dt) in cd.property_types.iter() {
                 if !seen.insert(name.clone())
                     || cd.param_sized_props.contains_key(name)
                     || self.class_member_names().hidden_colls.contains(name)
@@ -8202,12 +8202,12 @@ impl Simulator {
                 }
             }
         } else if let Some(cd) = self.module.classes.get(cname) {
-            for (name, (bounds, _)) in &cd.static_nd_arrays {
+            for (name, (bounds, _)) in cd.static_nd_arrays.iter() {
                 if bounds.len() == 2 && !self.class_member_names().hidden_colls.contains(name) {
                     compiler.matrix_members.insert(name.clone(), true);
                 }
             }
-            for (name, shape) in &cd.prop_coll_shapes {
+            for (name, shape) in cd.prop_coll_shapes.iter() {
                 use super::elaborate::Dim;
                 if !cd.static_properties.contains(name)
                     && cd.param_order.is_empty()
@@ -8241,7 +8241,7 @@ impl Simulator {
                     compiler.matrix_members.insert(name.clone(), false);
                 }
             }
-            for (name, dt) in &cd.property_types {
+            for (name, dt) in cd.property_types.iter() {
                 if self.class_member_names().hidden_colls.contains(name) {
                     continue;
                 }
@@ -8270,7 +8270,7 @@ impl Simulator {
                 if !decl.param_order.is_empty() {
                     break;
                 }
-                for (n, _, _, w) in &decl.static_fixed_arrays {
+                for (n, _, _, w) in decl.static_fixed_arrays.iter() {
                     if self.class_member_names().hidden_colls.contains(n) {
                         continue;
                     }
@@ -8294,7 +8294,7 @@ impl Simulator {
                 compiler.set_tasks(&self.module.tasks);
             }
             if cd.param_order.is_empty() {
-                for (n, (dims, w)) in &cd.array_nd_properties {
+                for (n, (dims, w)) in cd.array_nd_properties.iter() {
                     if cd
                         .property_types
                         .get(n)

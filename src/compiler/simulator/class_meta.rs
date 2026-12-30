@@ -194,7 +194,7 @@ impl Simulator {
             None => Vec::new(),
         };
 
-        let mut iface_queue: Vec<String> = cd.implements.clone();
+        let mut iface_queue: Vec<String> = (*cd.implements).clone();
         if cd.is_interface {
             if let Some(ext) = &cd.extends {
                 iface_queue.push(ext.clone());
@@ -206,7 +206,7 @@ impl Simulator {
                 continue;
             }
             if let Some(icd) = self.canonical_class_entry(&iface_name) {
-                iface_queue.extend(icd.extends.iter().chain(&icd.implements).cloned());
+                iface_queue.extend(icd.extends.iter().chain(icd.implements.iter()).cloned());
                 if let Some(iid) = self.resolve_or_build_class_meta(&iface_name, active) {
                     ifaces.push(iid);
                     let tbl = self.class_meta.borrow();

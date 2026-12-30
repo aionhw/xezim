@@ -382,7 +382,7 @@ impl Simulator {
                 Some((l, h, w))
             })?;
         let mut param_overrides: HashMap<String, Value> = HashMap::default();
-        for (name, _) in &cd.param_defaults {
+        for (name, _) in cd.param_defaults.iter() {
             if !cd.array_properties.contains_key(name)
                 && let Some(v) = self.resolve_value_param_in_current(name)
             {

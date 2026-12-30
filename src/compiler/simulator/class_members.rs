@@ -2012,7 +2012,7 @@ impl Simulator {
                 names.extend(cd.array_nd_properties.keys().cloned());
                 names.extend(cd.static_collections.iter().map(|(n, ..)| n.clone()));
                 names.extend(cd.static_fixed_arrays.iter().map(|(n, ..)| n.clone()));
-                for (p, sig) in &cd.properties {
+                for (p, sig) in cd.properties.iter() {
                     if sig
                         .type_name
                         .as_deref()
@@ -4701,7 +4701,7 @@ impl Simulator {
     pub(super) fn collect_static_struct_props(module: &ElaboratedModule) -> HashSet<String> {
         let mut out = HashSet::default();
         for cd in module.classes.values() {
-            for name in &cd.static_properties {
+            for name in cd.static_properties.iter() {
                 if matches!(
                     cd.property_types.get(name),
                     Some(DataType::Struct(_) | DataType::TypeReference { .. })
@@ -5730,7 +5730,7 @@ impl Simulator {
                 .get(&i)
                 .or_else(|| self.module.classes.get(&strip(&i)))
             {
-                ifaces.extend(cd.extends.iter().chain(&cd.implements).cloned());
+                ifaces.extend(cd.extends.iter().chain(cd.implements.iter()).cloned());
             }
         }
         false

@@ -130,13 +130,13 @@ impl Simulator {
         // stale fields; replaying readers also repeats their side effects.
         let mut ordered: Vec<(String, &Expression)> =
             Vec::with_capacity(cdef.property_inits.len());
-        for name in &cdef.property_order {
+        for name in cdef.property_order.iter() {
             if let Some(expr) = cdef.property_inits.get(name) {
                 ordered.push((name.clone(), expr));
             }
         }
         if ordered.len() < cdef.property_inits.len() {
-            for (name, expr) in &cdef.property_inits {
+            for (name, expr) in cdef.property_inits.iter() {
                 if !cdef.property_order.iter().any(|p| p == name) {
                     ordered.push((name.clone(), expr));
                 }

@@ -73,7 +73,7 @@ pub fn record_static_array_bounds(
     };
     for (key, prop, bounds) in props {
         if let Some(cd) = elab.classes.get_mut(&key).map(std::sync::Arc::make_mut) {
-            cd.array_prop_decl_dims.insert(prop, bounds);
+            std::sync::Arc::make_mut(&mut cd.array_prop_decl_dims).insert(prop, bounds);
         }
     }
 }

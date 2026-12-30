@@ -2989,7 +2989,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(cn) else {
                 continue;
             };
-            for (pn, init) in &cd.param_defaults {
+            for (pn, init) in cd.param_defaults.iter() {
                 if cd.param_order.iter().any(|p| p == pn) {
                     continue;
                 }
@@ -3148,7 +3148,7 @@ impl Simulator {
             c = cd.extends.clone();
         }
         for cd in chain.iter().rev() {
-            for (pn, init) in &cd.param_defaults {
+            for (pn, init) in cd.param_defaults.iter() {
                 if let Some(init) = init {
                     let env = super::elaborate::ParamEnv::Overlay {
                         base: &self.module.parameters,
@@ -3178,7 +3178,7 @@ impl Simulator {
         self.current_spec = saved;
         // Evaluate body constants after the specialization is bound. The
         // derived class may declare a constant with the same name.
-        for (name, init) in &self.module.classes.get(owner)?.param_defaults {
+        for (name, init) in self.module.classes.get(owner)?.param_defaults.iter() {
             if params.contains_key(name) {
                 continue;
             }
@@ -3316,7 +3316,7 @@ impl Simulator {
                     overridden.insert(pn);
                 }
                 if !overridden.is_empty() {
-                    for (pn, init) in &cls.param_defaults {
+                    for (pn, init) in cls.param_defaults.iter() {
                         if !overridden.contains(pn)
                             && let Some(init) = init
                         {

@@ -1723,7 +1723,7 @@ impl Simulator {
                 } else {
                     HashSet::default()
                 };
-                for p in &cd.random_properties {
+                for p in cd.random_properties.iter() {
                     if Self::rand_decl_live(cd, p, &hidden) {
                         out.insert(p.clone());
                     }

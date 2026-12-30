@@ -8918,7 +8918,7 @@ impl Simulator {
                 }
             }
         }
-        for (pn, init) in &cd.param_defaults {
+        for (pn, init) in cd.param_defaults.iter() {
             if val_params.contains_key(pn) {
                 continue;
             }
