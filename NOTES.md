@@ -92,6 +92,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   fixed-width input arguments and resolve zero-argument calls through type
   parameters. Calls that need reference writeback retain interpreter binding.
 
+- **Correctness** — A constraint guard whose evaluation errors (a read
+  through a null handle) now fails the constraint, so `randomize()`
+  returns 0, instead of making an implication vacuously true (§18.5.13).
+  A definite operand still overrides the error: FALSE && ERROR is FALSE
+  and TRUE || ERROR is TRUE.
+
 - **Correctness** — An increment or decrement match item (`x++`, `++x`,
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The

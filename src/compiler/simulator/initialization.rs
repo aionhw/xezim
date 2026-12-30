@@ -6208,6 +6208,7 @@ impl Simulator {
             referenced_class_typedefs,
             ctor_class_stack: Vec::new(),
             reported_null_derefs: std::collections::HashSet::default(),
+            null_deref_errors: 0,
             pending_spec_inits: Vec::new(),
             spec_init_depth: 0,
             construct_init_depth: 0,

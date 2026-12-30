@@ -66,6 +66,7 @@ mod class_type_param_default_width;
 mod class_unpacked_struct_array_store;
 mod collection_of_handles_new;
 mod constraint_foreach_signed_indices;
+mod constraint_guard_error;
 mod constructor_body_ports;
 mod ctor_bare_member_dynarray_size;
 mod explicit_param_static_coll_read;

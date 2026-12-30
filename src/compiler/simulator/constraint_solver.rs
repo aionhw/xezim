@@ -3703,6 +3703,57 @@ impl Simulator {
         constraints.iter().any(|con| con.items.iter().any(contains))
     }
 
+    /// §18.5.13 (Fig. 18-3): evaluate a constraint guard, returning
+    /// `None` for ERROR. A subexpression that errors (a read through a
+    /// null handle) makes the guard ERROR unless a definite operand
+    /// overrides it — FALSE && ERROR is FALSE and TRUE || ERROR is TRUE,
+    /// while FALSE || ERROR, TRUE && ERROR and !ERROR are ERROR.
+    pub(super) fn eval_constraint_guard(&mut self, condition: &Expression) -> Option<bool> {
+        // Three-valued over the boolean structure: an errored leaf is
+        // ERROR whatever value the failed read produced (a null-handle
+        // read yields 0, so `FALSE || ERROR` would otherwise look like a
+        // definite FALSE), and `&&`/`||`/`!` combine per Fig. 18-3.
+        match &condition.kind {
+            ExprKind::Paren(inner) => self.eval_constraint_guard(inner),
+            ExprKind::Unary {
+                op: UnaryOp::LogNot,
+                operand,
+            } => self.eval_constraint_guard(operand).map(|v| !v),
+            ExprKind::Binary {
+                op: BinaryOp::LogAnd,
+                left,
+                right,
+            } => match (
+                self.eval_constraint_guard(left),
+                self.eval_constraint_guard(right),
+            ) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            ExprKind::Binary {
+                op: BinaryOp::LogOr,
+                left,
+                right,
+            } => match (
+                self.eval_constraint_guard(left),
+                self.eval_constraint_guard(right),
+            ) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
+            _ => {
+                let errors_before = self.null_deref_errors;
+                let value = self.eval_expr(condition);
+                if self.null_deref_errors != errors_before {
+                    return None;
+                }
+                Some(value.is_true())
+            }
+        }
+    }
+
     pub(super) fn rand_item_accept(
         &mut self,
         handle: usize,
@@ -3727,7 +3778,11 @@ impl Simulator {
                 else_item,
                 ..
             } => {
-                return if self.eval_expr(condition).is_true() {
+                // §18.5.13: an ERROR guard fails the constraint.
+                let Some(guard) = self.eval_constraint_guard(condition) else {
+                    return false;
+                };
+                return if guard {
                     self.rand_item_accept(handle, then_item, rand_colls, fe_failed)
                 } else {
                     else_item.as_ref().is_none_or(|item| {
@@ -3740,8 +3795,33 @@ impl Simulator {
                 constraint,
                 ..
             } => {
-                return !self.eval_expr(condition).is_true()
+                // §18.5.13: an ERROR guard fails the constraint; it does
+                // not make the implication vacuously true.
+                let Some(guard) = self.eval_constraint_guard(condition) else {
+                    return false;
+                };
+                return !guard
                     || self.rand_item_accept(handle, constraint, rand_colls, fe_failed);
+            }
+            // `cond -> consequent` inside a constraint block is one
+            // LogImplies expression, not an Implication item; its guard
+            // follows the same §18.5.13 ERROR rule.
+            ConstraintItem::Expr(e)
+                if matches!(
+                    &Self::unparen(e).kind,
+                    ExprKind::Binary {
+                        op: BinaryOp::LogImplies,
+                        ..
+                    }
+                ) =>
+            {
+                let ExprKind::Binary { left, .. } = &Self::unparen(e).kind else {
+                    unreachable!()
+                };
+                let Some(guard) = self.eval_constraint_guard(left) else {
+                    return false;
+                };
+                return !guard || self.check_constraint_item(handle, item);
             }
             _ => {}
         }

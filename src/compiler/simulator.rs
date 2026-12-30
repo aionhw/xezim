@@ -2711,6 +2711,10 @@ pub struct Simulator {
     ctor_class_stack: Vec<(usize, String)>,
     /// (var.prop) null-deref reads already reported (in-method soft errors).
     reported_null_derefs: std::collections::HashSet<String>,
+    /// Count of in-method null-deref soft errors, reported or deduplicated.
+    /// A constraint guard (§18.5.13) snapshots this around its evaluation:
+    /// a change means a subexpression errored (ERROR in Fig. 18-3).
+    null_deref_errors: u64,
     /// Queue of specializations pending static-init, processed iteratively
     /// by `ensure_spec_statics` to avoid deep Rust stack recursion.
     pending_spec_inits: Vec<(String, String)>,
