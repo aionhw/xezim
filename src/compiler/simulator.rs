@@ -2941,6 +2941,8 @@ pub struct Simulator {
     local_stack: Vec<LocalFrame>,
     /// Open block scopes; see `ProcessContext::block_scope_saves`.
     block_scope_saves: Vec<BlockScopeSave>,
+    /// Undo log for block/method-local `typedef` statements (§6.18).
+    pub(super) local_typedef_undo: Vec<(String, Option<u32>, Option<crate::ast::types::DataType>)>,
     /// `(body address, frame generation)` of the synchronous loop body whose
     /// block scope `loop_scope_open` holds open across iterations.
     hoisted_scope: (usize, u64),

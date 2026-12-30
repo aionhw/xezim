@@ -4627,6 +4627,135 @@ impl Simulator {
                     }
                 }
             }
+            for (prop, (shape, _)) in cdef.array_nd_properties.iter() {
+                if !Self::coll_decl_live(&cdef.name, prop, &hidden) {
+                    continue;
+                }
+                let storage_prop = if hidden.contains(prop.as_str()) {
+                    format!("{}::{}", cdef.name, prop)
+                } else {
+                    prop.clone()
+                };
+                let Some(concrete) = self.class_prop_type_name(handle, &storage_prop) else {
+                    continue;
+                };
+                let concrete = concrete.trim().to_string();
+                let mut new_w = self.concrete_type_width(&concrete).filter(|&w| w > 0);
+                let mut new_fill: Option<Value> = None;
+                let mut new_dt: Option<DataType> = None;
+                let mut new_signed: Option<bool> = None;
+                match concrete.as_str() {
+                    "real" | "realtime" => {
+                        new_w = Some(64);
+                        new_fill = Some(Value::from_f64(0.0));
+                        new_dt = Some(DataType::Real {
+                            kind: crate::ast::types::RealType::Real,
+                            span: crate::ast::Span::dummy(),
+                        });
+                        new_signed = Some(false);
+                    }
+                    "shortreal" => {
+                        new_w = Some(32);
+                        new_fill = Some(Value::from_f64(0.0));
+                        new_dt = Some(DataType::Real {
+                            kind: crate::ast::types::RealType::ShortReal,
+                            span: crate::ast::Span::dummy(),
+                        });
+                        new_signed = Some(false);
+                    }
+                    "string" => {
+                        new_fill = Some(Value::from_string(""));
+                        new_dt = Some(DataType::Simple {
+                            kind: crate::ast::types::SimpleType::String,
+                            span: crate::ast::Span::dummy(),
+                        });
+                    }
+                    _ => {
+                        if let Some(w) = new_w
+                            && let Some(starts_x) = self.concrete_type_starts_x(&concrete)
+                        {
+                            new_fill = Some(if starts_x {
+                                Value::new(w)
+                            } else {
+                                Value::zero(w)
+                            });
+                        }
+                    }
+                }
+                let is_fixed_scalar = self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.extra_fixed_scalar(prop))
+                    .is_some();
+                if is_fixed_scalar {
+                    if let Some(inst) = self.heap.get_mut(handle).and_then(|o| o.as_deref_mut())
+                        && let Some(ec) = inst.extra_fixed_scalar_mut(prop)
+                    {
+                        if let Some(w) = new_w {
+                            ec.elem_width = w;
+                        }
+                        if let Some(fill) = new_fill {
+                            ec.fixed_fill = Some(fill);
+                        }
+                        if let Some(dt) = new_dt {
+                            ec.elem_dt = Some(dt);
+                        }
+                        if let Some(s) = new_signed {
+                            ec.is_signed = s;
+                        }
+                    }
+                } else {
+                    let scoped = format!("{}#{}", handle, storage_prop);
+                    let eff_shape = if let Some((a0, a1, _)) = self.array_2d_opt(&scoped) {
+                        vec![a0, a1]
+                    } else if let Some((s, _)) = self.array_nd_opt(&scoped) {
+                        s.to_vec()
+                    } else {
+                        shape.clone()
+                    };
+                    if let Some(w) = new_w {
+                        if eff_shape.len() == 2 {
+                            if let Some((a, b, _)) = self.array_2d_opt(&scoped) {
+                                class_metadata!(self.module.arrays_2d, insert(scoped.clone(), (a, b, w)));
+                            }
+                        } else if let Some((s, _)) = self.array_nd_opt(&scoped) {
+                            let s = s.to_vec();
+                            class_metadata!(self.module.arrays_nd, insert(scoped.clone(), (s, w)));
+                        }
+                    }
+                    if new_fill.is_some() || new_w.is_some() {
+                        let total: i64 = eff_shape.iter().map(|&(lo, hi)| (hi - lo + 1).max(0)).product();
+                        if total > 0 && total <= 65536 {
+                            let mut idx: Vec<i64> = eff_shape.iter().map(|d| d.0).collect();
+                            'fill: loop {
+                                let mut name = scoped.clone();
+                                for v in &idx {
+                                    name = format!("{}[{}]", name, v);
+                                }
+                                if let Some(w) = new_w {
+                                    self.widths.insert(name.clone(), w);
+                                }
+                                if let Some(fill) = &new_fill {
+                                    self.sig_insert(name, fill.clone());
+                                }
+                                let mut k = eff_shape.len();
+                                loop {
+                                    if k == 0 {
+                                        break 'fill;
+                                    }
+                                    k -= 1;
+                                    idx[k] += 1;
+                                    if idx[k] <= eff_shape[k].1 {
+                                        break;
+                                    }
+                                    idx[k] = eff_shape[k].0;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // §8.25: the default specialization and an explicit binding can
             // have equal widths but different state domains (int/integer).
             for (prop, sig) in cdef.properties.iter() {

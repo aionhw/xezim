@@ -2009,7 +2009,16 @@ impl<'a> Ck<'a> {
             }
             ExprKind::TypeLiteral(dt) => self.datatype_sig(dt),
             // Only the text of its arguments is kept.
-            ExprKind::Specialization(x) => format!("{}{SPEC_TAG}?>", self.expr_sig(&x.base)),
+            ExprKind::Specialization(x) => {
+                let base = self.expr_sig(&x.base);
+                let args = x.type_args_text.trim();
+                let sig = if args.is_empty() {
+                    self.default_class_sig(&base).unwrap_or_else(|| "?".into())
+                } else {
+                    spec_text_to_sig(args)
+                };
+                format!("{base}{SPEC_TAG}{sig}>")
+            }
             ExprKind::NamedArg(bx_named_arg4) if bx_named_arg4.expr.is_some() => {let Some(v) = bx_named_arg4.expr.as_ref() else { unreachable!() }; let name = &bx_named_arg4.name;
                 format!(".{}({})", name.name, self.expr_sig(v))
             }
@@ -2471,7 +2480,24 @@ impl<'a> Ck<'a> {
             if out.len() > 64 {
                 return None;
             }
-            let next = ci.base.clone();
+            let next = ci.base.as_ref().map(|b| {
+                if (class_tag_sig(&cur).is_some() || out.is_empty())
+                    && let Some(idx) = ci.params.iter().position(|p| p.is_type && p.name == *b)
+                {
+                    let sig = class_tag_sig(&cur)
+                        .map(str::to_string)
+                        .or_else(|| self.default_class_sig(class_base(&cur)));
+                    if let Some(sig) = sig
+                        && let Some(arg) = split_sig(&sig).get(idx)
+                    {
+                        let arg = arg.trim();
+                        if !arg.is_empty() && arg != "?" {
+                            return arg.to_string();
+                        }
+                    }
+                }
+                b.clone()
+            });
             out.push((cur, ci));
             match next {
                 Some(b) => {
@@ -2491,18 +2517,33 @@ impl<'a> Ck<'a> {
 
     /// §8.15: is class `sub` the class `sup` or derived from it?
     fn derives(&self, sub: &str, sup: &str) -> Option<bool> {
+        self.derives_impl(sub, sup, false)
+    }
+
+    /// §8.15: is class `sub` strictly derived from `sup` (excluding `sub` itself)?
+    fn strictly_derives(&self, sub: &str, sup: &str) -> Option<bool> {
+        self.derives_impl(sub, sup, true)
+    }
+
+    fn derives_impl(&self, sub: &str, sup: &str, strict: bool) -> Option<bool> {
         let sup_ci = self.class(sup)?;
         if sup_ci.interface {
             return None;
         }
         let chain = self.class_chain_any(sub)?;
         let sup_short = class_base(sup).rsplit("::").next();
-        for (c, _) in &chain {
+        for (c, _) in chain.iter().skip(usize::from(strict)) {
             let cb = class_base(c);
-            if cb == class_base(sup)
+            let name_match = cb == class_base(sup)
                 || (sup_short.is_some_and(|s| cb.rsplit("::").next() == Some(s))
-                    && self.is_class_name(sup_short.unwrap()))
-            {
+                    && self.is_class_name(sup_short.unwrap()));
+            if name_match {
+                if class_tag_sig(c).is_some()
+                    && self.param_class(class_base(sup)).is_some()
+                    && self.same_spec_of(c, sup) == Some(false)
+                {
+                    continue;
+                }
                 return Some(true);
             }
         }
@@ -3618,6 +3659,9 @@ impl<'a> Ck<'a> {
                         // them needs $cast. An unrenderable default (complex type
                         // or a required parameter) fails open (accepts).
                         if self.same_spec_of(a, b) != Some(false) {
+                            return None;
+                        }
+                        if self.strictly_derives(b, a) == Some(true) {
                             return None;
                         }
                         let sig = |n: &str| {
@@ -5817,6 +5861,7 @@ impl<'a> Ck<'a> {
                         | BinaryOp::WildcardNeq
                 ) {
                     if let (Ty::Class(a), Ty::Class(b)) = (&lt, &rt)
+                        && class_base(a) != class_base(b)
                         && self.derives(a, b) == Some(false)
                         && self.derives(b, a) == Some(false)
                     {
@@ -6803,6 +6848,51 @@ fn cut_int(v: i64, bits: u64, signed: bool) -> Option<i64> {
         64 => Some(v),
         _ => (v >= 0).then_some(v),
     }
+}
+
+/// Normalize `#(...)` inside specialization argument text to `#<...>` so
+/// `same_spec` and `class_chain_any` can match nested specializations.
+fn spec_text_to_sig(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut stack: Vec<bool> = Vec::new();
+    let mut chars = text.trim().chars().peekable();
+    let mut in_string = false;
+    let mut prev = ' ';
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if c == '"' && prev != '\\' {
+                in_string = false;
+            }
+            prev = c;
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+            }
+            '#' if chars.peek() == Some(&'(') => {
+                chars.next();
+                stack.push(true);
+                out.push_str(SPEC_TAG);
+            }
+            '(' => {
+                stack.push(false);
+                out.push(c);
+            }
+            ')' => {
+                if stack.pop() == Some(true) {
+                    out.push('>');
+                } else {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+        prev = c;
+    }
+    out
 }
 
 /// The comma-separated arguments of a specialization signature.

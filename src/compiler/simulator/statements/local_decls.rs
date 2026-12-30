@@ -194,6 +194,16 @@ impl Simulator {
                         .filter(|&w| w > 0)
                         .or_else(|| {
                             super::elaborate::specialized_class_scope_width(name, &self.module)
+                        })
+                        .or_else(|| {
+                            (name.scopes.len() == 1 && name.scopes[0].type_args.is_empty())
+                                .then(|| {
+                                    self.class_scoped_type_param_width(
+                                        &name.scopes[0].name.name,
+                                        &name.name.name,
+                                    )
+                                })
+                                .flatten()
                         });
                     width.and_then(|w| {
                         let mut total: u64 = u64::from(w);

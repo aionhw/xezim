@@ -1574,6 +1574,7 @@ impl Simulator {
                 }
             }
         }
+        Self::alias_hidden_collections(&mut self.module);
     }
 
     /// Run side-effecting static initializers (those containing function
@@ -2995,7 +2996,7 @@ impl Simulator {
     /// A `bit`/`logic`/`reg` vector fragment whose packed range bounds are
     /// constant expressions, with each bound folded to a decimal; None when
     /// every bound is already a number or one does not fold.
-    fn fold_vector_frag_ranges(&self, frag: &str) -> Option<String> {
+    pub(super) fn fold_vector_frag_ranges(&self, frag: &str) -> Option<String> {
         let kw = ["bit", "logic", "reg"]
             .into_iter()
             .find(|k| frag.starts_with(k))?;

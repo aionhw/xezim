@@ -4104,11 +4104,15 @@ impl Simulator {
                     if let Some(k) = heat_key {
                         self.compiled_method_heat_stack.push(k);
                     }
+                    let typedef_undo_mark = self.local_typedef_undo.len();
                     for stmt in body {
                         self.exec_statement(stmt);
                         if self.break_flag || self.return_flag {
                             break;
                         }
+                    }
+                    if self.local_typedef_undo.len() > typedef_undo_mark {
+                        self.restore_local_typedefs(typedef_undo_mark);
                     }
                     if heat_key.is_some() {
                         self.compiled_method_heat_stack.pop();
