@@ -718,3 +718,33 @@ fn nested_record_drivers() {
 fn nested_record_activity() {
     check("nested_record_activity");
 }
+
+/// §14.7.5.3. Clear activity on the next delta, even for idle groups.
+#[test]
+fn delta_groups() {
+    check("delta_groups");
+}
+
+/// §14.7.3.2. Apply overlapping writes from one driver before comparing.
+#[test]
+fn shared_rows() {
+    check("shared_rows");
+}
+
+/// §10.10. Static loop ranges with nonzero labels and reversed iteration.
+#[test]
+fn address_loop() {
+    check("address_loop");
+}
+
+/// §14.7.3.2. Overlapping drivers keep independent values and resolve.
+#[test]
+fn shared_overlap() {
+    check("shared_overlap");
+}
+
+/// §14.7.5.3. Sparse element events alongside a timed driver.
+#[test]
+fn sparse_parts() {
+    check("sparse_parts");
+}

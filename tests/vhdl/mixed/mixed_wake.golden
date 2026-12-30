@@ -1,0 +1,6 @@
+init 0000 0000
+first 1x11 0000
+second 1x10 0000
+queued 1010 1x11
+next 1010 1x10
+idle 1010 1010
