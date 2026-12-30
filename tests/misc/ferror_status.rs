@@ -278,3 +278,45 @@ endmodule
         ]
     );
 }
+
+/// §21.3.4.1: `$ungetc` returns 0 on success and EOF (-1) on failure;
+/// unlike C `ungetc`, it does not return the pushed-back character.
+#[test]
+fn ungetc_returns_zero_on_success_and_eof_on_failure() {
+    let dir = RunDir::new();
+    let path = dir
+        .0
+        .to_str()
+        .unwrap()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let source = r#"
+module top;
+  int fd, c, code;
+  initial begin
+    fd = $fopen("@DIR@/input", "w");
+    $fwrite(fd, "A");
+    $fclose(fd);
+    fd = $fopen("@DIR@/input", "r");
+    c = $fgetc(fd);
+    code = $ungetc(c, fd);
+    $display("ungetc %0d %0d %0d", c, code, $fgetc(fd));
+    $display("ungetc-eof-char %0d", $ungetc(-1, fd));
+    $fclose(fd);
+    $display("ungetc-closed %0d", $ungetc(65, fd));
+    $finish;
+  end
+endmodule
+"#
+    .replace("@DIR@", &path);
+    let sim = xezim::simulate(&source, 1000).unwrap();
+    let lines: Vec<_> = sim
+        .output
+        .iter()
+        .map(|line| line.message.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        ["ungetc 65 0 65", "ungetc-eof-char -1", "ungetc-closed -1"]
+    );
+}
