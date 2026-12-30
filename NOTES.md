@@ -601,6 +601,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - `C #(leaf)::st = new(6)` with `static T st` constructs a `leaf`, and members
   below it are read and written, also through a typedef of the specialization
   (§8.9, §8.25). The property stayed unusable.
+- Handles of `C#(2 + 2)`, `C#(LP)`, `C#(.V(4))` and `C#(4)` can be assigned to
+  each other when the values are equal; they were rejected as distinct
+  specializations because the arguments are written differently (§8.25).
 - Take transitions of `ignore_bins` and `illegal_bins` out of the other
   transition bins of the coverpoint (§19.5.5, §19.5.6).
 - `$getpattern` returns its memory element, `$log` and `$nolog` copy the output
