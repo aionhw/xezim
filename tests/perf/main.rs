@@ -67,6 +67,7 @@ mod fallback_hotspots;
 mod process_memory_paths;
 mod packed_member_path_read;
 mod decl_param_scope_scaling;
+mod local_name_search;
 mod scoped_package_calls;
 
 mod queue_capture_loop;

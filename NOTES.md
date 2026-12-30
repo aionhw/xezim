@@ -42,6 +42,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `x--`) on a `local output` formal now flows its updated value out into
   the actual argument, as an assignment match item does (§16.10). The
   accumulating-variable counting idiom keeps its count.
+- **Performance** — A local of a method or task (`i`) is no longer searched for
+  among the design's signals and generate iterations of the same name (§23.9,
+  §27.4). In a class declared in an instantiated module, that search ran at
+  every comparison of the local.
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
