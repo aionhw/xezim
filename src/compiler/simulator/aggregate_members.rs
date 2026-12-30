@@ -7447,7 +7447,13 @@ impl Simulator {
             _ => None,
         }
         .unwrap_or_else(|| self.resolve_locator_storage(&flat[..cut]));
-        if storage == flat[..cut] {
+        // A name another class or a variable has too resolves to the store of
+        // its own class already (`own_clashing_coll`); any other name that is
+        // its own store is no property.
+        if storage == flat[..cut]
+            && Self::class_storage_owner(&storage).is_none()
+            && !storage.contains("::")
+        {
             return None;
         }
         let mut su = self.queue_elem_struct(&storage)?;

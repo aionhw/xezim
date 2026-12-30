@@ -388,7 +388,8 @@ thread_local! {}
 // 5f8a: lexical clocks, member events, queue concatenation and scoped ref calls.
 // 5f8b: a method with a formal of a typedef'd unpacked array type is not compiled (§6.18, §13.5).
 // 5f8b: process loops hold static block variables in registers and call `$urandom` (§6.21, §18.13).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8b;
+// 5f89: a static collection has its own store when an object collection of another class has its name (§8.9).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f89;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

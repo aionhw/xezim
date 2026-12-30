@@ -2693,7 +2693,7 @@ impl Simulator {
                 }
                 let idx_val = self.vm_regs[*idx_reg as usize].clone();
                 let store: Option<String> = if let Some(name) = member.strip_prefix("\0static:") {
-                    Some(self.spec_static_coll_key(name).into_owned())
+                    Some(self.own_static_coll_store(name))
                 } else if let Some(name) = member.strip_prefix("\0pkg:") {
                     Some(name.to_owned())
                 }else if let Some(bare_name) =
@@ -3203,7 +3203,7 @@ impl Simulator {
             // arm's exact conversion so ForeachNext can only move it.
             Insn::ForeachKeys(b_foreach_keys) => {let (slot, handle_reg, member) = (&b_foreach_keys.slot, &b_foreach_keys.handle_reg, &b_foreach_keys.member);
                 let store: Option<String> = if let Some(name)=member.strip_prefix("\0static:") {
-                    Some(self.spec_static_coll_key(name).into_owned())
+                    Some(self.own_static_coll_store(name))
                 } else if let Some(name)=member.strip_prefix("\0pkg:") {Some(name.to_owned())} else if let Some(bare_name) =
                     Self::split_local_coll_marker(member)
                 {

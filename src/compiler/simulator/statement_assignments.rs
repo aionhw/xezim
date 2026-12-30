@@ -4806,7 +4806,14 @@ impl Simulator {
                 || self.has_array_entry(&*lname)
                 || self
                     .instance_assoc_member(&lname)
-                    .is_some_and(|scoped| !in_frame && self.class_queue_prop(&scoped));
+                    .is_some_and(|scoped| !in_frame && self.class_queue_prop(&scoped))
+                // §8.9: or a static one through an object, with a store of
+                // its class.
+                || (lname.contains('.')
+                    && !self.clashing_class_colls.is_empty()
+                    && self
+                        .expr_assoc_name(lvalue)
+                        .is_some_and(|store| self.has_dynamic_array(&store)));
             if !lhs_is_queue && parts.iter().any(|p| self.operand_has_string_type(p)) {
                 let mut out: Vec<u8> = Vec::new();
                 for p in parts {

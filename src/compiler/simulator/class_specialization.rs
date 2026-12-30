@@ -4120,6 +4120,18 @@ impl Simulator {
         std::borrow::Cow::Owned(self.spec_static_coll_key_in_class(name, &ctx))
     }
 
+    /// §8.9: the store of the static collection `name` of the running method's
+    /// class, for compiled code. A method of an object finds it through the
+    /// object, as the interpreter does.
+    pub(super) fn own_static_coll_store(&self, name: &str) -> String {
+        if self.this_stack.last().copied().flatten().is_some_and(|h| h != 0)
+            && let Some(store) = self.instance_assoc_member(name)
+        {
+            return store;
+        }
+        self.spec_static_coll_key(name).into_owned()
+    }
+
     /// The per-specialization store of the static collection `name` when
     /// running a static method of a parameterized class (see
     /// `spec_static_coll_key`); `None` everywhere else.
