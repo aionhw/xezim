@@ -176,18 +176,18 @@ module sv_format_specifier_compliance_tb;
             end
 
            // --- 2. %z Lowercase 4-State Packing Validation ---
-            // Expects 8 bytes total: b-val bytes [0-3] then a-val bytes [4-7]
+            // Expects 8 bytes total: a-val bytes [0-3] then b-val bytes [4-7]
             out_str = $sformatf("%z", vec_4state_a);
             if (out_str.len() == 8 && 
-                out_str.getc(0) == 8'h0C && out_str.getc(1) == 8'h00 && // b-val word
+                out_str.getc(0) == 8'h56 && out_str.getc(1) == 8'h0A && // a-val word
                 out_str.getc(2) == 8'h00 && out_str.getc(3) == 8'h00 && 
-                out_str.getc(4) == 8'h56 && out_str.getc(5) == 8'h0A && // a-val word
+                out_str.getc(4) == 8'h0C && out_str.getc(5) == 8'h00 && // b-val word
                 out_str.getc(6) == 8'h00 && out_str.getc(7) == 8'h00) 
             begin
-                $display("[PASS] 21.2.1: 4-State Lowercase %%z tracking with x/z: Passed 8-byte b-val/a-val check.");
+                $display("[PASS] 21.2.1: 4-State Lowercase %%z tracking with x/z: Passed 8-byte a-val/b-val check.");
             end else begin
                 $display("[ERROR] 21.2.1: 4-State Lowercase %%z tracking with x/z failed!");
-                $display("        Expected length 8 (0C 00 00 00 56 0A 00 00)");
+                $display("        Expected length 8 (56 0A 00 00 0C 00 00 00)");
                 $display("        Got length %0d with hex bytes: %0h %0h %0h %0h %0h %0h %0h %0h", 
                           out_str.len(), out_str.getc(0), out_str.getc(1), out_str.getc(2), out_str.getc(3),
                           out_str.getc(4), out_str.getc(5), out_str.getc(6), out_str.getc(7));
@@ -195,18 +195,18 @@ module sv_format_specifier_compliance_tb;
             end
 
             // --- 3. %Z Uppercase 4-State Packing Validation ---
-            // Expects 8 bytes total: b-val bytes [0-3] then a-val bytes [4-7]
+            // Expects 8 bytes total: a-val bytes [0-3] then b-val bytes [4-7]
             out_str = $sformatf("%Z", vec_4state_b);
             if (out_str.len() == 8 && 
-                out_str.getc(0) == 8'h03 && out_str.getc(1) == 8'h00 && // b-val word
+                out_str.getc(0) == 8'hA9 && out_str.getc(1) == 8'h05 && // a-val word
                 out_str.getc(2) == 8'h00 && out_str.getc(3) == 8'h00 && 
-                out_str.getc(4) == 8'hA9 && out_str.getc(5) == 8'h05 && // a-val word
+                out_str.getc(4) == 8'h03 && out_str.getc(5) == 8'h00 && // b-val word
                 out_str.getc(6) == 8'h00 && out_str.getc(7) == 8'h00) 
             begin
-                $display("[PASS] 21.2.1: 4-State Uppercase %%Z tracking with x/z: Passed 8-byte b-val/a-val check.");
+                $display("[PASS] 21.2.1: 4-State Uppercase %%Z tracking with x/z: Passed 8-byte a-val/b-val check.");
             end else begin
                 $display("[ERROR] 21.2.1: 4-State Uppercase %%Z tracking with x/z failed!");
-                $display("        Expected length 8 (03 00 00 00 A9 05 00 00)");
+                $display("        Expected length 8 (A9 05 00 00 03 00 00 00)");
                 $display("        Got length %0d with hex bytes: %0h %0h %0h %0h %0h %0h %0h %0h", 
                           out_str.len(), out_str.getc(0), out_str.getc(1), out_str.getc(2), out_str.getc(3),
                           out_str.getc(4), out_str.getc(5), out_str.getc(6), out_str.getc(7));

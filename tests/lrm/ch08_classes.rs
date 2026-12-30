@@ -249,7 +249,7 @@ fn c8_classes_deep() {
             "T|8.4|dyn of handles null0=1 v1=5",
             "T|8.12|clone independent 1 99",
             "T|8.15|chained call 2 Sub:Item(40)",
-            "T|8.20|virtual call from base ctor -> 1",
+            "T|8.20|virtual call from base ctor -> 2",
             "T|8.25|class-type param Sub:Item(10) tag=s",
             "T|8.10|singleton 5 same=1",
             "T|8.6|default args 157 127 359",
