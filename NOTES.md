@@ -379,6 +379,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).
+- A value argument is converted to the declared type of its parameter: with
+  `class B #(bit [3:0] V)`, `B#(20)` and `B#(4)` are one specialization with
+  one set of static members (§6.20.2, §8.25).
 - A class's own queue, dynamic or associative array is used when a variable
   outside the class has the same name. Methods and handles could read or
   overwrite that variable (§8.4, §8.6, §8.9, §23.9).
