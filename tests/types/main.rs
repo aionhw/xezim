@@ -613,3 +613,4 @@ mod typedef_struct_array_patterns;
 mod type_operator_equality;
 
 mod declaration_and_selects;
+mod type_literal_casts;

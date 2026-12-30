@@ -103,3 +103,4 @@ mod skew_check_conditions;
 mod negative_timing_checks;
 mod path_delay_bit_drivers;
 mod path_and_distributed_delays;
+mod pass_switch_array_slices;
