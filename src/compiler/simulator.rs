@@ -390,7 +390,10 @@ thread_local! {}
 // such a function inlines.
 // 5f8c: a scalar-returning function over unpacked-struct formals or locals inlines over their
 // members, a pure struct-returning call as its actual passed member by member (§7.2, §13.5).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8c;
+// 5f8f: a whole fixed-size array actual of an open-array input formal inlines element by
+// element, `a.size()` of such a formal folds, and a struct passed whole or returned from a
+// pure struct-returning call inlines over its members (§7.2, §7.6, §7.12, §13.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f8f;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

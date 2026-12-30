@@ -18,6 +18,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   §11.4.2). A function returning a scalar from unpacked-struct formals or
   locals inlines over their members, including when its actual is a call
   to a pure function returning the struct (§7.2, §13.5).
+- **Performance** — A call that passes a whole fixed-size array of up to 32
+  elements to an open-array input formal (`input real tab[]`) inlines, and
+  so does a call inside that function passing the formal on (§7.6, §13.5).
+  The body reads `tab.size()` as the element count (§7.12). A
+  struct-returning function whose result is another struct-returning call
+  (`return g(...)`, `d = g(...)`), and a function passing its struct formal
+  whole to another, inline over the struct's members (§7.2, §13.5). Each of
+  these calls ran in the interpreter.
 
 - **Performance** — Method compilation shares class hierarchy and string return
   information, borrows package enum constants and resolves static receivers on
