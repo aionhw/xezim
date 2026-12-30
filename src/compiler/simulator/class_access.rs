@@ -560,13 +560,18 @@ impl Simulator {
     /// param records neither table and still hoists bare, as before.
     pub(super) fn pkg_qual_collection_key(&self, pkg: &str, leaf: &str) -> Option<String> {
         let q = format!("{}::{}", pkg, leaf);
-        (self.has_array_entry(&q)
+        let hit = self.has_array_entry(&q)
             || self.has_array_2d_or_nd(&q)
             || self.has_dynamic_array(&q)
             || self.has_assoc_entry(&q)
             || self.module.packed_full_dims.contains_key(&q)
-            || self.module.packed_struct_fields.contains_key(&q))
-        .then_some(q)
+            || self.module.packed_struct_fields.contains_key(&q)
+            // #2852: an array of a typedef'd enum (`e1_t [1:0] EE`) records only
+            // an element width — its single normalized range is deliberately
+            // left out of `packed_full_dims` — but that width is exactly what
+            // lets the runtime slice `EE[1]` as an element instead of a bit.
+            || self.module.packed_signal_elem_widths.contains_key(&q);
+        hit.then_some(q)
     }
 
 
@@ -843,6 +848,18 @@ impl Simulator {
             && hier.root.is_none()
             && hier.path[0].name.name != "$root"
             && !hier.path[0].name.name.contains("::")
+            // #2852: the `::` test above only sees the single-segment spelling
+            // `p::W`; the parser's two-segment form (`path = [p, W]`) slipped
+            // through, so inside a class method a qualified package read with a
+            // class-static homonym (`p::W[1]` beside `static … W`) took the
+            // class-scope lift and returned the CLASS member. A qualified name
+            // with registered package geometry belongs to the package arm below.
+            && !(hier.path.len() >= 2
+                && hier.path[0].selects.is_empty()
+                && self.module.packages.contains(&hier.path[0].name.name)
+                && self
+                    .pkg_qual_collection_key(&hier.path[0].name.name, &hier.path[1].name.name)
+                    .is_some())
             && self.module_class_method_active()
         {
             return self.resolve_hier_name_uncached(hier);

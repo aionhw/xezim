@@ -731,7 +731,9 @@ impl Simulator {
                 && chain[0].extends.is_none()
                 && chain[0].property_inits.is_empty(),
             has_constructor: chain[0].methods.contains_key("new"),
-            scan_prop_widths: has_value_params || chain.iter().any(|c| !c.typedef_targets.is_empty()),
+            scan_prop_widths: has_value_params
+                || chain.iter().any(|c| !c.typedef_targets.is_empty())
+                || chain.iter().any(|c| !c.type_param_names.is_empty()),
             chain: chain.to_vec(),
             base_props,
             property_seed_keys,
