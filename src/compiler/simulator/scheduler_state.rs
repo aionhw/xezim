@@ -805,6 +805,9 @@ pub(super) struct InstanceEventWaiter {
     pub(super) key: InstanceEventKeys,
     pub(super) pid: usize,
     pub(super) continuation: ProcCont,
+    /// §9.4.2.3: the `iff` condition of the event control. A trigger while it
+    /// is false leaves the process parked.
+    pub(super) guard: Option<Expression>,
 }
 
 /// The parked `@ev` waiters on class-member events, indexed by event and by
@@ -943,11 +946,35 @@ impl InstanceEventWaiters {
         self.by_key.entry(to.clone()).or_default().extend(seqs);
     }
 
-    /// Remove and return, in parking order, every waiter on `key`.
-    pub(super) fn take_key(&mut self, key: &(usize, String)) -> Vec<(usize, ProcCont)> {
-        let Some(seqs) = self.by_key.remove(key) else {
+    /// The waiters on `key` that have an `iff` condition: their number, the
+    /// process and the condition.
+    pub(super) fn guards(&self, key: &(usize, String)) -> Vec<(u64, usize, Expression)> {
+        let Some(seqs) = self.by_key.get(key) else {
             return Vec::new();
         };
+        seqs.iter()
+            .filter_map(|&seq| {
+                let w = self.entries.get(&seq)?;
+                Some((seq, w.pid, w.guard.clone()?))
+            })
+            .collect()
+    }
+
+    /// Remove and return, in parking order, every waiter on `key` whose
+    /// number is not in `held`.
+    pub(super) fn take_key(
+        &mut self,
+        key: &(usize, String),
+        held: &[u64],
+    ) -> Vec<(usize, ProcCont)> {
+        let Some(mut seqs) = self.by_key.remove(key) else {
+            return Vec::new();
+        };
+        if !held.is_empty() {
+            let (kept, woken) = seqs.into_iter().partition(|seq| held.contains(seq));
+            seqs = woken;
+            self.by_key.insert(key.clone(), kept);
+        }
         let mut woken = Vec::with_capacity(seqs.len());
         for seq in seqs {
             if let Some(w) = self.entries.remove(&seq) {

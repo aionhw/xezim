@@ -1289,6 +1289,7 @@ impl Simulator {
                                     key: InstanceEventKeys::One(key),
                                     pid: wpid,
                                     continuation: wake,
+                                    guard: None,
                                 });
                             } else {
                                 let sens = self.event_to_sens(e);
@@ -1320,6 +1321,7 @@ impl Simulator {
                                     key: InstanceEventKeys::One(key),
                                     pid,
                                     continuation: cont.into(),
+                                    guard: None,
                                 });
                                 self.break_flag = true;
                                 return;
@@ -1341,6 +1343,7 @@ impl Simulator {
                                     key: InstanceEventKeys::One(key),
                                     pid,
                                     continuation: cont.into(),
+                                    guard: None,
                                 });
                                 self.break_flag = true;
                                 return;

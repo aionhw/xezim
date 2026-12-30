@@ -8,6 +8,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — The guard of `@(c.m iff g)` on a class event is evaluated
+  when the event is triggered, in the scope of the waiting process, not when
+  the process resumes (§9.4.2.3, §15.5): `g = 1; ->c.m; g = 0;` missed the
+  trigger. A static event takes a guard too; `@(C::s iff g)` ran forever.
+  Each trigger while the guard was false kept about 2.5 KB of memory.
+  Regenerate checkpoints from older builds.
+
 - **Correctness** — `@(c.m)` and `always @(c.m)` on a class event wait while
   `c` is null, first for an object and then for its event, alone and in an
   event list (§9.4.2, §15.5). The wait ended at once, so an `always` block

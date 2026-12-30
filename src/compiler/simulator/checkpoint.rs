@@ -136,7 +136,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
 // §8.25: event_type_names_cell.
 // §9.4.2: InstanceEventKeys::Linked.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc2";
+// §9.4.2.3: InstanceEventWaiter::guard.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc3";
 
 #[derive(Default)]
 struct Session {

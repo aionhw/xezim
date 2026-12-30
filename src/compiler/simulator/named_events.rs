@@ -2639,22 +2639,68 @@ impl Simulator {
             let now = self.time;
             let obj_key = format!("\u{2}obj{id}");
             self.event_triggered_time.insert(obj_key.clone(), now);
-            let woken = self.instance_event_waiters.take_key(&(0, obj_key));
-            self.wake_event_waiters(woken);
+            self.wake_event_waiters(&(0, obj_key));
         }
         for key in slots {
             self.fire_instance_event_slot(&key);
         }
     }
 
-    /// Resume the processes `take_key` returned, in this time slot.
-    fn wake_event_waiters(&mut self, woken: Vec<(usize, ProcCont)>) {
+    /// The event `key` has been triggered: resume the processes waiting for
+    /// it, in this time slot. One whose `iff` condition is false stays parked
+    /// (§9.4.2.3).
+    fn wake_event_waiters(&mut self, key: &(usize, String)) {
+        let mut held: Vec<u64> = Vec::new();
+        for (seq, pid, guard) in self.instance_event_waiters.guards(key) {
+            if !self.event_guard_true(pid, &guard) {
+                held.push(seq);
+            }
+        }
+        let woken = self.instance_event_waiters.take_key(key, &held);
+        let mut ended: Vec<usize> = Vec::new();
         for (pid, cont) in woken {
             if self.instance_event_waiters.is_linked(pid) {
                 self.end_linked_wait(pid);
+                ended.push(pid);
+            } else if ended.contains(&pid) {
+                // Another term of a list with the same event.
+                continue;
             }
             self.wake_now(pid, cont);
         }
+    }
+
+    /// The value of the `iff` condition `guard` for the parked process `pid`,
+    /// read in that process's scope and not in the one of the trigger.
+    fn event_guard_true(&mut self, pid: usize, guard: &Expression) -> bool {
+        // The task the process waits in, or the module its block is in.
+        let task_scope = self.process_contexts.get(&pid).and_then(|ctx| {
+            ctx.task_cleanup
+                .iter()
+                .rev()
+                .find_map(|t| t.frame_scope_hint.clone())
+        });
+        let saved_activation = self.activation_scope.replace(task_scope.clone());
+        let saved_pkgs = std::mem::take(&mut self.pkg_scope_stack);
+        let scope = task_scope
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.process_scope_hint.get(&pid).cloned());
+        let saved_scope =
+            std::mem::replace(&mut self.current_scope, scope.clone().unwrap_or_default());
+        let saved_hint = self.name_resolve_hint.replace(scope);
+        // A process without a stored context has no frames of its own.
+        let aside = (!self.process_contexts.contains_key(&pid)
+            && !self.process_context_is_default())
+        .then(|| self.take_process_context());
+        let held = self.eval_waiter_condition(pid, guard);
+        if let Some(ctx) = aside {
+            self.restore_process_context(ctx);
+        }
+        *self.name_resolve_hint.borrow_mut() = saved_hint;
+        *self.activation_scope.borrow_mut() = saved_activation;
+        self.pkg_scope_stack = saved_pkgs;
+        self.current_scope = saved_scope;
+        held
     }
 
     /// §9.4.2: one term of the event list that `pid` waits for has occurred.
@@ -3000,34 +3046,14 @@ impl Simulator {
             pid
         };
         let null = || Box::new(Statement::new(StatementKind::Null, span));
-        let after = |stmts: Vec<Statement>| {
-            let mut wrapped = ProcCont::from_vec(stmts);
-            wrapped.next = Some(Arc::new(cont.clone()));
-            wrapped
-        };
         // §9.4.2.3: a trigger while the guard is false leaves the process
         // waiting for the whole list.
         for (key, guard) in plan.guarded {
-            let gate = Statement::new(
-                StatementKind::If {
-                    unique_priority: None,
-                    condition: guard,
-                    then_stmt: null(),
-                    else_stmt: Some(Box::new(Statement::new(
-                        StatementKind::TimingControl {
-                            control: TimingControl::Event(event.clone()),
-                            stmt: null(),
-                        },
-                        span,
-                    ))),
-                },
-                span,
-            );
-            let continuation = after(vec![gate]);
             self.instance_event_waiters.push(InstanceEventWaiter {
                 key: InstanceEventKeys::Linked(vec![key]),
                 pid,
-                continuation,
+                continuation: cont.clone(),
+                guard: Some(guard),
             });
         }
         let any = |left: Expression, right: Expression| {
@@ -3064,7 +3090,8 @@ impl Simulator {
                 },
                 span,
             );
-            let continuation = after([wait].into_iter().chain(again).collect());
+            let mut continuation = ProcCont::from_vec([wait].into_iter().chain(again).collect());
+            continuation.next = Some(Arc::new(cont.clone()));
             self.park_condition_waiter(pid, continuation, &cond);
         }
         if !plan.sens.is_empty() {
@@ -3075,6 +3102,7 @@ impl Simulator {
             key: InstanceEventKeys::Linked(plan.keys),
             pid,
             continuation: cont,
+            guard: None,
         });
     }
 
@@ -3090,8 +3118,7 @@ impl Simulator {
                 self.sample_event_covergroups(w);
             }
         }
-        let woken = self.instance_event_waiters.take_key(key);
-        self.wake_event_waiters(woken);
+        self.wake_event_waiters(key);
     }
 
     /// The class-member event slot `e` names — `h.evs[i]`, `ev` in a method of
@@ -3447,10 +3474,7 @@ impl Simulator {
             }
             let now = self.time;
             self.event_triggered_time.insert(canon.to_string(), now);
-            let woken = self
-                .instance_event_waiters
-                .take_key(&(0, canon.to_string()));
-            self.wake_event_waiters(woken);
+            self.wake_event_waiters(&(0, canon.to_string()));
             let slots = self.event_obj_slots.get(&id).cloned().unwrap_or_default();
             for slot in slots {
                 self.fire_instance_event_slot(&slot);
@@ -3474,10 +3498,7 @@ impl Simulator {
             }
             let now = self.time;
             self.event_triggered_time.insert(canon.to_string(), now);
-            let woken = self
-                .instance_event_waiters
-                .take_key(&(0, canon.to_string()));
-            self.wake_event_waiters(woken);
+            self.wake_event_waiters(&(0, canon.to_string()));
             self.settle_combinatorial();
             return;
         }
@@ -3546,8 +3567,7 @@ impl Simulator {
             let now = self.time;
             // Its `.triggered` stamp, kept apart per activation like the wait.
             self.event_triggered_time.insert(key.1.clone(), now);
-            let woken = self.instance_event_waiters.take_key(&key);
-            self.wake_event_waiters(woken);
+            self.wake_event_waiters(&key);
         }
         // Preserve scheduler, force, VPI and combinational checkpoints. A
         // listener-only guard would skip work unrelated to this event's fanout.

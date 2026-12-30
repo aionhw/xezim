@@ -2818,7 +2818,7 @@ impl Simulator {
         {
             let mut cont = materialize(self, target);
             Self::set_pending_intra_rearm(&mut cont, count, event);
-            self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+            self.park_instance_event_key_wait_cont(pid, key, count, Some(event), None, cont);
             return Ok(());
         }
         if let Some(fname) = self.event_control_field_name(event)
@@ -2828,7 +2828,7 @@ impl Simulator {
             if let Some(key) = self.resolve_this_event_field(&fname) {
                 let mut cont = materialize(self, target);
                 Self::set_pending_intra_rearm(&mut cont, count, event);
-                self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+                self.park_instance_event_key_wait_cont(pid, key, count, Some(event), None, cont);
                 return Ok(());
             }
         }
@@ -2849,7 +2849,7 @@ impl Simulator {
                 }
                 let mut cont = materialize(self, target);
                 Self::set_pending_intra_rearm(&mut cont, count, event);
-                self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+                self.park_instance_event_key_wait_cont(pid, key, count, Some(event), None, cont);
                 return Ok(());
             }
         }
@@ -2873,50 +2873,13 @@ impl Simulator {
                         self.resolve_this_event_field(&h.path[0].name.name)
                     }
                     _ => None,
-                });
+                })
+                .or_else(|| self.static_class_event_key(inner));
             if let Some(key) = key {
-                let cont = match target {
-                    EventControlTarget::Stmt {
-                        pc,
-                        body,
-                        next,
-                        stmt,
-                    } => {
-                        let gated = Statement::new(
-                            StatementKind::If {
-                                unique_priority: None,
-                                condition: guard.clone(),
-                                then_stmt: Box::new(body.clone()),
-                                else_stmt: Some(Box::new(stmt.clone())),
-                            },
-                            span,
-                        );
-                        pc.pushed(vec![gated], next)
-                    }
-                    EventControlTarget::Direct(mut cont) => {
-                        Self::set_pending_intra_rearm(&mut cont, count, event);
-                        let else_ev = Statement::new(
-                            StatementKind::TimingControl {
-                                control: TimingControl::Event(event.clone()),
-                                stmt: Box::new(body.clone()),
-                            },
-                            span,
-                        );
-                        let gated = Statement::new(
-                            StatementKind::If {
-                                unique_priority: None,
-                                condition: guard.clone(),
-                                then_stmt: Box::new(body.clone()),
-                                else_stmt: Some(Box::new(else_ev)),
-                            },
-                            span,
-                        );
-                        let mut wrapped = ProcCont::from_vec(vec![gated]);
-                        wrapped.next = Some(Arc::new(cont));
-                        wrapped
-                    }
-                };
-                self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+                let mut cont = materialize(self, target);
+                Self::set_pending_intra_rearm(&mut cont, count, event);
+                let guard = Some(guard.clone());
+                self.park_instance_event_key_wait_cont(pid, key, count, Some(event), guard, cont);
                 return Ok(());
             }
         }
@@ -2991,7 +2954,7 @@ impl Simulator {
         if let Some(key) = static_ev {
             let mut cont = materialize(self, target);
             Self::set_pending_intra_rearm(&mut cont, count, event);
-            self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+            self.park_instance_event_key_wait_cont(pid, key, count, Some(event), None, cont);
             return Ok(());
         }
         // `@(vif)`, `@prop`, `@(posedge prop)` condition waiters.
@@ -3058,7 +3021,7 @@ impl Simulator {
                     return Err(ProcCont::empty());
                 }
                 EventControlTarget::Direct(cont) => {
-                    match self.park_canon_event_wait_cont(pid, canon, count, Some(event), cont) {
+                    match self.park_canon_event_wait_cont(pid, canon, count, Some(event), None, cont) {
                         Ok(()) => return Ok(()),
                         Err(cont) => {
                             let sens = self.event_to_sens(event);
@@ -3181,6 +3144,7 @@ impl Simulator {
         canon: String,
         count: u64,
         event_opt: Option<&crate::ast::stmt::EventControl>,
+        guard: Option<Expression>,
         mut cont: ProcCont,
     ) -> Result<(), ProcCont> {
         if let Some(id) = Self::parse_instance_event_obj_id(&canon) {
@@ -3192,6 +3156,7 @@ impl Simulator {
                     key: InstanceEventKeys::One((0, canon)),
                     pid,
                     continuation: cont,
+                    guard,
                 });
                 return Ok(());
             }
@@ -3206,6 +3171,7 @@ impl Simulator {
                     key: InstanceEventKeys::One(slot),
                     pid,
                     continuation: cont,
+                    guard,
                 });
                 return Ok(());
             }
@@ -3219,6 +3185,7 @@ impl Simulator {
                 key: InstanceEventKeys::One((0, canon)),
                 pid,
                 continuation: cont,
+                guard,
             });
             return Ok(());
         }
@@ -3227,7 +3194,7 @@ impl Simulator {
             let sens = vec![Sensitivity {
                 signal_name: canon,
                 edge: EdgeKind::AnyEdge,
-                iff: None,
+                iff: guard.map(std::rc::Rc::new),
                 value_of: None,
             }];
             let mut w = self.make_event_waiter_kind(pid, sens, cont, false);
@@ -3245,6 +3212,7 @@ impl Simulator {
                 key: InstanceEventKeys::One(self.unbacked_event_key(&canon)),
                 pid,
                 continuation: cont,
+                guard,
             });
             return Ok(());
         }
@@ -3257,6 +3225,7 @@ impl Simulator {
         key: (usize, String),
         count: u64,
         event_opt: Option<&crate::ast::stmt::EventControl>,
+        guard: Option<Expression>,
         mut cont: ProcCont,
     ) {
         if let Some(aliased) = self
@@ -3270,7 +3239,7 @@ impl Simulator {
             {
                 return;
             }
-            match self.park_canon_event_wait_cont(pid, aliased, count, event_opt, cont) {
+            match self.park_canon_event_wait_cont(pid, aliased, count, event_opt, guard.clone(), cont) {
                 Ok(()) => return,
                 Err(c) => cont = c,
             }
@@ -3282,6 +3251,7 @@ impl Simulator {
             key: InstanceEventKeys::One(key),
             pid,
             continuation: cont,
+            guard,
         });
     }
 
@@ -3294,7 +3264,7 @@ impl Simulator {
         next: usize,
     ) -> bool {
         let cont = self.pushed_body_cached(pc, body, next);
-        self.park_canon_event_wait_cont(pid, canon, 1, None, cont)
+        self.park_canon_event_wait_cont(pid, canon, 1, None, None, cont)
             .is_ok()
     }
 }
