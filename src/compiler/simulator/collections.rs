@@ -7621,7 +7621,8 @@ impl Simulator {
                 Value::from_f64(val.to_f64())
             };
         }
-        if cell.width == 0 {
+        // §6.16: an element of a `string` array member takes the whole text.
+        if cell.width == 0 || self.member_text_overflows(elem, cell.width, val) {
             return val.clone();
         }
         let mut nv = if val.is_real {

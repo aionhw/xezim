@@ -3661,6 +3661,9 @@ impl Simulator {
             && self.lvalue_member_is_string(lvalue)
         {
             w = val.width;
+        } else if self.nba_member_text_kept(packed_lvalue, w, &val) {
+            // §6.16: the member's present text does not bound the new one.
+            w = val.width;
         }
         let d = intra_d.unwrap_or(0);
         if let Some(key) = self.nba_static_key_for_lvalue(lvalue) {

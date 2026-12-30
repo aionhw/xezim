@@ -8656,7 +8656,7 @@ impl Simulator {
     /// §6.11.1, §7.2 (#1802): declared `DataType` of a leaf cell inside a
     /// class-held struct collection element (`<h>#q[0].s[1]`, `C::q[2].in.m`,
     /// static queue `sq[0].s[1]`), borrowed from the AST type tables.
-    fn coll_elem_leaf_decl(&self, leaf: &str) -> Option<&DataType> {
+    pub(super) fn coll_elem_leaf_decl(&self, leaf: &str) -> Option<&DataType> {
         if self.module.classes.is_empty() {
             return None;
         }
