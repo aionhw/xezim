@@ -542,6 +542,71 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// Whether `name` is a variable or net of the design, or an array of them,
+    /// and not the placeholder signal that a parameter has.
+    fn is_design_variable(&self, name: &str) -> bool {
+        (self.signal_name_to_id.contains_key(name)
+            || self.arrays.contains_key(name)
+            || self.multi_dim_arrays.is_some_and(|m| m.contains(name)))
+            && !self.params.is_some_and(|p| p.contains_key(name))
+    }
+
+    /// §23.9: what `raw`, a name without a root mark, is in the scope of the
+    /// code itself, which comes before every scope farther out:
+    /// - `Some(Some(value))`: a constant of the scope;
+    /// - `Some(None)`: a variable or net of the scope, which hides a parameter
+    ///   of the same name in the top module, a package or another instance;
+    /// - `None`: neither, or the code has no scope of its own. Also None in
+    ///   package code (§26.3), which does not see the names of the scope that
+    ///   it is compiled in.
+    fn own_scope_constant(&self, raw: &str) -> Option<Option<&'a Value>> {
+        let params = self.params?;
+        let scope = self.scope_hint.as_ref().filter(|s| !s.is_empty())?;
+        if self.own_pkg_scope().is_some() {
+            return None;
+        }
+        with_dotted(scope, raw, |key| match params.get(key) {
+            Some(value) => Some(Some(value)),
+            None => self.is_design_variable(key).then_some(None),
+        })
+    }
+
+    /// Whether `name` is a formal, a local or a loop variable of the code
+    /// being compiled, or a property of its class. The body of an inlined call
+    /// has formals and locals of its own; the other tables are its caller's.
+    fn frame_hides(&self, name: &str) -> bool {
+        self.local_var_regs.contains_key(name)
+            || self.local_var_array.contains_key(name)
+            || self.local_array_regs.contains_key(name)
+            || self.local_var_struct.contains_key(name)
+            || self.local_var_struct_elems.contains_key(name)
+            || self.decl_local_regs.contains(name)
+            || (self.inlining_stack.is_empty()
+                && (self.for_loop_var_ids.contains_key(name) || self.frame_binds(name)))
+    }
+
+    /// §23.9: whether `hier` names a variable, or a member of one, that hides
+    /// the constants declared farther out: a name of the compiled frame
+    /// (`frame_hides`), or a variable or net of the code's own scope.
+    pub(super) fn names_closer_variable(&self, hier: &HierarchicalIdentifier) -> bool {
+        let Some(first) = hier.path.first().filter(|_| hier.root.is_none()) else {
+            return false;
+        };
+        let first = first.name.name.as_str();
+        if !hier.module_scoped && self.frame_hides(first) {
+            return true;
+        }
+        // A constant of the whole name (`u1.P`) comes before a variable `u1`.
+        match self.own_scope_constant(&Self::hier_raw_cow(hier)) {
+            Some(constant) => constant.is_none(),
+            None => matches!(self.own_scope_constant(first), Some(None)),
+        }
+    }
+
+    /// The value of the parameter, enum label or other constant that `hier`
+    /// names. None when it names no constant, and when a variable or net that
+    /// is declared closer to the code hides the constant (§23.9): the name is
+    /// then read at run time.
     pub(super) fn lookup_param_value(&self, hier: &HierarchicalIdentifier) -> Option<Value> {
         // §23.9: a loop-local index hides a module parameter of the same name.
         // Only the typed loop binding may supply its value during unrolling.
@@ -554,6 +619,9 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some(value) = self.method_enum_constant(hier) {
             return Some(value);
         }
+        if self.names_closer_variable(hier) {
+            return None;
+        }
         if let Some((_, value)) = self.own_pkg_param(hier)
             && hier.path[0].selects.is_empty()
         {
@@ -562,6 +630,11 @@ impl<'a> BytecodeCompiler<'a> {
         let params = self.params?;
         let raw = Self::hier_raw_cow(hier);
         let raw: &str = &raw;
+        if hier.root.is_none()
+            && let Some(Some(own)) = self.own_scope_constant(raw)
+        {
+            return Some(own.clone());
+        }
         if let Some(v) = params.get(raw) {
             return Some(v.clone());
         }
@@ -602,6 +675,13 @@ impl<'a> BytecodeCompiler<'a> {
             if let Some(v) = params.get(&hier.path[0].name.name) {
                 return Some(v.clone());
             }
+        }
+        // A variable that the name spells in full, or a member of one, is not
+        // a parameter of another instance, which the match below would find.
+        if self.is_design_variable(raw)
+            || (hier.path.len() > 1 && self.is_design_variable(&hier.path[0].name.name))
+        {
+            return None;
         }
         // Suffix-match: bare `CARRY_CHAIN` may be stored as
         // `top.uut.picorv32_core.pcpi_mul.CARRY_CHAIN`. Only accept if a
