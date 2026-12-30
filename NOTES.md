@@ -81,6 +81,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   once, beside the single `$monitor` (§21.3.2); `$fclose` cancels its
   descriptor's monitor, and output to a closed descriptor is an error
   (§21.3.1).
+- **Correctness** — `%l`/`%L` print the `library.cell` binding of the
+  containing module instance (§33.7) instead of the literal text, and
+  `vpi_get_str` answers `vpiLibrary`/`vpiCell`/`vpiConfig` for a module
+  (the defines are in `vpi_user.h` now).
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs

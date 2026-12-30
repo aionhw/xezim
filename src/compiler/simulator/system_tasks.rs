@@ -4462,6 +4462,13 @@ impl Simulator {
                             // nothing at all (issue #25).
                             result.push_str(&self.m_path());
                         }
+                        'l' | 'L' => {
+                            // §21.2.1 / §33.7: library.cell binding of the
+                            // module instance containing the display. Like
+                            // %m it consumes no argument; it printed the
+                            // literal "%l" before.
+                            result.push_str(&field(self.l_path(), 0, false, false));
+                        }
                         _ => {
                             // §21.2.1: only a known specifier consumes an
                             // argument. Deciding that first keeps an unknown

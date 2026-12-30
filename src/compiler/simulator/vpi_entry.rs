@@ -62,6 +62,9 @@ pub(super) mod vpi {
     pub const TIME_UNIT: c_int = 11;
     pub const TIME_PRECISION: c_int = 12;
     pub const DEF_NAME: c_int = 9;
+    pub const CELL: c_int = 51;
+    pub const CONFIG: c_int = 52;
+    pub const LIBRARY: c_int = 58;
     pub const SCALAR: c_int = 17;
     pub const VECTOR: c_int = 18;
     pub const SIGNED: c_int = 65;
@@ -2187,6 +2190,10 @@ pub extern "C" fn vpi_get_str(
         vpi::NAME => h.name.clone(),
         vpi::FULL_NAME => h.full_name.clone(),
         vpi::DEF_NAME if h.kind == VpiKind::Module => h.def_name.clone(),
+        // §33.7: library.cell binding of a module instance.
+        vpi::LIBRARY if h.kind == VpiKind::Module => "work".to_string(),
+        vpi::CELL if h.kind == VpiKind::Module => h.def_name.clone(),
+        vpi::CONFIG if h.kind == VpiKind::Module => String::new(),
         // §38.38: the STRING spelling of the object's type, which must agree
         // with the code `vpi_get(vpiType, h)` reports. Clients print this in
         // diagnostics — cocotb logs a warning for every object whose type it
