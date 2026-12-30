@@ -13,6 +13,9 @@ form should cost no more than its workaround.
 | `n4` | `return` from inside a `for` loop (§13.4.1) | a flag ends the loop and the function returns once |
 | `n5` | `n++` in a nettype resolution function (§6.6.7, §11.4.2) | `n = n + 1` |
 | `n7` | a package's struct nettype named `pkg::net` without an import (§26.3) | the same nettype with `import pkg::*` |
+| `n8` | package functions over an open-array formal `real tab[]`, called with a fixed-size module array and passing the formal on, reading `tab.size()` (§7.5, §7.12, §13.5) | the lookup over the module array with its length a constant |
+| `n9` | `return mk(...)` from a struct-returning function, its result assigned whole (§7.2, §10.6, §13.4.1) | the same arithmetic on plain reals |
+| `n10` | a while loop in a function over an open-array and a struct formal, passing the struct formal whole to another function (§7.2, §12.7.4, §13.5) | the same walk on plain reals with the current written out |
 
 ```bash
 bench/rnm_natural/run.py                          # target/release/xezim
