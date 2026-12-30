@@ -67,6 +67,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   use the current array bounds, even when another function uses the same
   name for a smaller array (#3071). Regenerate checkpoints from older builds.
 
+- **Correctness** — An unpacked struct passed to a function, task or method
+  keeps its members when the caller has been compiled, after some 30 calls
+  (§13.5.1, §7.2, #3133). The callee read zeros and empty arrays.
 - **Correctness** — A method formal whose type names an unpacked array, a
   queue, a dynamic or an associative array (`typedef int row_t [3];`) keeps
   its elements in every call (§6.18, §13.5). They read zero once the method

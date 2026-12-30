@@ -6886,13 +6886,16 @@ impl Simulator {
     }
 
     /// Is `port`, a formal of a method of `class_name`, declared with unpacked
-    /// dimensions, either directly or through a typedef?
+    /// dimensions or as an unpacked struct (§7.2), either directly or through
+    /// a typedef? Neither has a packed value that one register could pass.
     fn formal_is_unpacked_collection(
         &self,
         class_name: &str,
         port: &crate::ast::decl::FunctionPort,
     ) -> bool {
-        if !port.dimensions.is_empty() {
+        if !port.dimensions.is_empty()
+            || self.names_unpacked_struct(class_name, &port.data_type)
+        {
             return true;
         }
         let DataType::TypeReference { name, .. } = &port.data_type else {

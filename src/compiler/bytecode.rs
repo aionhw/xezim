@@ -115,8 +115,8 @@ pub(crate) struct MethodAdmission {
     /// class's `get(output ...)` vs another's input-only `get`) from
     /// spuriously declining the other call's compile.
     pub writeback_positions: HashMap<(String, String), HashSet<usize>>,
-    /// Formal positions with unpacked dimensions (directly or through a
-    /// typedef), keyed like `writeback_positions` by the class that declares
+    /// Formal positions with unpacked dimensions or of an unpacked struct type
+    /// (directly or through a typedef), keyed like `writeback_positions` by the class that declares
     /// the method; free functions and tasks under the class `""` and their
     /// unqualified name.
     pub coll_formal_positions: HashMap<(String, String), HashSet<usize>>,

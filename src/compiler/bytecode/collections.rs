@@ -562,11 +562,12 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     /// §13.5.1, §7.10, §10.10: does a call pass an actual where the callee
-    /// declares an unpacked-array formal? Every compiled call hands each
-    /// actual to the interpreter's binder as the packed value of one
-    /// register, which no unpacked array is: a collection literal arrived as
-    /// its packed bits split into elements (`{"nop"}` as three one-byte
-    /// strings) and a returned collection as an empty one. Such a call stays
+    /// declares an unpacked-array or unpacked-struct (§7.2) formal? Every
+    /// compiled call hands each actual to the interpreter's binder as the
+    /// packed value of one register, which neither is: a collection literal
+    /// arrived as its packed bits split into elements (`{"nop"}` as three
+    /// one-byte strings), a returned collection as an empty one and a struct
+    /// with its members zero (#3133). Such a call stays
     /// on the interpreter. The formal positions are those of the class that
     /// declares the method on the receiver's chain when the receiver's class
     /// is known (`this`, `super`, a typed handle, a class scope), else the

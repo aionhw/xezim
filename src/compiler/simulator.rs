@@ -391,7 +391,8 @@ thread_local! {}
 // 5f8e: local increments and scalar functions on unpacked structures.
 // 5f8f: whole-array arguments and nested structure returns.
 // 5f90: a cast to an integral type has that type's sign (§6.24.1, §11.8.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f90;
+// 5f91: a call with an actual for an unpacked-struct formal stays on the interpreter (§13.5.1, §7.2).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f91;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

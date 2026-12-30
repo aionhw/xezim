@@ -282,6 +282,43 @@ impl Simulator {
         Some(None)
     }
 
+    /// §7.2: does `dt`, written in class `class_name` (`""` outside a class),
+    /// name an unpacked struct, directly or through typedefs? Its members
+    /// have storage of their own, so no single packed value holds it. A type
+    /// parameter is not resolved and answers false.
+    pub(super) fn names_unpacked_struct(&self, class_name: &str, dt: &DataType) -> bool {
+        let mut class = class_name;
+        let mut cur = dt;
+        for _ in 0..16 {
+            let name = match cur {
+                DataType::Struct(su) => return Self::spreads_member_wise(su),
+                DataType::TypeReference { name, .. } => name,
+                _ => return false,
+            };
+            // §8.13, §23.9: a typedef of the class or of an ancestor comes
+            // before one of the enclosing scopes.
+            let of_class = name
+                .scopes
+                .is_empty()
+                .then(|| self.chain_typedef_decl(class, &name.name.name))
+                .flatten()
+                .flatten();
+            if let Some((declaring, target)) = of_class {
+                class = declaring;
+                cur = target;
+                continue;
+            }
+            let Some(target) = self
+                .class_scope_typedef_target(name)
+                .or_else(|| super::elaborate::lookup_scoped_type(name, self.method_typedef_types()))
+            else {
+                return false;
+            };
+            cur = target;
+        }
+        false
+    }
+
     /// Whether `s`, the scope of a class-scoped type name, is a class whose
     /// name something else in the design declares as a type too: a type
     /// parameter or typedef of a class; a type parameter or typedef of a
