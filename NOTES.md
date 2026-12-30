@@ -70,6 +70,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   among the design's signals and generate iterations of the same name (§23.9,
   §27.4). In a class declared in an instantiated module, that search ran at
   every comparison of the local.
+- **Correctness** — `$readmemb`/`$readmemh` convert X/Z data to 0 in
+  2-state elements, error and stop on an enumerated value out of range
+  or a digit outside the task's radix, and reject a real filename
+  (§21.4, §21.4.2), instead of loading silently.
 
 - **Performance** — Direct signal copies and fanout connections skip
   unnecessary lookups during combinational settling, including in designs
