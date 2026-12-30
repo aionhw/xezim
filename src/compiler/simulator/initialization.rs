@@ -1210,6 +1210,40 @@ impl Simulator {
         let q = format!("{}::{}", pkg, name);
         self.signal_name_to_id.contains_key(q.as_str()).then_some(q)
     }
+    /// #2852: a package PARAMETER whose packed range lives on a TYPEDEF
+    /// (`typedef t_t arr_t [1:0]; parameter arr_t TP`) can reach the runtime
+    /// with no element geometry: the elaboration pass that hoists package
+    /// parameters into the top module runs before that module's package
+    /// typedef table is filled, so every geometry query declined. `p::TP[1]`
+    /// then sliced ONE BIT out of the flat 24-bit vector while the
+    /// whole-vector read `p::TP` was already right. The declared type IS on
+    /// file under the qualified key, so record the shape now — the same call
+    /// the contested-variable pass below makes, and just as conservative:
+    /// geometry is only ever added, never overwritten, and a typedef without a
+    /// packed range of its own still registers nothing.
+    fn register_qualified_pkg_param_geometry(module: &mut ElaboratedModule) {
+        let keys: Vec<String> = module
+            .parameters
+            .keys()
+            .filter(|k| k.contains("::"))
+            .filter(|k| {
+                !module.packed_signal_elem_widths.contains_key(k.as_str())
+                    && !module.packed_full_dims.contains_key(k.as_str())
+            })
+            .cloned()
+            .collect();
+        for k in keys {
+            let Some((owner, leaf)) = k.split_once("::") else {
+                continue;
+            };
+            let Some(dt) = module.var_decl_types.get(&k).cloned() else {
+                continue;
+            };
+            super::elaborate::register_scope_packed_elem(module, owner, leaf, &dt);
+        }
+    }
+
+
 
     /// §26.3: a package variable whose bare name another package also
     /// declares, or that a module-scope declaration displaces, gets its own
@@ -1313,6 +1347,28 @@ impl Simulator {
                 if let Some(ty) = module.var_decl_types.get_shared(base).cloned() {
                     if !module.var_decl_types.contains_key(&k) {
                         module.var_decl_types.insert_shared(k.clone(), ty);
+                    }
+                }
+                // #2852: the qualified cell now exists, but nothing recorded the
+                // element GEOMETRY under its key, so `p::WX[1]` on a package
+                // variable of a multi-dimensional packed type degraded to a
+                // one-bit select of the flat vector while the whole-vector read
+                // (`p::WX`) was already right. Record the shape the way a packed
+                // package PARAMETER does (§7.4.5). An unpacked collection keeps
+                // its own element tables — its declared type describes one
+                // element, not the cell — so it is left alone.
+                let unpacked_coll = module.arrays.contains_key(&k)
+                    || module.arrays_2d.contains_key(&k)
+                    || module.arrays_nd.contains_key(&k)
+                    || module.dynamic_arrays.contains(&k)
+                    || module.associative_arrays.contains_key(&k);
+                if !unpacked_coll {
+                    if let Some(dt) = module.var_decl_types.get(&k).cloned() {
+                        if let Some((owner, leaf)) = k.split_once("::") {
+                            super::elaborate::register_scope_packed_elem(
+                                module, owner, leaf, &dt,
+                            );
+                        }
                     }
                 }
                 if module.string_signals.contains(base) {
@@ -3014,6 +3070,7 @@ impl Simulator {
             }
         }
         let contested_pkg_vars = Self::split_contested_package_vars(&mut module);
+        Self::register_qualified_pkg_param_geometry(&mut module);
         Self::register_struct_member_packed_dims(&mut module);
         Self::fold_named_sva_members(&mut module);
         // §9.2.2.2: give every dynamic array / queue a REAL `<q>.size` signal.

@@ -1409,3 +1409,22 @@ fn pkg_qualified_packed_param_2852() {
     assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{msgs:?}");
     assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{msgs:?}");
 }
+
+/// #3067 (filed under #2852): inside a class parameterized by TYPE
+/// parameters, every width that depends on the parameter must bind to the
+/// specialization's argument, not to the parameter's default (or to
+/// nothing): property ranges (`logic [$bits(TD)-1:0] last`), method locals,
+/// formals, return-type ranges, localparams, $clog2/$bits expressions,
+/// part-selects, and the same through inheritance. The case extends the
+/// reporter's original classes (Sets 1–2) with width-binding probes (Set 3)
+/// and self-checks via the `C` macro, printing TEST_PASS only when every
+/// check holds.
+#[test]
+fn class_type_param_width_3067() {
+    let msgs = outputs(
+        include_str!("../issue_cases/class_type_param_width_3067.sv"),
+        100_000,
+    );
+    assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{msgs:?}");
+}

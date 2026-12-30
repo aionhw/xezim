@@ -160,6 +160,7 @@ impl Simulator {
         cdef: &crate::compiler::elaborate::ElaboratedClass,
         prop: &str,
         instance: &ClassInstance,
+        spec: &Option<(String, String)>,
         params_cache: &mut Option<Option<HashMap<String, Value>>>,
     ) -> Option<u32> {
         if let Some(width) = self.instance_scoped_property_width(cdef, prop, instance) {
@@ -206,6 +207,32 @@ impl Simulator {
                     for (pname, _) in &c.param_defaults {
                         if let Some(v) = instance.get_unslotted_prop(pname) {
                             params.entry(pname.clone()).or_insert_with(|| v.clone());
+                        }
+                    }
+                    // §8.25: a TYPE parameter sizes a range through `$bits`
+                    // (`logic [$bits(TD)-1:0] last;`): bind it to a value
+                    // whose width is that of the concrete type this
+                    // specialization selects, so the range folds against
+                    // the instance actually being built.
+                    for tp in &c.type_param_names {
+                        if params.contains_key(tp) {
+                            continue;
+                        }
+                        let owned = if let Some((base, signature)) = spec
+                            && base != cn
+                            && let Some(sig) = self.ancestor_spec(base, signature, cn)
+                        {
+                            Some((cn.to_string(), sig))
+                        } else {
+                            spec.clone()
+                        };
+                        let bound = self
+                            .resolve_type_param_with(tp, &owned)
+                            .or_else(|| self.resolve_type_param_binding(tp));
+                        if let Some(w) =
+                            bound.as_deref().and_then(|b| self.concrete_type_width(b))
+                        {
+                            params.insert(tp.clone(), Value::from_u64(u64::from(w), w));
                         }
                     }
                     cur = c.extends.as_deref();
@@ -4701,7 +4728,11 @@ impl Simulator {
         // With no parameter anywhere on the chain the bindings gathered below
         // are always empty and every property is skipped.
         let scan_prop_widths = tpl.as_ref().map_or_else(
-            || chain_has_params || classes_to_init.iter().any(|c| !c.typedef_targets.is_empty()),
+            || {
+                chain_has_params
+                    || classes_to_init.iter().any(|c| !c.typedef_targets.is_empty())
+                    || classes_to_init.iter().any(|c| !c.type_param_names.is_empty())
+            },
             |t| t.scan_prop_widths,
         );
         let mut cdef_params: Vec<Option<Option<HashMap<String, Value>>>> = if scan_prop_widths {
@@ -4720,8 +4751,8 @@ impl Simulator {
                     {
                         continue;
                     }
-                    let Some(w) =
-                        self.resolve_prop_packed_width(cdef, prop, &instance, pcache)
+                    let Some(w) = self
+                        .resolve_prop_packed_width(cdef, prop, &instance, &computed_spec, pcache)
                     else {
                         continue;
                     };
@@ -4758,7 +4789,13 @@ impl Simulator {
                     continue;
                 };
                 let width = if scan_prop_widths {
-                    self.resolve_prop_packed_width(cdef, prop, &instance, &mut cdef_params[ci])
+                    self.resolve_prop_packed_width(
+                        cdef,
+                        prop,
+                        &instance,
+                        &computed_spec,
+                        &mut cdef_params[ci],
+                    )
                 } else {
                     None
                 }
@@ -4825,7 +4862,13 @@ impl Simulator {
                     // nested levels ride `assoc_tail_meta`, with nested rows
                     // (`sz[2]`, ...) lazily materialized in `extra` on write.
                     let width = if scan_prop_widths {
-                        self.resolve_prop_packed_width(cdef, prop, &instance, &mut cdef_params[ci])
+                        self.resolve_prop_packed_width(
+                            cdef,
+                            prop,
+                            &instance,
+                            &computed_spec,
+                            &mut cdef_params[ci],
+                        )
                     } else {
                         None
                     }
@@ -4915,8 +4958,14 @@ impl Simulator {
                     continue;
                 }
                 let width = if scan_prop_widths {
-                    self.resolve_prop_packed_width(cdef, prop, &instance, &mut cdef_params[ci])
-                        .unwrap_or(width)
+                    self.resolve_prop_packed_width(
+                        cdef,
+                        prop,
+                        &instance,
+                        &computed_spec,
+                        &mut cdef_params[ci],
+                    )
+                    .unwrap_or(width)
                 } else {
                     width
                 };
@@ -5098,8 +5147,14 @@ impl Simulator {
                     continue;
                 }
                 let width = if scan_prop_widths {
-                    self.resolve_prop_packed_width(cdef, prop, &instance, &mut cdef_params[ci])
-                        .unwrap_or(width)
+                    self.resolve_prop_packed_width(
+                        cdef,
+                        prop,
+                        &instance,
+                        &computed_spec,
+                        &mut cdef_params[ci],
+                    )
+                    .unwrap_or(width)
                 } else {
                     width
                 };
@@ -5176,8 +5231,14 @@ impl Simulator {
                     continue;
                 }
                 let width = if scan_prop_widths {
-                    self.resolve_prop_packed_width(cdef, prop, &instance, &mut cdef_params[ci])
-                        .unwrap_or(*width)
+                    self.resolve_prop_packed_width(
+                        cdef,
+                        prop,
+                        &instance,
+                        &computed_spec,
+                        &mut cdef_params[ci],
+                    )
+                    .unwrap_or(*width)
                 } else {
                     *width
                 };
