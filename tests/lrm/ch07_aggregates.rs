@@ -4,7 +4,7 @@
 //! a packed union's first member, `%0p` as `%p`, and no space before an
 //! associative array's closing brace.
 
-use crate::harness::{Order, check};
+use crate::harness::{Order, check, check_error, check_no_error};
 
 // §7.10.1, §7.10.5: normalized slices and the bounded-queue limit.
 // §7.10.5 discards the highest index after push_front on a full queue.
@@ -63,6 +63,34 @@ fn c7_3_2_tagged_union_active_member() {
         Order::Exact,
         &["T|7.3.2|42"],
         &[],
+    );
+}
+
+// §7.3.2/§11.9: a member of a tagged union can be written with dot notation
+// when it is the active tag (the member's payload is replaced in place while
+// the tag bits are unchanged); writing a wrong-tag member raises a run-time
+// error rather than failing to compile.
+#[test]
+fn c7_3_2_tagged_union_member_write() {
+    check_no_error(
+        "7.3.2_tagged_union_member_write.tu_write",
+        include_str!("sv/7.3.2_tagged_union_member_write.sv"),
+        "tu_write",
+        Order::Exact,
+        &[
+            "T|w|int-read=5",
+            "T|w|byte2=3c",
+            "T|w|byte-again=3c",
+            "T|w|real=2.5",
+        ],
+        &[],
+    );
+    // Wrong-tag dot write: a run-time error mentioning the union member.
+    check_error(
+        "7.3.2_tagged_union_member_write.tu_write_mismatch",
+        include_str!("sv/7.3.2_tagged_union_member_write.sv"),
+        "tu_write_mismatch",
+        "Write to inactive tagged union member",
     );
 }
 

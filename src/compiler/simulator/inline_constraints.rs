@@ -190,13 +190,12 @@ impl Simulator {
         p: &Expression,
         unpack: bool,
         max_bits: Option<usize>,
-    ) -> Option<(Vec<String>, u32)> {
+    ) -> Option<(Vec<String>, u32, usize)> {
         use crate::ast::expr::RangeKind;
         let inner = match &p.kind {
             ExprKind::Paren(i) => i.as_ref(),
             _ => p,
         };
-        // (base expression, resolved [lo,hi] inclusive, single-index [i]).
         enum Sel<'a> {
             All,
             Single(&'a Expression),
@@ -238,7 +237,9 @@ impl Simulator {
             // Bare whole collection: stream every element (needed by the
             // pack side; the LHS side routes whole arrays through the single
             // `assign_value` fast path instead of this).
-            Sel::All => self.stream_elem_order(&name),
+            Sel::All => self
+                .stream_elem_order(&name)
+                .map(|(names, ew)| (names, ew, 0)),
             Sel::Single(idx) => {
                 let i = self.eval_expr(idx).to_i64()?;
                 self.stream_ranged_elem_names(&name, i, i, unpack, max_bits)
@@ -283,7 +284,7 @@ impl Simulator {
         hi: i64,
         unpack: bool,
         max_bits: Option<usize>,
-    ) -> Option<(Vec<String>, u32)> {
+    ) -> Option<(Vec<String>, u32, usize)> {
         // Declared bounds and direction of the single dimension, in the same
         // form `stream_elem_order` uses (declared left/right; a descending
         // `[3:0]` decl stores (3,0) and streams high→low, left bound first).
@@ -301,6 +302,10 @@ impl Simulator {
             // Not a 1-D fixed array or dynamic/queue collection.
             return None;
         };
+        // The requested slice's lower bound BEFORE any unpack clamping: it
+        // tells how many stream elements lie below the in-range part of a
+        // fixed-array unpack (those consume stream bits but are not written).
+        let req_lo = lo;
         let ew = self
             .lookup_signal_width(&format!("{name}[0]"))
             .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
@@ -341,15 +346,47 @@ impl Simulator {
             }
             (lo, hi)
         } else if unpack {
+            // §11.4.14.4: a range that extends past a FIXED array's declared
+            // bounds is a run-time error. The in-range entries are still
+            // written (the in-range portion of the stream, MSB-first), so
+            // report the bounds error and proceed with the clamped range.
+            // A pack over a fixed array simply reads nonexistent entries.
+            if lo.max(dl) > hi.min(dh) {
+                // Strangely-ordered range with no in-range intersection.
+                let shown = name.rsplit_once('#').map_or(name, |(_, m)| m);
+                self.emit_severity_text(
+                    "Error",
+                    &format!(
+                        "streaming unpack: range [{lo}:{hi}] of fixed array \
+                         '{shown}' is entirely out of bounds [{dl}:{dh}]; no \
+                         entry is written (IEEE 1800-2023 §11.4.14.4)"
+                    ),
+                );
+            } else if lo < dl || hi > dh {
+                let shown = name.rsplit_once('#').map_or(name, |(_, m)| m);
+                self.emit_severity_text(
+                    "Error",
+                    &format!(
+                        "streaming unpack: range [{lo}:{hi}] of fixed array \
+                         '{shown}' is out of bounds [{dl}:{dh}]; only the \
+                         in-range entries are written (IEEE 1800-2023 §11.4.14.4)"
+                    ),
+                );
+            }
             (lo.max(dl), hi.min(dh))
         } else {
             (lo, hi)
         };
+        // Elements of the REQUESTED range that lie strictly below the array's
+        // declared low bound: in an unpack they consume stream bits (the
+        // streaming destination below the start of a fixed array consumes the
+        // out-of-range bytes) but are not written anywhere.
+        let prefix_elems = (lo - req_lo).max(0) as usize;
         // Stream order for a descending decl runs high→low (left bound
         // first), matching the whole-array traversal `stream_elem_order`.
         if lo > hi {
             // An empty selection streams nothing.
-            return Some((Vec::new(), ew));
+            return Some((Vec::new(), ew, prefix_elems * ew as usize));
         }
         let idx: Vec<i64> = if descending {
             (lo..=hi).rev().collect()
@@ -357,7 +394,7 @@ impl Simulator {
             (lo..=hi).collect()
         };
         let names: Vec<String> = idx.into_iter().map(|i| format!("{name}[{i}]")).collect();
-        Some((names, ew))
+        Some((names, ew, prefix_elems * ew as usize))
     }
 
     /// Pack an unpacked array / queue / slice streaming operand into a single
@@ -757,8 +794,7 @@ impl Simulator {
     }
 
     /// §11.4.13: evaluate the element values of an unpacked array / AA operand in `inside`.
-    pub(super) fn inside_operand_values(&mut self, expr: &Expression) -> Option<Vec<Value>> {
-        if let Some(src) = self.ret_collection_operand(expr) {
+    pub(super) fn inside_operand_values(&mut self, expr: &Expression) -> Option<Vec<Value>> {        if let Some(src) = self.ret_collection_operand(expr) {
             let Some(src) = src else {
                 return Some(Vec::new());
             };
@@ -818,11 +854,81 @@ impl Simulator {
         {
             return Some(self.read_unpacked_elems(&el));
         }
+        // §11.4.13: an unpacked collection whose singular ELEMENTS are
+        // themselves unpacked arrays (a dynamic array or queue of rows —
+        // `row_t a[]`, `row_t q[$]` where `row_t = logic[3:0][0:1]`) is
+        // searched down to its scalar leaves, not its packed rows. The
+        // declared shape says how many outer selects already apply, so the
+        // remaining inner fixed dims are enumerated as leaves.
+        if let Some((_shape, _)) = self.coll_shape_at(&name) {
+            let leaves = self.inside_collection_leaves(&name);
+            if leaves.len() > 1 || self.coll_elem_is_unpacked_array(&name) {
+                return Some(
+                    leaves
+                        .into_iter()
+                        .filter_map(|nm| self.get_signal_value_by_name(&nm))
+                        .collect(),
+                );
+            }
+        }
         Some(
             (0..self.get_queue_size(&name))
                 .filter_map(|i| self.get_signal_value_by_name(&format!("{}[{}]", name, i)))
                 .collect(),
         )
+    }
+
+    /// The declared shape of `name` says how many selects already apply below
+    /// the recorded root; a whole dynamic array or queue of unpacked-array
+    /// rows has further FIXED (or collection) dims to descend. Enumerate the
+    /// scalar-leaf storage names, one per singular element (§11.4.13).
+    fn inside_collection_leaves(&self, name: &str) -> Vec<String> {
+        fn rec(
+            slf: &crate::compiler::simulator::Simulator,
+            prefix: &str,
+            shape: &CollShape,
+            d: usize,
+            out: &mut Vec<String>,
+        ) {
+            if d >= shape.dims.len() {
+                out.push(prefix.to_string());
+                return;
+            }
+            match &shape.dims[d] {
+                Dim::Fixed(Some((l, r))) => {
+                    for i in *l..=*r {
+                        rec(slf, &format!("{prefix}[{i}]"), shape, d + 1, out);
+                    }
+                }
+                Dim::Assoc(_) => {}
+                Dim::Dyn | Dim::Queue => {
+                    let n = slf.live_coll_size(prefix).unwrap_or(0);
+                    for i in 0..n {
+                        rec(slf, &format!("{prefix}[{i}]"), shape, d + 1, out);
+                    }
+                }
+                Dim::Fixed(None) => (),
+            }
+        }
+        let Some((shape, depth)) = self.coll_shape_at(name) else {
+            return vec![name.to_string()];
+        };
+        if depth >= shape.dims.len() {
+            return vec![name.to_string()];
+        }
+        let mut out = Vec::new();
+        rec(self, name, shape, depth, &mut out);
+        out
+    }
+
+    /// §11.4.13: whether the collection `name` has unpacked-array elements
+    /// (a dim beyond the current `depth` select is a fixed array) rather
+    /// than scalar elements, so `inside` must descend to its leaves.
+    fn coll_elem_is_unpacked_array(&self, name: &str) -> bool {
+        let Some((shape, depth)) = self.coll_shape_at(name) else {
+            return false;
+        };
+        shape.dims.get(depth + 1).is_some()
     }
 
     /// The storage name of a bare operation that names a fixed multi-dimensional

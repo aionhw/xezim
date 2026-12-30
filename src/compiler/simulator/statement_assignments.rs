@@ -2634,6 +2634,39 @@ impl Simulator {
         Some((name.to_string(), ew))
     }
 
+    /// Whether a stream LHS target is a resizable (flexible) collection:
+    /// an associative / col-of-col / bare queue / dynamic array — i.e.
+    /// anything the fixed-only width accounting must not count as a
+    /// reserved-width target. A FIXED 1-D unpacked array is NOT flexible
+    /// (its element count/width must be matched exactly).
+    pub(super) fn stream_target_resizable(&mut self, e: &Expression) -> bool {
+        if self.dyn_stream_operand(e).is_some() {
+            return true;
+        }
+        if !self.is_plain_stream_queue(e) {
+            return false;
+        }
+        // A bare queue/dynamic-array target is flexible, but a FIXED 1-D
+        // array is not (mirrors the `r2` predicate in the fixed-total width
+        // check below).
+        !matches!(&e.kind, ExprKind::Ident(h)
+            if self.is_fixed_1d_array(&self.resolve_hier_name(h)))
+    }
+
+    /// §11.4.14.3: the total fixed width of the targets AFTER index `i` in
+    /// a streaming concat, used by a resizable target to decide how many
+    /// bits it may absorb (the resizable rows after it are left empty, so
+    /// only the fixed ones reserve width).
+    fn stream_after_fixed_width(&mut self, exprs: &[Expression], i: usize) -> usize {
+        let mut width = 0usize;
+        for x in &exprs[i + 1..] {
+            if !self.stream_target_resizable(x) {
+                width += self.infer_lhs_width(x) as usize;
+            }
+        }
+        width
+    }
+
     /// Total streamed width (in bits) of a single stream LHS target.
     /// A bare FIXED 1-D unpacked array contributes its element count times
     /// the element width (matching `stream_elem_order` distribution); every
@@ -5165,8 +5198,23 @@ impl Simulator {
                         let hi = total.saturating_sub(k * elem_w as usize).saturating_sub(1);
                         let lo_raw = total.saturating_sub((k + 1) * elem_w as usize);
                         let lo = lo_raw;
+                        // A partial last element is left-justified: the
+                        // stream's low bits occupy the high side of the
+                        // element, padded with zeros on the right (matches
+                        // the FIXED-array target below and IEEE
+                        // 1800-2023 §11.4.14.2, e.g. `{>>{12'habc}}` into
+                        // `byte d[]` yields `ab c0`).
                         let piece = if hi >= lo {
-                            sv.range_select(hi, lo)
+                            if k * elem_w as usize + (elem_w as usize) > total
+                                && (k * elem_w as usize) < total
+                            {
+                                let rem = total - k * elem_w as usize;
+                                let mut v = Value::zero(elem_w);
+                                v.copy_bits_from(elem_w as usize - rem, &sv, 0, rem);
+                                v
+                            } else {
+                                sv.range_select(hi, lo)
+                            }
                         } else {
                             Value::zero(elem_w)
                         };
@@ -5231,18 +5279,24 @@ impl Simulator {
             };
             // Apply inverse stream op on rhs_val: the stream op is its own inverse
             // per slice, so we re-apply it to obtain the "ordered" bits.
-            let total_w = rhs_val.width as usize;
-            let ordered = {
+            let ordered = if !*left_to_right {
+                rhs_val
+            } else {
                 // §11.4.14.4: the slice-size legality check applies to BOTH
                 // streaming directions (`{>> 0 {a}} = rhs` errors just like
                 // `{<< 0 {a}} = rhs`), though only `<<` (left-to-right)
                 // reverses the per-slice bits before distribution.
                 let slice = self.stream_slice_size_bits(slice_size.as_deref());
-                let _ = total_w;
-                if !*left_to_right {
-                    rhs_val
-                } else {
+                // An unpack `<<` distributes the same slice permutation as
+                // the packing direction (`reverse_slices`), even across a
+                // short final partial chunk. (A naive "round-trip" design
+                // using `inverse_slices` diverges from the reference
+                // simulators; the LRM stream-to-target layout is
+                // non-involutive.)
+                if slice > 0 {
                     rhs_val.reverse_slices(slice)
+                } else {
+                    rhs_val
                 }
             };
             if self.unpack_struct_streams(stmt, exprs, &ordered) {
@@ -5384,25 +5438,33 @@ impl Simulator {
                             }
                         }
                     }
-                } else if let Some((names, ew)) = ranged.as_ref() {
+                } else if let Some((names, ew, prefix_bits)) = ranged.as_ref() {
                     // Collection-with-range target: unpack the operand's
                     // portion of the stream into the selected elements,
                     // MSB-first, leaving the array's other elements alone.
-                    let w = (names.len() as usize) * (*ew as usize);
-                    if w == 0 {
+                    // Elements of the requested range that lie below the
+                    // array's declared low bound still CONSUME their share
+                    // of the stream (the streaming destination below the
+                    // start of a fixed array consumes the out-of-range
+                    // bytes) but are not written anywhere, so the writable
+                    // region is offset `prefix_bits` down from the top of
+                    // the full requested range.
+                    let w_full = (names.len() as usize) * (*ew as usize) + *prefix_bits;
+                    let ew = *ew as usize;
+                    if w_full == 0 {
                         continue;
                     }
                     let hi = msb.saturating_sub(1);
-                    let lo = msb.saturating_sub(w);
+                    let lo = msb.saturating_sub(w_full);
                     let portion = if hi >= lo {
                         ordered.range_select(hi, lo)
                     } else {
-                        Value::zero(w as u32)
+                        Value::zero(w_full as u32)
                     };
-                    let ew = *ew as usize;
+                    let top = w_full - prefix_bits;
                     for (k, en) in names.iter().enumerate() {
-                        let piece = if (k + 1) * ew <= w {
-                            portion.range_select(w - k * ew - 1, w - (k + 1) * ew)
+                        let piece = if k * ew + ew <= top {
+                            portion.range_select(top - k * ew - 1, top - (k + 1) * ew)
                         } else {
                             Value::zero(ew as u32)
                         };
@@ -5413,10 +5475,7 @@ impl Simulator {
                     // §11.4.14.3, §11.4.14.4: an associative array or a
                     // collection of collections takes its elements' share,
                     // leaving the bits the targets after it need.
-                    let after: usize = exprs[i + 1..]
-                        .iter()
-                        .map(|x| self.infer_lhs_width(x) as usize)
-                        .sum();
+                    let after = self.stream_after_fixed_width(exprs, i);
                     let avail = msb.saturating_sub(after);
                     let taken = self.dyn_stream_unpack(&name, ew, &ordered, msb, avail);
                     msb -= taken;
@@ -5432,10 +5491,7 @@ impl Simulator {
                     // col-of-col/assoc `dyn_stream_operand` branch above
                     // does not reach a bare `q[$]` / `d[]`, which live in
                     // the arrays table, not coll_shapes.
-                    let after: usize = exprs[i + 1..]
-                        .iter()
-                        .map(|x| self.infer_lhs_width(x) as usize)
-                        .sum();
+                    let after = self.stream_after_fixed_width(exprs, i);
                     let avail = msb.saturating_sub(after);
                     let ewu = (ew as usize).max(1);
                     let mut n_elems = avail / ewu;

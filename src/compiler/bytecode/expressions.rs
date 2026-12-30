@@ -4110,6 +4110,15 @@ impl<'a> BytecodeCompiler<'a> {
                     } else {
                         store_reg
                     };
+                    // §11.3.6: an assignment whose target is a concatenation
+                    // returns an UNSIGNED value as wide as the sum of the
+                    // target widths — even when every target is signed,
+                    // independently of the RHS signedness (`({a,b}=8'shff)` on
+                    // signed 3-bit `a`/5-bit `b` returns 255, not -1). Mark
+                    // the result unsigned; the store already executed.
+                    if matches!(lvalue.kind, ExprKind::Concatenation(_)) {
+                        self.emit(Insn::ClearSigned(out));
+                    }
                     if ctx_width > 0 && ctx_width > width && !self.lvalue_is_real(lvalue) {
                         // Resize is in-place (`Resize(dst, w)` reads+rewrites
                         // `dst`); when `out` is the lvalue's own live register

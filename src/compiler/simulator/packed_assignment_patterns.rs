@@ -390,12 +390,86 @@ impl PatternTypeResolver for Simulator {
                 .param_decl_type(e)
                 .or_else(|| self.lvalue_pattern_type(e)),
             ExprKind::Index { .. } => self.lvalue_pattern_type(e),
+            // §11.4.11: conditional expression with class-handle (or null) branches.
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => self.conditional_class_expr_type(then_expr, else_expr, e.span),
             _ => None,
         }
     }
 }
 
 impl Simulator {
+    /// §11.4.11: result type of `cond ? then_expr : else_expr` when the
+    /// branches are class handles (or `null`).
+    fn conditional_class_expr_type(
+        &mut self,
+        then_expr: &Expression,
+        else_expr: &Expression,
+        span: crate::ast::Span,
+    ) -> Option<DataType> {
+        fn is_null_literal(mut e: &Expression) -> bool {
+            while let ExprKind::Paren(inner) = &e.kind {
+                e = inner;
+            }
+            matches!(e.kind, ExprKind::Null)
+        }
+        let mk_class_dt = |cname: String| DataType::TypeReference {
+            name: Box::new(TypeName {
+                scopes: Vec::new(),
+                name: crate::ast::Identifier { name: cname, span },
+                span,
+                bound: Default::default(),
+            }),
+            dimensions: Vec::new(),
+            type_args: Vec::new(),
+            span,
+        };
+        let class_of_expr = |sim: &mut Self, e: &Expression| -> Option<String> {
+            let tn = sim.get_expr_type_name(e)?;
+            let base = tn.split('#').next().unwrap_or(&tn);
+            sim.get_class_def(&tn)
+                .map(|_| tn.clone())
+                .or_else(|| sim.get_class_def(base).map(|_| base.to_string()))
+        };
+        if is_null_literal(then_expr) {
+            return self
+                .expr_type(else_expr)
+                .or_else(|| class_of_expr(self, else_expr).map(mk_class_dt));
+        }
+        if is_null_literal(else_expr) {
+            return self
+                .expr_type(then_expr)
+                .or_else(|| class_of_expr(self, then_expr).map(mk_class_dt));
+        }
+        let (Some(lc), Some(rc)) = (
+            class_of_expr(self, then_expr),
+            class_of_expr(self, else_expr),
+        ) else {
+            return None;
+        };
+        if self.class_extends(&lc, &rc) {
+            return Some(mk_class_dt(rc));
+        }
+        if self.class_extends(&rc, &lc) {
+            return Some(mk_class_dt(lc));
+        }
+        let mut cur = self
+            .get_class_def(&lc)
+            .and_then(|cd| cd.extends.clone());
+        while let Some(anc) = cur {
+            if self.class_extends(&rc, &anc) {
+                return Some(mk_class_dt(anc));
+            }
+            cur = self
+                .get_class_def(&anc)
+                .and_then(|cd| cd.extends.clone());
+        }
+        None
+    }
+
     /// The declared type of the parameter `e` names (§6.20.2).
     fn param_decl_type(&self, e: &Expression) -> Option<DataType> {
         let types = &self.module.param_decl_types;

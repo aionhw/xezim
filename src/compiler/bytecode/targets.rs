@@ -3511,6 +3511,12 @@ impl<'a> BytecodeCompiler<'a> {
                                     let other = self.alloc_reg();
                                     if *kind == RangeKind::IndexedUp {
                                         self.emit(Insn::Add(other, idx, delta));
+                                        // §11.5.1: `i +: w` past the bottom
+                                        // gives a negative hi (e.g. base=-23
+                                        // on `[81:-15]` → idx=-8, hi=-1); mark
+                                        // it signed so the store sees the
+                                        // negative bound, not a wrapped u32.
+                                        self.emit(Insn::SetSigned(other));
                                         (other, idx)
                                     } else {
                                         self.emit(Insn::Sub(other, idx, delta));

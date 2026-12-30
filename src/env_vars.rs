@@ -949,6 +949,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Parse: read `static const` as `const static` (1 enables)",
     ),
     (
+        "XEZIM_RELAX_TAGGED_MEMBER",
+        "Run: downgrade the tagged-union member read/write tag-mismatch runtime error to a warning (§7.3.2, §11.9; 1 enables)",
+    ),
+    (
         "XEZIM_RELAX_USE_BEFORE_DECL",
         "Elab: accept module data references before their declarations with a warning (§6.5; 1 enables)",
     ),

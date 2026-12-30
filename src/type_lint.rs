@@ -5706,21 +5706,10 @@ impl<'a> Ck<'a> {
             ExprKind::Paren(expr) => {
                 self.check_tagged_union_member_write(expr);
              }
-            ExprKind::MemberAccess(bx_member_access21) => {let (expr, member) = (&bx_member_access21.expr, &bx_member_access21.member);
-                if let Ty::Struct(st) = self.ty_of(expr)
-                    && st.tagged
-                    && self.seen.insert(member.span.start as usize)
-                {
-                    self.report(
-                        member.span,
-                        format!(
-                            "cannot write directly to member '{}' of a tagged union; \
-                             assign a tagged union expression instead (IEEE 1800-2023 §7.3.2)",
-                            member.name
-                        ),
-                    );
-                    return;
-                }
+            ExprKind::MemberAccess(bx_member_access21) => {let (expr, _member) = (&bx_member_access21.expr, &bx_member_access21.member);
+                // §7.3.2/§11.9: a dot write into a TAGGED-union member is
+                // legal when that member is the current tag and otherwise a
+                // run-time error; it is NO LONGER rejected here.
                 self.check_tagged_union_member_write(expr);
             }
             ExprKind::Ident(h) if h.root.is_none() && h.path.len() >= 2 => {
@@ -5739,20 +5728,8 @@ impl<'a> Ck<'a> {
                     };
                 }
                 for seg in &h.path[1..] {
-                    if let Ty::Struct(st) = &cur
-                        && st.tagged
-                        && self.seen.insert(seg.name.span.start as usize)
-                    {
-                        self.report(
-                            seg.name.span,
-                            format!(
-                                "cannot write directly to member '{}' of a tagged union; \
-                                 assign a tagged union expression instead (IEEE 1800-2023 §7.3.2)",
-                                seg.name.name
-                            ),
-                        );
-                        return;
-                    }
+                    // §7.3.2/§11.9: a dot write into a TAGGED-union member is
+                    // legal when that member is the current tag (run-time).
                     cur = self.member_ty(cur, &seg.name.name);
                     for _ in &seg.selects {
                         cur = match cur {

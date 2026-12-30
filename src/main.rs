@@ -249,6 +249,12 @@ fn print_usage() {
                    (`%02d` of 0 is `00`, as in C and UVM env naming) instead
                    of the §21.2.1.3 space-pad (` 0`). Also enabled by
                    XEZIM_RELAX_FORMAT_ZERO_PAD=1.
+  --relax-tagged-member  Downgrade the run-time tag-mismatch error when a
+                   tagged-union member is read or dot-written out of tag
+                   (IEEE 1800-2023 §7.3.2, §11.9) to a warning. With the
+                   reference toolchains this is a suppressible run-time error
+                   rather than a compile rejection; enable to let such
+                   designs run. Also enabled by XEZIM_RELAX_TAGGED_MEMBER=1.
   --compat         Other simulators' defaults in one flag: no time cap (an
                    explicit --max-time or -do run time still sets one),
                    --relax-implicit-static, --relax-driver-conflicts and
@@ -1314,6 +1320,9 @@ fn process_command_file(
                 }
                 "--relax-format-zero-pad" => {
                     xezim::compiler::simulator::set_relax_format_zero_pad(true);
+                }
+                "--relax-tagged-member" => {
+                    xezim::compiler::simulator::set_relax_tagged_member(true);
                 }
                 _ if t.starts_with("+define+") => {
                     push_plus_define(t, defines);
@@ -2933,6 +2942,9 @@ fn run_main() -> i32 {
             // the zero-filled shape (`master_agent[00]`).
             "--relax-format-zero-pad" => {
                 xezim::compiler::simulator::set_relax_format_zero_pad(true);
+            }
+            "--relax-tagged-member" => {
+                xezim::compiler::simulator::set_relax_tagged_member(true);
             }
             // The end-of-run [PROF] report (edge-block, settle and timing
             // counters). The CLI flag and environment share the same check.

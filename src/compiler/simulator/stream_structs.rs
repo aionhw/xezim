@@ -95,7 +95,21 @@ impl Simulator {
             _ => return None,
         };
         let (dt, rank) = self.receiver_decl_type(base, 0)?;
-        let su = self.unpacked_struct_of(&dt)?;
+        // §11.4.14.1: an unpacked struct streams member by member; an UNTAGGED
+        // union element streams as its FIRST member only (the others are
+        // alternate views of the same storage). Both are routed here so the
+        // normally-whole-struct path can also run a collection of unions.
+        let su = self.unpacked_struct_of(&dt);
+        let bits = if let Some(su) = &su {
+            self.struct_leaf_layout("X", su)
+                .iter()
+                .map(|(_, _, w, _)| *w as usize)
+                .sum()
+        } else if let Some(w) = self.union_first_width(&dt) {
+            w as usize
+        } else {
+            return None;
+        };
         let rows = match range {
             None => None,
             Some(_) if rank.is_element() => return None,
@@ -113,11 +127,6 @@ impl Simulator {
         if rank.is_element() && self.stream_struct_operand(base).is_some() {
             return None;
         }
-        let bits = self
-            .struct_leaf_layout("X", &su)
-            .iter()
-            .map(|(_, _, w, _)| *w as usize)
-            .sum();
         let open = self.is_open_array(base, rank);
         let rank = if open { Rank::Open } else { rank };
         (bits > 0).then(|| StructStream { base: base.clone(), rows, dt, rank, bits })
@@ -214,12 +223,57 @@ impl Simulator {
     /// The storage leaves of the struct `e` names, first member first, with
     /// their widths.
     fn struct_expr_leaves(&mut self, e: &Expression, dt: &DataType) -> Vec<(Expression, u32)> {
-        let Some(su) = self.unpacked_struct_of(dt) else {
-            return Vec::new();
+        if let Some(su) = self.unpacked_struct_of(dt) {
+            let mut leaves = Vec::new();
+            self.unpacked_struct_leaves("X", e, &su, 0, &mut leaves);
+            leaves.into_iter().map(|(_, x, w, _)| (x, w)).collect()
+        } else if let Some((fmd, w)) = self.union_first_member(dt) {
+            // §11.4.14.1: an untagged union element streams as its FIRST
+            // member only.
+            let leaf = Expression::new(
+                ExprKind::MemberAccess(Box::new(crate::ast::expr::MemberAccessData {
+                    expr: Box::new(e.clone()),
+                    member: crate::ast::Identifier {
+                        name: fmd.clone(),
+                        span: e.span,
+                    },
+                    scoped: false,
+                })),
+                e.span,
+            );
+            vec![(leaf, w)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The first declared member of an untagged union type `dt` (following
+    /// typedefs), if `dt` is one, as `(name, width)`; `None` otherwise.
+    fn union_first_member(&mut self, dt: &DataType) -> Option<(String, u32)> {
+        let DataType::Struct(u) = self.resolve_dt_ref(dt) else {
+            return None;
         };
-        let mut leaves = Vec::new();
-        self.unpacked_struct_leaves("X", e, &su, 0, &mut leaves);
-        leaves.into_iter().map(|(_, x, w, _)| (x, w)).collect()
+        if !matches!(
+            u.kind,
+            crate::ast::types::StructUnionKind::Union
+        ) || u.packed {
+            return None;
+        }
+        let fm = u.members.first()?;
+        let name = fm.declarators.first()?.name.name.clone();
+        let w = super::elaborate::resolve_type_width(
+            &fm.data_type,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        );
+        (w > 0).then_some((name, w))
+    }
+
+    /// The streamed width in bits of a whole untagged union element type
+    /// (its first member's width), or `None` when `dt` is not an untagged
+    /// union.
+    fn union_first_width(&mut self, dt: &DataType) -> Option<u32> {
+        self.union_first_member(dt).map(|(_, w)| w)
     }
 
     /// §11.4.14.1: the bits stream operand `e` holds when it reaches

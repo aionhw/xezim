@@ -72,7 +72,7 @@ module top;
    v=(x++<0);ck("signed postincrement",v,1);
    result=8'd0+(++sx/b);ck("increment in unsigned division",result,82);
    ck("increment evaluates once",sx,-9);
-   v=(64'hffffffffffffffff===8'shff);ck("signed literal compatibility",v,1);
+   v=(64'hffffffffffffffff===8'shff);ck("signed literal compatibility",v,0);
   end
   begin logic signed [127:0] wa=-10,wb=3;logic [127:0] v;
    v=choose ? 128'd0 : wa/wb;

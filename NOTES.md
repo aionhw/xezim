@@ -383,6 +383,61 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Static handles use the owning specialization for construction and
   member access through typedefs (§8.25). `%p` quotes string results
   from built-in methods, conditional expressions and formatting calls.
+- Streaming `{<<S{...}} = rhs` unpack now distributes the INVERSE slice
+  permutation. `reverse_slices` is self-inverse only when the slice size
+  divides the stream width exactly; with a short final partial chunk (a
+  width not a multiple of S) packing and unpacking use genuinely
+different permutations, so a 97-bit stream with `{<<7{}}` previously
+landed the unpack target equal to the pack instead of its inverse
+(§11.4.14.2/§11.4.14.3). New `Value::inverse_slices` reduces to
+`reverse_slices` in the no-remainder case.
+- Collections (fixed arrays, associative arrays, queues) whose element
+type is an untagged union stream each element as its FIRST member only
+(the remaining members are alternate views of the same storage), and an
+assoc-array union element's member write `ua[k].m = v` persists (an
+untagged UNPACKED union is now a member-spread agg element; packed
+unions stay scalar-like) (§11.4.14.1, §7.10).
+- A member of a TAGGED union can now be written with dot notation when it
+  is the current tag (`t.Byte = 8'h3C` replaces that member's payload in
+  place, tag bits unchanged); writing a member whose tag is not active is
+  a run-time error rather than a compile-time rejection (§7.3.2/§11.9).
+- `inside` over an unpacked collection whose singular ELEMENTS are
+  themselves unpacked arrays (a dynamic array or queue of fixed rows,
+  e.g. `row_t a[]` with `row_t = logic[3:0][0:1]`) now searches down to the
+  scalar-leaves, so a value inside one row matches the whole array (§11.4.13).
+- A single packed dimension is a scalar vector, not an array, so a module
+  assignment pattern for an unpacked-array typedef (`logic[3:0] qt[2] =
+  '{...}`) is no longer counted against the vector width; the count check
+  applies only to true multi-dimensional packed arrays (§10.9).
+- shortreal arithmetic and ?: results now round to f32 (single precision)
+  when an operand/arm is shortreal and no real operand is present; a real
+  operand keeps the result real (§11.3.1, §11.4.11): big + one = 16777216.0
+  but big + r1 = 16777217.0, f ? s : 16777217 = 16777216.0.
+- Streaming resize into an unpacked target LEFT-justifies a partial last
+  byte ({>>{12'habc}} into byte d[] gives ab c0, not ab 0c) and the FIRST
+  dynamic array of an unpack absorbs the spare bits, later flexible rows
+  staying empty (§11.4.14.2/.3). A with-range unpack that reaches past a
+  fixed array's declared start CONSUMES the out-of-range byte, reports a
+  bounds error, and leaves the highest entries untouched (§11.4.14.4).
+  A non-blocking assignment whose LHS is a streaming concatenation
+  ({>>{a,b,c}} <= v, {<<byte{result}} <= value) now distributes the streamed
+  bits into per-target deferred updates instead of being dropped (§11.4.14).
+- `$timeunit` and `$timeprecision` fold in constant expressions, and enum
+  built-in methods of a VARIABLE identifier are constant.
+- `--relax-tagged-member` (or `XEZIM_RELAX_TAGGED_MEMBER=1`) downgrades the
+  run-time tag-mismatch error when a tagged-union member is read or
+  dot-written out of tag to a warning, so the write takes effect (switching
+  the active member) and the run continues (§7.3.2, §11.9) — reference
+  tools report the same error as suppressible rather than aborting.
+- A whole associative-array variable used in a conditional snapshots as a
+  real Assoc aggregate and an ambiguous result clears a pre-populated
+  target's stale entries; an ambiguous conditional on a whole unpacked
+  struct honors a member's declared in-place initializer (rec_t { int a = 9;
+  ... } gives a=9) instead of a flat per-member bit merge (§11.4.11).
+- A runtime indexed part-select store (a[base +: w] / a[base -: w]) on a
+  packed vector with a negative low bound rebases the base sign-extended
+  to 32 bits, so a negative index no longer clobbers bits far out of the
+  vector or the written signal (§11.5.1).
 
 - Queue element assignments append unpacked structs at the current size.
   Copied queue arguments retain their bounds and interface queues passed by
