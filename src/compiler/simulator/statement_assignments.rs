@@ -5282,16 +5282,16 @@ impl Simulator {
                 // `{<< 0 {a}} = rhs`), though only `<<` (left-to-right)
                 // reverses the per-slice bits before distribution.
                 let slice = self.stream_slice_size_bits(slice_size.as_deref());
-                // An unpack `<<` distributes the INVERSE of the packing
-                // permutation: `reverse_slices` is its own inverse only when
-                // the slice size divides the stream width exactly, so a short
-                // final partial chunk needs the true inverse
-                // (`inverse_slices`). `inverse_slices` reduces to
-                // `reverse_slices` when there is no partial chunk.
-                if slice > 0 && rhs_val.width as usize % slice != 0 {
-                    rhs_val.inverse_slices(slice)
-                } else {
+                // An unpack `<<` distributes the same slice permutation as
+                // the packing direction (`reverse_slices`), even across a
+                // short final partial chunk. (A naive "round-trip" design
+                // using `inverse_slices` diverges from the reference
+                // simulators; the LRM stream-to-target layout is
+                // non-involutive.)
+                if slice > 0 {
                     rhs_val.reverse_slices(slice)
+                } else {
+                    rhs_val
                 }
             };
             if self.unpack_struct_streams(stmt, exprs, &ordered) {

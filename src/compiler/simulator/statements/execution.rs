@@ -2941,13 +2941,14 @@ impl Simulator {
             rhs_val
         } else {
             let slice = self.stream_slice_size_bits(slice_size.as_deref());
-            // An unpack `<<` distributes the INVERSE of the packing
-            // permutation (see `inverse_slices`; `reverse_slices` is only
-            // self-inverse when the slice divides the width exactly).
-            if slice > 0 && rhs_val.width as usize % slice != 0 {
-                rhs_val.inverse_slices(slice)
-            } else {
+            // An unpack `<<` distributes the same slice permutation as the
+            // packing direction (`reverse_slices`), even across a short final
+            // partial chunk. (A naive "round-trip" design using
+            // `inverse_slices` diverges from the reference simulators.)
+            if slice > 0 {
                 rhs_val.reverse_slices(slice)
+            } else {
+                rhs_val
             }
         };
         let mut leaves: Vec<(crate::ast::expr::Expression, Value)> = Vec::new();

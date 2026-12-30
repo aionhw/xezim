@@ -489,6 +489,70 @@ endmodule
     );
 }
 
+/// §11.4.14.2/.3: an unpacking streaming assignment `{<<S{target}} = rhs`
+/// uses the SAME slice distribution as packing (`reverse_slices`) even when
+/// the width is NOT a multiple of the slice size S (a short final partial
+/// chunk). The stream-to-target layout is non-involutive: re-packing the
+/// unpacked value does NOT reproduce rhs. With a 97-bit stream and `{<<7{}}`
+/// the value is 13 whole 7-bit slices plus a 6-bit tail.
+///
+/// Expected values verified byte-for-byte against the reference simulator.
+#[test]
+fn c11_4_14_inverse_slice_unpack_short_final_chunk() {
+    check(
+        "inverse_slice_unpack_short_final_chunk",
+        r#"
+module top;
+  logic [96:0] p = 97'h1DEADBEEF0CAFE123456789ABCDEF;
+  logic [96:0] u;
+  initial begin
+    {<<7{u}} = p;
+    $display("T|p=%h", p);
+    $display("T|u=%h", u);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|p=1beef0cafe123456789abcdef",
+            "T|u=1bcdaf9be16512386fb2f1bb7",
+        ],
+        &[],
+    );
+}
+
+/// §11.4.14.2/.3: `{<<S{target}} = rhs` uses the same slice distribution as
+/// packing (`reverse_slices`) for BOTH a width that is a multiple of S and
+/// a short final partial chunk; the multiple-of-S case behaves identically
+/// in the old (self-inverse) model, so it is locked in as the regression
+/// anchor for the short-chunk handling.
+///
+/// Expected values verified byte-for-byte against the reference simulator.
+#[test]
+fn c11_4_14_inverse_slice_multiple_and_short_final_chunk() {
+    check(
+        "inverse_slice_multiple_and_short_final_chunk",
+        r#"
+module top;
+  logic [20:0] p = 21'h1DEADBEEF;   // 3 whole 7-bit slices + 0-bit tail (multiple)
+  logic [20:0] u;
+  logic [22:0] q = 23'h1DEADBEE;    // 3 whole 7-bit slices + 2-bit tail
+  logic [22:0] v;
+  initial begin
+    {<<7{u}} = p;
+    {<<7{v}} = q;
+    $display("T|mu=%h mv=%h", u, v);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|mu=1bfeb6 mv=6e6eaf"],
+        &[],
+    );
+}
+
 /// §11.4.14: `slice_size ::= simple_type | constant_expression` — a type
 /// slice size slices at the number of bits in that type, and only a zero
 /// or negative constant expression is an error. The vector types
