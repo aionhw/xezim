@@ -1332,10 +1332,38 @@ impl Simulator {
             ExprKind::MemberAccess(bx_member_access3) => {let (recv, member) = (&bx_member_access3.expr, &bx_member_access3.member);
                 // Ident/This receivers are re-evaluated (side-effect-free) to
                 // find the instance; a CALL receiver is resolved statically
-                // from its declared return type below.
+                // from its declared return type below. A Specialization
+                // receiver (a static class name like `std::weak_reference#(T)`
+                // used for a builtin static method call) is accepted only when
+                // it names a builtin container.
+                let spec_container = || -> Option<&'static str> {
+                    let ExprKind::Specialization(bx_spec) = &recv.kind else {
+                        return None;
+                    };
+                    let tn: String = match &bx_spec.base.kind {
+                        ExprKind::Ident(h) => h
+                            .path
+                            .iter()
+                            .map(|s| s.name.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::"),
+                        ExprKind::MemberAccess(bx_ma) => match &bx_ma.expr.kind {
+                            ExprKind::Ident(h) if h.path.len() == 1 => format!(
+                                "{}::{}",
+                                h.path[0].name.name, bx_ma.member.name
+                            ),
+                            _ => bx_ma.member.name.to_string(),
+                        },
+                        _ => String::new(),
+                    };
+                    self.builtin_container_kind(&tn)
+                };
                 if !matches!(
                     &recv.kind,
                     ExprKind::Ident(_) | ExprKind::This | ExprKind::Call(_)
+                ) && !matches!(
+                    &recv.kind,
+                    ExprKind::Specialization(_) if spec_container().is_some()
                 ) {
                     return None;
                 }
@@ -1394,6 +1422,81 @@ impl Simulator {
                     )
                 {
                     return Some(Self::scoped_type_ref("process::state"));
+                }
+                // §8.30.5: `weak_reference#(T)::get_id` (also through a
+                // typedef alias such as `base_ref::get_id`) is a BUILTIN
+                // returning `longint`. Report that declared return type so
+                // `$typename(...::get_id(...))` renders "longint" rather
+                // than the generic "logic" fallback. Detection mirrors the
+                // dispatch at `class_members.rs` (builtin container kind).
+                if method_name == "get_id"
+                    && let Some(dt) = self.receiver_decl_type(&recv, 0).map(|(d, _)| d)
+                {
+                    let tn = match &dt {
+                        DataType::TypeReference { name, .. } => {
+                            let mut tn = name.name.name.clone();
+                            for s in name.scopes.iter().rev() {
+                                tn = format!("{}::{tn}", s.name.name);
+                            }
+                            tn
+                        }
+                        _ => String::new(),
+                    };
+                    if self.builtin_container_kind(&tn) == Some("weak_reference") {
+                        return Some(DataType::IntegerAtom {
+                            kind: crate::ast::types::IntegerAtomType::LongInt,
+                            signing: Some(crate::ast::types::Signing::Signed),
+                            span: recv.span,
+                        });
+                    }
+                }
+                // §8.30.5: the receiver may be the class/tag name itself
+                // (`std::weak_reference#(T)::get_id(...)`), a typedef alias
+                // of it (`base_ref::get_id(...)`) or a `weak_reference`-typed
+                // variable — none of which `receiver_decl_type` resolves to
+                // the builtin consistently; `receiver_decl_type` is `None`
+                // for a bare typedef/type name with no runtime storage, so
+                // ALSO test the receiver name directly.
+                if method_name == "get_id" {
+                    let recv_tn: String = match &recv.kind {
+                        ExprKind::Ident(h) => h
+                            .path
+                            .iter()
+                            .map(|s| s.name.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::"),
+                        ExprKind::Specialization(bx_spec) => match &bx_spec.base.kind {
+                            ExprKind::Ident(h) => h
+                                .path
+                                .iter()
+                                .map(|s| s.name.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join("::"),
+                            ExprKind::MemberAccess(bx_ma) => match &bx_ma.expr.kind {
+                                ExprKind::Ident(h) if h.path.len() == 1 => {
+                                    format!("{}::{}", h.path[0].name.name, bx_ma.member.name)
+                                }
+                                _ => bx_ma.member.name.to_string(),
+                            },
+                            _ => String::new(),
+                        },
+                        ExprKind::MemberAccess(bx_ma) => match &bx_ma.expr.kind {
+                            ExprKind::Ident(h) if h.path.len() == 1 => {
+                                format!("{}::{}", h.path[0].name.name, bx_ma.member.name)
+                            }
+                            _ => bx_ma.member.name.to_string(),
+                        },
+                        _ => String::new(),
+                    };
+                    // `builtin_container_kind` follows typedef chains, so a
+                    // typedef alias (`base_ref`) resolves here too.
+                    if self.builtin_container_kind(&recv_tn) == Some("weak_reference") {
+                        return Some(DataType::IntegerAtom {
+                            kind: crate::ast::types::IntegerAtomType::LongInt,
+                            signing: Some(crate::ast::types::Signing::Signed),
+                            span: recv.span,
+                        });
+                    }
                 }
                 if let ExprKind::Ident(h) = &recv.kind
                     && h.path.len() == 1
