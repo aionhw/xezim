@@ -3584,6 +3584,33 @@ impl Simulator {
         }
     }
 
+    /// §7.2.2/§6.7.1: a net of unpacked-struct type with a built-in net
+    /// type ignores the members' declared defaults; each leaf starts at
+    /// the net's default value (z for a wire, x for a trireg, …), as a
+    /// scalar net does. A user-defined nettype is not in `net_types` and
+    /// keeps the variable seeding.
+    fn seed_net_struct_leaves(
+        &mut self,
+        base: &str,
+        su: &crate::ast::types::StructUnionType,
+        net_type: crate::ast::types::NetType,
+    ) {
+        use crate::ast::types::NetType;
+        for (leaf, width, is_real) in self.unpacked_struct_leaf_keys(base, su) {
+            if is_real || width == 0 {
+                continue;
+            }
+            let v = match net_type {
+                NetType::Supply0 | NetType::Tri0 => Value::zero(width),
+                NetType::Supply1 | NetType::Tri1 => Value::ones(width),
+                NetType::TriReg => Value::all_x(width),
+                NetType::Wreal => continue,
+                _ => Value::all_z(width),
+            };
+            self.set_signal_value_by_name(&leaf, v);
+        }
+    }
+
     /// Whether `src` actually has per-member storage for `su` — guards against
     /// treating an unrelated same-named scalar as a struct source.
     /// §6.8/§7.2.1: a member of an UNPACKED struct with a 2-STATE type
@@ -3663,10 +3690,26 @@ impl Simulator {
                     _ => Vec::new(),
                 };
                 for e in elems {
-                    self.zero_two_state_members(&e, &su);
-                    // §7.2.2: each element starts with its members' declared
-                    // defaults, as a scalar variable of the type does.
-                    self.apply_struct_member_defaults(&e, &su, 0);
+                    if let Some(&net_type) = self.module.net_types.get(&vname) {
+                        self.seed_net_struct_leaves(&e, &su, net_type);
+                    } else {
+                        self.zero_two_state_members(&e, &su);
+                        // §7.2.2: each element starts with its members'
+                        // declared defaults, as a scalar variable of the
+                        // type does.
+                        self.apply_struct_member_defaults(&e, &su, 0);
+                    }
+                }
+                continue;
+            }
+            if let Some(&net_type) = self.module.net_types.get(&vname) {
+                // §7.2.2: member defaults are ignored for a net without a
+                // user-defined nettype; seed the net default instead. A
+                // packed struct net is one signal and needs no seeding.
+                if let DataType::Struct(su) = self.resolve_dt(&dt)
+                    && Self::spreads_member_wise(&su)
+                {
+                    self.seed_net_struct_leaves(&vname, &su, net_type);
                 }
                 continue;
             }

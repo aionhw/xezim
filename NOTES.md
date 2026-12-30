@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — An undriven net of unpacked-struct type
+  (`wire ty w;` where `ty` declares member defaults) reads the net
+  default (z for a wire) instead of the members' declared defaults,
+  which §7.2.2 ignores for a net without a user-defined nettype; a
+  variable of the same type still takes the defaults.
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).
