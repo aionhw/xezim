@@ -1040,3 +1040,4 @@ mod local_struct_hides_collection;
 
 mod declaration_and_selects;
 mod spec_width_by_value;
+mod module_class_compiled_and_shadowing;
