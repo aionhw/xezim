@@ -8,6 +8,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A select or store in a method reads the name as the method
+  declares it when the module has a packed array of the same name (§23.9,
+  §7.4.1). Once the method was compiled, `a[1]` of an argument
+  `logic [31:0] a` was a byte if the module declares `logic [3:0][7:0] a`.
+  Methods that still run in the interpreter use the module's ranges (#3172).
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

@@ -206,7 +206,7 @@ impl<'a> BytecodeCompiler<'a> {
                         return *elem_w;
                     }
                     // Packed multi-D vector: element is N bits, not 1.
-                    if let Some(elem_w) = self.packed_elem_widths.and_then(|m| {
+                    if let Some(elem_w) = self.packed_elem_widths_for(hier).and_then(|m| {
                         self.packed_shape_at(m, &raw)
                             .copied()
                             .or_else(|| hier.path.last().and_then(|s| m.get(s.name.name.as_str()).copied()))

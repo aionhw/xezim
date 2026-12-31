@@ -1941,10 +1941,10 @@ impl<'a> BytecodeCompiler<'a> {
                     if let ExprKind::Ident(h) = &rs_base.kind {
                         let nm = Self::hier_raw_name(h);
                         let elemish = self
-                            .packed_elem_widths
+                            .packed_elem_widths_for(h)
                             .is_some_and(|m| m.get(&nm).is_some_and(|&ew| ew > 1))
                             || self
-                                .packed_full_dims
+                                .packed_full_dims_for(h)
                                 .is_some_and(|m| m.get(&nm).is_some_and(|d| d.len() > 1));
                         if elemish {
                             self.bail("Index_of_ranged_packed_array");

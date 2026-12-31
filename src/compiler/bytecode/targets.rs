@@ -137,7 +137,7 @@ impl<'a> BytecodeCompiler<'a> {
             .get(key.as_str())
             .filter(|l| !l.is_mixed)?;
         // The array's declared range, then the element's bits.
-        let dims = self.packed_full_dims?.get(key.as_str())?;
+        let dims = self.packed_full_dims_for(hier)?.get(key.as_str())?;
         let (&dim, elem_dims) = dims.as_slice().split_first()?;
         let count = dim.0.abs_diff(dim.1) + 1;
         let ew = layout.total_width;
@@ -1086,7 +1086,7 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     /// The identifier a select chain starts from.
-    fn chain_root_ident(e: &Expression) -> Option<&HierarchicalIdentifier> {
+    pub(super) fn chain_root_ident(e: &Expression) -> Option<&HierarchicalIdentifier> {
         let mut cur = e;
         loop {
             match &cur.kind {
