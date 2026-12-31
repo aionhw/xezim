@@ -5215,7 +5215,9 @@ impl Simulator {
                         // struct, so we slice at struct-field-offset +
                         // i*elem_w. Detect 2-segment Ident form and route
                         // through packed_struct_fields.
-                        if let ExprKind::Ident(h) = &expr.kind {
+                        if let ExprKind::Ident(h) = &expr.kind
+                        && self.frame_bound_bare_name(h).is_none()
+                    {
                             if h.path.len() == 2 {
                                 let struct_var = h.path[0].name.name.as_str();
                                 let field_name = h.path[1].name.name.as_str();
@@ -5346,7 +5348,9 @@ impl Simulator {
                         _ => Value::new(1),
                     };
                 }
-                if let ExprKind::Ident(h) = &expr.kind {
+                if let ExprKind::Ident(h) = &expr.kind
+                    && self.frame_bound_bare_name(h).is_none()
+                {
                     let nm = self.resolve_hier_name(h);
                     if let Some(dims) = self.module.packed_full_dims.get(&*nm) {
                         if let Some(&(dl, dr)) = dims.first() {
@@ -5425,8 +5429,10 @@ impl Simulator {
                 {
                     return v;
                 }
-                // Unpacked array slice: concatenate elements
-                if let ExprKind::Ident(hier) = &expr.kind {
+                // Unpacked array slice: concatenate elements (not a frame local).
+                if let ExprKind::Ident(hier) = &expr.kind
+                    && self.frame_bound_bare_name(hier).is_none()
+                {
                     let name = self.resolve_hier_name(hier);
                     if let Some((arr_lo, arr_hi, elem_w)) = self.array_bounds_opt(&*name) {
                         let is_dyn = self.has_dynamic_array(&*name);
@@ -5484,7 +5490,9 @@ impl Simulator {
                 // single-element select above; without it a port actual written
                 // as `.p(arr[1:0])` carried 2 bits into a 256-bit port.
                 {
-                    if let ExprKind::Ident(h) = &expr.kind {
+                    if let ExprKind::Ident(h) = &expr.kind
+                        && self.frame_bound_bare_name(h).is_none()
+                    {
                         let nm = self.resolve_hier_name(h);
                         if let Some(&elem_w) = self
                             .module
@@ -5535,7 +5543,9 @@ impl Simulator {
                 // Ascending packed vector part-select (`logic [0:7] pa; pa[0:3]`):
                 // labels index from the MSB end, so map [a:b] to internal
                 // [(W-1)-a : (W-1)-b] (LRM §7.4.1, §11.5.1).
-                if let ExprKind::Ident(h) = &expr.kind {
+                if let ExprKind::Ident(h) = &expr.kind
+                    && self.frame_bound_bare_name(h).is_none()
+                {
                     let nm = self.resolve_hier_name(h);
                     if let Some((_, hi_l)) = self.module.ascending_packed.get(&*nm).copied() {
                         // Label p is physical bit `high - p`. Every position
@@ -5598,7 +5608,7 @@ impl Simulator {
                 // mirroring the WRITE path. Ascending plain vectors were
                 // intercepted by the ascending arm above.
                 let plain_dim: Option<(i64, i64)> = match &expr.kind {
-                    ExprKind::Ident(h) => {
+                    ExprKind::Ident(h) if self.frame_bound_bare_name(h).is_none() => {
                         let nm = self.resolve_hier_name(h);
                         self.module
                             .packed_full_dims

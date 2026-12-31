@@ -4607,24 +4607,90 @@ impl Simulator {
     /// plan / skip / fast-call lookup so a parameterized class's caches are keyed
     /// per specialization — two specializations of the same method never share a
     /// compiled plan. The common (non-parameterized) path always returns 0 and is
+    /// Declaring module instance path for a module-scoped class instance
+    /// (§23.8). Returns `None` when `cname` is not a non-top module-scoped
+    /// class, or when multiple instances of `declaring_module` exist and the
+    /// instance's creation/activation scope cannot disambiguate them.
+    pub(super) fn module_class_instance_scope(&self, cname: &str, handle: usize) -> Option<String> {
+        if !self.any_modclass() {
+            return None;
+        }
+        let decl_module = self
+            .module
+            .classes
+            .get(cname)
+            .and_then(|cd| cd.declaring_module.as_deref())
+            .filter(|m| *m != self.module.name)?;
+        let creation = (handle != 0)
+            .then(|| self.heap.get(handle).and_then(|o| o.as_ref()))
+            .flatten()
+            .map(|i| self.instance_relative_scope(i.creation_scope()))
+            .unwrap_or_default();
+        let mut only: Option<&str> = None;
+        let mut count = 0usize;
+        for inst in &self.module.instances {
+            if inst.def_name != decl_module {
+                continue;
+            }
+            let p = inst.path.as_str();
+            if !creation.is_empty()
+                && (creation == p
+                    || creation
+                        .strip_prefix(p)
+                        .is_some_and(|r| r.starts_with('.')))
+            {
+                return Some(p.to_string());
+            }
+            only = Some(p);
+            count += 1;
+        }
+        if count == 1 {
+            return only.map(str::to_string);
+        }
+        if handle == 0 {
+            return None;
+        }
+        let act = self.activation_scope.borrow().clone().unwrap_or_default();
+        if !act.is_empty() {
+            for inst in &self.module.instances {
+                if inst.def_name == decl_module {
+                    let p = inst.path.as_str();
+                    if act == p
+                        || act.strip_prefix(p).is_some_and(|r| r.starts_with('.'))
+                    {
+                        return Some(p.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// untouched.
     pub(super) fn instance_spec_id(&mut self, handle: usize) -> u32 {
-        let spec = if handle != 0 {
+        let (spec, inst_class) = if handle != 0 {
             self.heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|inst| inst.spec().cloned())
+                .map(|inst| (inst.spec().cloned(), Some(inst.class_name.clone())))
+                .unwrap_or((None, None))
         } else {
-            self.current_spec.clone()
+            (self.current_spec.clone(), None)
         };
-        let Some(spec) = spec else {
-            return 0;
+        let mod_scope = inst_class
+            .as_deref()
+            .and_then(|cn| self.module_class_instance_scope(cn, handle));
+        let key = match (spec, mod_scope) {
+            (None, None) => return 0,
+            (Some(s), None) => s,
+            (Some((base, sig)), Some(sc)) => (base, format!("{sig}@mod:{sc}")),
+            (None, Some(sc)) => (String::new(), format!("@mod:{sc}")),
         };
-        if let Some(&id) = self.compiled_spec_intern.get(&spec) {
+        if let Some(&id) = self.compiled_spec_intern.get(&key) {
             return id;
         }
         let next = self.compiled_spec_intern.len() as u32 + 1; // 0 reserved
-        self.compiled_spec_intern.insert(spec, next);
+        self.compiled_spec_intern.insert(key, next);
         next
     }
 

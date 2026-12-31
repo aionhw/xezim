@@ -2589,15 +2589,17 @@ impl Simulator {
                 }
             };
             // §23.8: a class declared inside a non-top module resolves its
-            // bare names in the instance each call runs for; a compiled plan
-            // binds them once, to the top-level namesake.
-            if self
+            // bare names in the instance each call runs for; capture that
+            // declaring instance scope in `spec_id` and pass it as
+            // `scope_hint` to `BytecodeCompiler`. Only decline when the
+            // declaring instance scope cannot be disambiguated.
+            let is_mod_class = self
                 .module
                 .classes
                 .get(cname)
                 .and_then(|cd| cd.declaring_module.as_deref())
-                .is_some_and(|m| m != self.module.name)
-            {
+                .is_some_and(|m| m != self.module.name);
+            if is_mod_class && self.module_class_instance_scope(cname, handle).is_none() {
                 trace_decline("module-class");
                 self.compiled_method_skip.insert((cid, mid, spec_id));
                 return None;
@@ -4411,6 +4413,9 @@ impl Simulator {
                         &self.module.arrays,
                         &self.widths,
                     );
+                    if let Some(mod_scope) = self.module_class_instance_scope(cname, handle) {
+                        compiler.set_scope_hint(Some(mod_scope));
+                    }
                     // §7.4.1: the same declared labels and packed strides
                     // govern signal stores in methods and processes.
                     compiler.set_packed_elem_widths(&self.module.packed_signal_elem_widths);
