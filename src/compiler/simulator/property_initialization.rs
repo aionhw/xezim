@@ -17,10 +17,34 @@ impl Simulator {
                 )
             })
         });
+        // §8.15 / §8.25: `class` may be the ENTRY of one of the instance's own
+        // LEVELS — a generic class whose base is its own type parameter has
+        // the origin as its default level's entry (`Cn` for `Cn#(Leaf,2)`)
+        // and `Cn<Cn>`-style entries above it. The ancestor walk below starts
+        // at the instance's spec and only goes UP its entry chain, so it can
+        // never reach them, and its fallback bound the frame to the class's
+        // declared DEFAULTS: the implicit `super.new()` then computed the
+        // wrong base level and every per-level static the constructor touched
+        // keyed the most-derived cell (C-98b/C-98c). Walk the instance's
+        // LEVEL chain instead, matching the entry at each level.
         let signature = spec
-            .and_then(|(base, sig)| self.ancestor_spec(&base, &sig, class))
-            .unwrap_or_else(|| self.canonicalize_spec_sig(class, ""));
-        let saved_spec = self.current_spec.replace((class.to_string(), signature));
+            .as_ref()
+            .and_then(|(base, sig)| {
+                self.spec_sig_for_entry_in_chain(base, sig, class)
+                    .map(|s| (self.class_origin(class).to_string(), s))
+            })
+            .or_else(|| {
+                spec.as_ref()
+                    .and_then(|(base, sig)| self.ancestor_spec(base, sig, class))
+                    .map(|s| (class.to_string(), s))
+            })
+            .unwrap_or_else(|| {
+                (
+                    self.class_origin(class).to_string(),
+                    self.canonicalize_spec_sig(class, ""),
+                )
+            });
+        let saved_spec = self.current_spec.replace(signature);
         self.this_stack.push(Some(handle));
         self.class_context_stack.push(Some(class.to_string()));
         self.ctor_class_stack.push((handle, class.to_string()));
@@ -71,6 +95,53 @@ impl Simulator {
         });
     }
 
+    /// §8.25: the LEVEL of the base of the class whose constructor is
+    /// running, from the level being constructed. None for a class whose
+    /// base does not depend on its parameters, which is every non-generic
+    /// class.
+    #[cold]
+    #[inline(never)]
+    fn base_ctor_level(&self) -> Option<(String, String)> {
+        use super::class_specialization::SpecHop;
+        let (base, sig) = self.current_spec.as_ref()?;
+        let origin = self.class_origin(base);
+        if !self.is_dep_class(origin) {
+            return None;
+        }
+        match self.spec_level_hop(origin, sig) {
+            SpecHop::Level(b, s) => Some((self.class_origin(&b).to_string(), s)),
+            _ => None,
+        }
+    }
+
+    /// §8.7: run the base constructor of `class` for its OWN level.
+    ///
+    /// The implicit `super.new()` step walked the entry chain, so every
+    /// level's body ran under the most-derived specialization and each
+    /// per-specialization static was keyed by the wrong cell: constructing
+    /// one `Cn#(Cn#(Leaf,2),3)` object advanced that level's `cnt` twice and
+    /// the base level's `cnt` not at all. Substitute the level's arguments
+    /// into `extends` and hand the frame that level (§8.15, §8.25).
+    fn run_base_constructor(
+        &mut self,
+        handle: usize,
+        base: &str,
+        args: &[Expression],
+    ) -> Value {
+        let level = self.base_ctor_level();
+        let prev = match level {
+            Some((b, s)) => {
+                let p = self.pending_super_spec.take();
+                self.pending_super_spec = Some((b, s));
+                p
+            }
+            None => None,
+        };
+        let res = self.exec_method_in_class_hierarchy(handle, base, "new", args);
+        self.pending_super_spec = prev;
+        res
+    }
+
     pub(super) fn initialize_implicit_constructor_base(&mut self, handle: usize, class: &str) {
         let Some(cd) = self.module.classes.get(class).cloned() else {
             return;
@@ -81,7 +152,7 @@ impl Simulator {
         // An extends argument is written in the class declaration, outside
         // the constructor's formal-argument scope.
         self.with_class_initialization_scope(handle, class, |sim| {
-            sim.exec_method_in_class_hierarchy(handle, &base, "new", &cd.extends_ctor_args);
+            sim.run_base_constructor(handle, &base, &cd.extends_ctor_args);
         });
     }
 
@@ -106,7 +177,7 @@ impl Simulator {
         if let Some(base) = &cd.extends {
             if cd.extends_ctor_args.is_empty() {
                 // Preserve the caller's scope while binding forwarded actuals.
-                self.exec_method_in_class_hierarchy(handle, base, "new", args);
+                self.run_base_constructor(handle, base, args);
             } else {
                 self.initialize_implicit_constructor_base(handle, class);
             }
