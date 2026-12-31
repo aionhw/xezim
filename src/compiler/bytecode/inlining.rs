@@ -3055,9 +3055,14 @@ impl<'a> BytecodeCompiler<'a> {
         decl: &crate::ast::stmt::VarDeclarator,
     ) -> bool {
         if self.method_mode
-            && let crate::ast::types::DataType::Interface { name, .. } = data_type
             && decl.dimensions.is_empty()
             && decl.init.is_none()
+            && let crate::ast::types::DataType::Interface { name, .. } = match self.typedef_types {
+                Some(types) => {
+                    crate::compiler::elaborate::resolve_typedef_chain(data_type, types)
+                }
+                None => data_type,
+            }
         {
             let slot = self.alloc_reg();
             self.vif_registers

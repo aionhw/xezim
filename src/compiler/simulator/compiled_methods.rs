@@ -2279,8 +2279,14 @@ impl Simulator {
         p
     }
 
-    fn compiled_vif_name<'a>(&self, dt: &'a DataType) -> Option<&'a str> {
-        match dt {
+    fn compiled_vif_name<'a>(&'a self, dt: &'a DataType) -> Option<&'a str> {
+        let resolved = match dt {
+            DataType::TypeReference { .. } => {
+                super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types)
+            }
+            _ => dt,
+        };
+        match resolved {
             DataType::Interface { name, .. } => Some(&name.name),
             DataType::TypeReference { name, .. }
                 if !name.has_scope()
@@ -2292,34 +2298,77 @@ impl Simulator {
         }
     }
 
-    // The compiled representation holds an interface identity token. Only
-    // admit simple sampling bodies without address escapes or suspension.
-    fn simple_vif_body(body: &[Statement]) -> bool {
+    // The compiled representation holds an interface identity token. Admit
+    // control flow, returns, and member reads through `vif` formals/locals
+    // as long as no `vif` variable is directly assigned or returned by value
+    // (which would bypass `virtual_iface_bindings`), and rely on the
+    // post-compile `StmtFallback`/`EvalExprFallback` filter for anything
+    // `BytecodeCompiler` cannot lower natively.
+    fn simple_vif_body(&self, cname: &str, ports: &[crate::ast::decl::FunctionPort], body: &[Statement]) -> bool {
         use crate::ast::stmt::StatementKind as S;
-        fn ok(s: &Statement) -> bool {
+        let mut vif_names: Vec<&str> = ports
+            .iter()
+            .filter(|p| self.compiled_vif_name(&p.data_type).is_some())
+            .map(|p| p.name.name.as_str())
+            .collect();
+        if let Some(cd) = self.module.classes.get(cname) {
+            for prop in cd.virtual_iface_properties.keys() {
+                vif_names.push(prop.as_str());
+            }
+        }
+        fn is_bare_vif(e: &Expression, vif_names: &[&str]) -> bool {
+            matches!(&e.kind, ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() && vif_names.contains(&h.path[0].name.name.as_str()))
+        }
+        fn ok<'a>(me: &Simulator, s: &'a Statement, vif_names: &mut Vec<&'a str>) -> bool {
             match &s.kind {
-                S::BlockingAssign { lvalue, rvalue } => {
-                    matches!(lvalue.kind, ExprKind::Ident(_))
-                        && matches!(rvalue.kind, ExprKind::MemberAccess(_))
+                S::VarDecl {
+                    data_type,
+                    declarators,
+                    lifetime,
+                } => {
+                    if me.decl_is_virtual_iface(data_type) {
+                        if matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                            || !declarators
+                                .iter()
+                                .all(|d| d.dimensions.is_empty() && d.init.is_none())
+                        {
+                            return false;
+                        }
+                        for d in declarators {
+                            vif_names.push(d.name.name.as_str());
+                        }
+                        true
+                    } else {
+                        !matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                    }
                 }
-                S::Repeat { body, .. } => ok(body),
-                S::SeqBlock { stmts, .. } => stmts.iter().all(ok),
+                S::BlockingAssign { lvalue, rvalue } => {
+                    // A vif local bound from a member (`v = c.vif`) is a
+                    // legitimate compiled binding (compile_vif_copy), as is a
+                    // plain read through a vif (`x = v.a`). Only a bare vif
+                    // BY-VALUE move (`v = u`) is declined (it would bypass
+                    // virtual_iface_bindings); the integral-register model
+                    // cannot represent it.
+                    let is_vif_binding = is_bare_vif(lvalue, vif_names)
+                        && matches!(rvalue.kind, ExprKind::MemberAccess(_));
+                    (is_vif_binding || !is_bare_vif(lvalue, vif_names))
+                        && !is_bare_vif(rvalue, vif_names)
+                }
+                S::Return(opt_e) => opt_e.as_ref().is_none_or(|e| !is_bare_vif(e, vif_names)),
+                S::Null => true,
+                S::SeqBlock { .. }
+                | S::If { .. }
+                | S::For { .. }
+                | S::While { .. }
+                | S::DoWhile { .. }
+                | S::Repeat { .. }
+                | S::Case { .. } => Simulator::sub_stmts(s)
+                    .into_iter()
+                    .all(|st| ok(me, st, vif_names)),
                 _ => false,
             }
         }
-        body.iter().all(|s| match &s.kind {
-            S::VarDecl {
-                data_type: DataType::Interface { .. },
-                declarators,
-                lifetime,
-            } => {
-                !matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
-                    && declarators
-                        .iter()
-                        .all(|d| d.dimensions.is_empty() && d.init.is_none())
-            }
-            _ => ok(s),
-        })
+        body.iter().all(|s| ok(self, s, &mut vif_names))
     }
 
     fn declares_vif_local(&self, body: &[Statement]) -> bool {
@@ -2624,7 +2673,7 @@ impl Simulator {
             // interpreter's declaration and assignment arms. Compiled it was
             // an integral register: `v == null` read 0 before any
             // assignment, and an assignment bound nothing.
-            if self.declares_vif_local(body) && !Self::simple_vif_body(body) {
+            if self.declares_vif_local(body) && !self.simple_vif_body(cname, ports, body) {
                 trace_decline("vif-local");
                 self.compiled_method_skip.insert((cid, mid, spec_id));
                 return None;
@@ -2959,7 +3008,7 @@ impl Simulator {
                     }
                     if self.compiled_vif_name(&port.data_type).is_some()
                         && port.direction == PortDirection::Input
-                        && Self::simple_vif_body(body)
+                        && self.simple_vif_body(cname, ports, body)
                     {
                         formals.push((port.name.name.clone(), 32));
                         continue;
