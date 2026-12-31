@@ -726,6 +726,16 @@ impl Simulator {
             }
         }
         let layout = std::rc::Rc::new(self.class_layout(chain, &base_props));
+        // Invariant: the slot layout is built from the same keys/values that
+        // seed `base_props`, so they must agree in count (every instance
+        // property gets a slot). Active under debug (the full test suite);
+        // a mismatch means the layout and `base_props` drifted.
+        debug_assert_eq!(
+            layout.keys.len(),
+            base_props.len(),
+            "ClassLayout out of sync with base_props"
+        );
+        let base_props = property_seed_keys.is_some().then_some(base_props);
         let t = std::rc::Rc::new(InstTemplate {
             root_without_initializers: chain.len() == 1
                 && chain[0].extends.is_none()
@@ -744,15 +754,6 @@ impl Simulator {
             struct_cells,
             layout,
         });
-        // Invariant: the slot layout is built from the same keys/values that
-        // seed `base_props`, so they must agree in count (every instance
-        // property gets a slot). Active under debug (the full test suite);
-        // a mismatch means the layout and `base_props` drifted.
-        debug_assert_eq!(
-            t.layout.keys.len(),
-            t.base_props.len(),
-            "ClassLayout out of sync with base_props"
-        );
         self.inst_templates
             .borrow_mut()
             .insert(leaf.to_string(), t.clone());

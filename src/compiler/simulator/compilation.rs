@@ -160,7 +160,11 @@ impl Simulator {
         }
         self.sanitize_class_hierarchy();
         // Answers memoized before the hierarchy was final do not hold.
-        self.has_method_cache.borrow_mut().clear();
+        self.class_has_method_memo.borrow_mut().clear();
+        self.is_static_method_memo.borrow_mut().clear();
+        self.nonvirtual_target_cache.borrow_mut().clear();
+        self.method_def_cache.borrow_mut().clear();
+        self.class_is_a_cache.borrow_mut().clear();
         self.init_two_state_struct_members();
         self.init_static_struct_holders();
         self.has_static_class_arrays =

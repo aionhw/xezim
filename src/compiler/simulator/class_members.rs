@@ -5490,23 +5490,7 @@ impl Simulator {
                 .insert(name.to_string(), false);
             return false;
         }
-        // A function of the class tables alone (fixed once
-        // `sanitize_class_hierarchy` has run; `compile` clears this memo then).
-        if let Some(&hit) = self
-            .has_method_cache
-            .borrow()
-            .get(class_name)
-            .and_then(|m| m.get(name))
-        {
-            return hit;
-        }
-        let v = self.class_has_method_walk(class_name, name);
-        self.has_method_cache
-            .borrow_mut()
-            .entry(class_name.to_string())
-            .or_default()
-            .insert(name.to_string(), v);
-        v
+        self.class_has_method_walk(class_name, name)
     }
 
     pub(super) fn class_has_method_walk(&self, class_name: &str, name: &str) -> bool {
