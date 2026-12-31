@@ -2934,6 +2934,38 @@ impl Simulator {
                 .is_some_and(|(left, right)| Self::same_class_declaration(left, right))
     }
 
+    /// Whether `class_name` (or an ancestor it inherits parameters from)
+    /// declares `name` as a VALUE parameter, nearest declaration winning.
+    /// Distinguishes a class parameter — whose value belongs to the
+    /// specialization being executed — from an ordinary instance property
+    /// that merely shares the name.
+    pub(super) fn declares_value_param(&self, class_name: &str, name: &str) -> bool {
+        let mut cur = Some(class_name);
+        let mut guard = 0;
+        while let Some(c) = cur {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            let Some(cd) = self.module.classes.get(c) else {
+                break;
+            };
+            if cd.type_param_names.iter().any(|t| t == name) {
+                return false;
+            }
+            if cd.param_order.iter().any(|p| p == name)
+                || cd.param_defaults.iter().any(|(n, _)| n == name)
+            {
+                return true;
+            }
+            if cd.properties.contains_key(name) {
+                return false;
+            }
+            cur = cd.extends.as_deref();
+        }
+        false
+    }
+
     /// §8.25: only parameters in the lexical class scope can shadow a module
     /// constant. An unrelated class declaring the same name has no effect.
     fn class_parameter_owner(&self, name: &str) -> Option<&str> {
@@ -2991,6 +3023,15 @@ impl Simulator {
         let lexical = self.lexical_value_spec();
         let signature = |class: &str| match &lexical {
             Some((base, sig)) if base == class => sig.clone(),
+            // The level being executed is recorded under its BASE name while
+            // the lexical scope names the specialization ENTRY (`Cn<Cn>` for
+            // level `Cn#(Cn#(Leaf,2),3)`). They are the same level, so the
+            // active signature is its argument list; matching only by exact
+            // name produced an empty one and the parameter took its declared
+            // default (`cc.vtag_super()` answering 11 for the N=3 level).
+            Some((base, sig)) if self.class_origin(base) == self.class_origin(class) => {
+                sig.clone()
+            }
             Some((base, sig)) => self.ancestor_spec(base, sig, class).unwrap_or_default(),
             None => String::new(),
         };

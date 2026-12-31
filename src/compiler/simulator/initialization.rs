@@ -6412,6 +6412,7 @@ impl Simulator {
             strength_resolve_scratch: Vec::new(),
             pending_ret_collection: None,
             pending_call_static_class: None,
+            pending_super_spec: None,
             vm_ret_coll: None,
             vm_ret_vals: None,
             fn_ret_collection_stack: Vec::new(),

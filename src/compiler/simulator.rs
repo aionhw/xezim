@@ -3191,6 +3191,14 @@ pub struct Simulator {
     /// Static receiver class of an in-flight virtual method call so omitted
     /// default arguments evaluate using the static handle type (§8.20).
     pending_call_static_class: Option<String>,
+    /// §8.15 / §8.25: the LEVEL the next method frame must bind its class
+    /// parameters to, set by `super.` and by the implicit base-constructor
+    /// step. A generic class whose base is its own type parameter
+    /// (`class C #(type T = B) extends T`) has as many parents as it has
+    /// specializations, so the frame must not be re-seeded from the
+    /// receiver's most-derived level; the caller already computed the
+    /// substituted one. None leaves the instance seeding in charge.
+    pending_super_spec: Option<(String, String)>,
     /// The collection the last compiled call instruction got back through
     /// `pending_ret_collection` (None for a plain value return). Only the
     /// `AssignPendingColl` that may follow the call reads it.

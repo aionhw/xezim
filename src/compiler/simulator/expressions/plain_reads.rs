@@ -345,11 +345,39 @@ impl Simulator {
             return None;
         }
         let handle = self.this_stack.last().copied().flatten()?;
-        self.heap
-            .get(handle)?
-            .as_ref()?
-            .read_prop(name)
-            .cloned()
+        let inst = self.heap.get(handle)?.as_ref()?;
+        // §8.25/§8.15: a class VALUE parameter is ALSO stored on the object
+        // (`store_param` binds it from the specialization the instance was
+        // constructed with). That slot is the right answer while the frame
+        // runs at the object's own level, which is the normal case and stays
+        // on this fast path. But a `super.` call into the PARENT level of a
+        // generic class whose base is its own type parameter (`class Cn
+        // #(type T = Leaf, int N = 1) extends T`) runs the same body at a
+        // level the object is not: reading the slot there answered the
+        // child's `N` for `cb.vtag_super()` on `Cn#(Cn#(Leaf,2),3)`. Fall
+        // through to the specialization-aware resolver, which reads the
+        // parameter from the active specialization.
+        //
+        // Restricted to the one situation that can produce a wrong slot: the
+        // active specialization is a DIFFERENT level of the SAME generic
+        // class, and `name` is a value parameter that class declares.
+        let inst_spec = inst.spec();
+        if let (Some(is), Some(active)) = (inst_spec.as_ref(), self.current_spec.as_ref())
+            && (is.0 != active.0 || is.1 != active.1)
+            && self.class_origin(&is.0) == self.class_origin(&active.0)
+            && names.params.contains(name)
+            && self.declares_value_param(&is.0, name)
+        {
+            // Read the parameter of the level being executed, not of the
+            // object. `scoped_param_value` resolves it through the lexical
+            // specialization, which the `super.` frame has already bound to
+            // the parent level.
+            if let Some(v) = self.scoped_param_value(name) {
+                return Some(v);
+            }
+            return None;
+        }
+        inst.read_prop(name).cloned()
     }
 
     /// §11.8.1 hot-path signedness probe. `plain_ident_read` materialises a

@@ -71,6 +71,38 @@ impl Simulator {
             .and_then(|cd| cd.extends.clone())
     }
 
+    /// §8.15 / §8.25: the parent LEVEL of the class executing `super.`, as
+    /// `(entry to start the walk at, level to bind)`.
+    ///
+    /// `super_call_parent` reads the context entry's `extends`, which for a
+    /// generic class whose base is its own type parameter is the DEFAULT
+    /// link: `cb.vtag_super()` on `Cn#(Cn#(Leaf,2),3)` ran `Leaf::vtag`
+    /// because that level's entry is the origin `Cn`, whose `extends` is
+    /// `Leaf`. The parent is the level `Cn#(Leaf,2)`, reached by
+    /// substituting the level's arguments into `extends`, and the frame must
+    /// bind `T,N` from THAT level rather than from the receiver.
+    ///
+    /// None (so the entry-level lookup stands) for any class whose base does
+    /// not depend on its parameters, which is every non-generic class.
+    #[cold]
+    #[inline(never)]
+    fn super_call_parent_level(&self) -> Option<(String, (String, String))> {
+        use super::class_specialization::SpecHop;
+        let ctx = self.class_context_stack.last().cloned().flatten()?;
+        let (base, sig) = self.current_spec.as_ref()?;
+        let origin = self.class_origin(base);
+        if self.class_origin(&ctx) != origin || !self.is_dep_class(origin) {
+            return None;
+        }
+        let (b, s) = match self.spec_level_hop(origin, sig) {
+            SpecHop::Level(b, s) => (b, s),
+            _ => return None,
+        };
+        let parent_origin = self.class_origin(&b).to_string();
+        let entry = self.spec_entry(&parent_origin, &s);
+        Some((entry, (parent_origin, s)))
+    }
+
     /// IEEE 1800-2017 §8.15: run `method_name` starting the resolution walk
     /// at the parent of the calling context's class and execute it
     /// NON-virtually (`exec_method_in_class_hierarchy` runs the first body
@@ -82,6 +114,21 @@ impl Simulator {
         method_name: &str,
         args: &[Expression],
     ) -> Value {
+        // §8.25: a level of a generic class whose base is its own type
+        // parameter has a parent of its own; bind the frame to it.
+        if let Some((entry, spec)) = self.super_call_parent_level() {
+            let prev = self.pending_super_spec.take();
+            let saved_spec = self.clone_spec_pooled();
+            self.pending_super_spec = Some(spec.clone());
+            // A leaf body compiled with `skip_aux` never seeds a frame, so the
+            // parent level has to be installed here as well; the frame
+            // establishment paths that do seed consume the binding above.
+            self.current_spec = Some(spec);
+            let res = self.exec_method_in_class_hierarchy(handle, &entry, method_name, args);
+            self.pending_super_spec = prev;
+            self.restore_spec_pooled(saved_spec);
+            return res;
+        }
         // §8.15: bind from the parent of the class lexically containing the
         // call (see super_call_parent), then execute non-virtually.
         if let Some(pname) = self.super_call_parent() {
@@ -1997,6 +2044,36 @@ impl Simulator {
         def_class: &str,
     ) -> Option<(String, String)> {
         let saved = self.clone_spec_pooled();
+        // §8.15 / §8.25: a `super.` frame (or an implicit base constructor) was
+        // entered for a LEVEL the caller had already substituted. Re-seeding
+        // it from the receiver's most-derived level would bind the parent's
+        // parameters to the child's (`cb.vtag_super()` on `Cn#(Cn#(Leaf,2),3)`
+        // answering 13 for the `Cn#(Leaf,2)` level).
+        //
+        // The binding is claimed only by a frame of the class it names: the
+        // walk to that frame establishes other frames first (the base's own
+        // property initializers and the non-generic root's constructor), and a
+        // first-come claim let one of those swallow the level, after which the
+        // intended frame re-seeded from the object and ran the base body at the
+        // child's level. A method the parent body itself calls still seeds from
+        // the object's dynamic type, because that is a different class or a
+        // fresh call.
+        let claimed = self
+            .pending_super_spec
+            .as_ref()
+            .is_some_and(|(c, _)| self.class_origin(c) == self.class_origin(def_class));
+        if claimed {
+            // Do NOT consume the binding: one `super.` call establishes several
+            // frames (the walk's intermediate scopes and the body's own), and a
+            // single claim let the next one re-seed from the receiver's
+            // most-derived level, putting the child's parameters back. The
+            // binding is scoped to the call by `exec_super_method_call`, which
+            // restores the previous one when the walk returns.
+            if let Some(bound) = self.pending_super_spec.clone() {
+                self.current_spec = Some(bound);
+                return saved;
+            }
+        }
         if let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) {
             let cn = &inst.class_name;
             let bindings = inst.type_bindings();
@@ -3792,7 +3869,9 @@ impl Simulator {
                 // extract_call_spec's type_args_text).
                 // §8.25 (seeded callee spec — see
                 // seed_callee_spec_from_instance): interpreter-route parity
-                // for per-specialization statics.
+                // for per-specialization statics. §8.15: an active `super.`
+                // level binding is consumed there, so the parent's frame keeps
+                // the parent's parameters.
                 let saved_spec = self.seed_callee_spec_from_instance(handle, &cname);
                 self.this_stack.push(Some(handle));
                 // §23.8 / §23.10.1: hierarchical names in the method body
