@@ -699,10 +699,76 @@ impl Simulator {
                     continue;
                 };
                 matched.insert((named, 0));
-                let id = self
-                    .module_paths
-                    .as_ref()
-                    .map_or(named, |mp| mp.delayed_signal(named));
+
+                // Resolve a wrapper-level SDF destination through the
+                // elaborator's formal -> actual port aliases. Only accept
+                // descendants that own a specify path table.
+                let instance_prefix = format!("{}.", cell.instance);
+
+                let mut resolved_scope = None;
+                let resolved_id = self.module_paths.as_ref().and_then(|mp| {
+                    use std::collections::VecDeque;
+
+                    let mut queue = VecDeque::from([named]);
+                    let mut visited = HashSet::default();
+
+                    while let Some(current) = queue.pop_front() {
+                        if !visited.insert(current) {
+                            continue;
+                        }
+
+                        let current = mp.delayed_signal(current);
+
+                        let current_name = self.signal_name_to_id
+                            .iter()
+                            .find_map(|(signal, &id)| {
+                                (id == current).then(|| signal.clone())
+                            });
+
+                        // Use the existing specify path table as the
+                        // endpoint. Do not invent or reconstruct signal IDs.
+                        if mp.table_of(current).is_some() {
+                            resolved_scope = current_name
+                                .as_deref()
+                                .and_then(|signal| signal.rsplit_once('.'))
+                                .map(|(scope, _)| scope.to_owned());
+
+                            return Some(current);
+                        }
+
+                        let Some(current_name) = current_name else {
+                            continue;
+                        };
+
+                        // Follow existing formal -> actual aliases
+                        // from the parent output toward child outputs.
+                        for (formal, actual) in self.module.port_aliases.iter() {
+                            if actual.as_str() != current_name.as_ref()
+                                || !formal.starts_with(&instance_prefix)
+                            {
+                                continue;
+                            }
+
+                            if let Some(&next) =
+                                self.signal_name_to_id.get(formal.as_str())
+                            {
+
+                                queue.push_back(next);
+                            }
+                        }
+                    }
+
+                    None
+                });
+
+                // Keep the original destination-level fallback when no
+                // descendant specify table can be resolved.
+                let id = resolved_id.unwrap_or_else(|| {
+                    self.module_paths
+                        .as_ref()
+                        .map_or(named, |mp| mp.delayed_signal(named))
+                });
+
                 let mut paths = self
                     .module_paths
                     .as_mut()
@@ -737,7 +803,60 @@ impl Simulator {
                     } else {
                         full_name(&cell.instance, &input.port)
                     };
-                    let src = self.signal_name_to_id.get(port.as_str()).copied();
+                    // Resolve the SDF source to the same child scope as
+                    // the destination. Alias chains are followed to their
+                    // common root; this avoids choosing a sibling port that
+                    // happens to share the same top-level actual.
+                    let src = if any_src {
+                        None
+                    } else if let Some(scope) = resolved_scope.as_deref() {
+                        let mut source_root = port.clone();
+                        for _ in 0..64 {
+                            let next = self.module.port_aliases.iter()
+                                .find(|(formal, _)| formal.as_str() == source_root)
+                                .map(|(_, actual)| actual.to_string());
+                            match next {
+                                Some(next) if next != source_root => source_root = next,
+                                _ => break,
+                            }
+                        }
+
+                        let scope_prefix = format!("{scope}.");
+                        let mut candidate = None;
+
+                        for (formal, actual) in self.module.port_aliases.iter() {
+                            if !formal.starts_with(&scope_prefix) {
+                                continue;
+                            }
+
+                            let mut root = actual.to_string();
+                            for _ in 0..64 {
+                                let next = self.module.port_aliases.iter()
+                                    .find(|(alias, _)| alias.as_str() == root)
+                                    .map(|(_, value)| value.to_string());
+                                match next {
+                                    Some(next) if next != root => root = next,
+                                    _ => break,
+                                }
+                            }
+
+                            if root == source_root {
+                                candidate = self.signal_name_to_id
+                                    .get(formal.as_str())
+                                    .copied();
+                                if candidate.is_some() {
+                                    break;
+                                }
+                            }
+                        }
+
+                        candidate.or_else(|| {
+                            self.signal_name_to_id.get(port.as_str()).copied()
+                        })
+                    } else {
+                        self.signal_name_to_id.get(port.as_str()).copied()
+                    };
+
                     let cond = input.cond.as_deref().map(normalize_sdf_condition);
                     let mut hit = false;
                     for path in &mut mp.tables[*table] {

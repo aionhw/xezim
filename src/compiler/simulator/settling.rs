@@ -1221,6 +1221,8 @@ impl Simulator {
                         || lhs_id.is_some_and(|id| {
                             self.gate_fall_delay_by_id.contains_key(&id)
                                 || self.gate_off_delay_by_id.contains_key(&id)
+                                || self.module_paths.as_ref()
+                                    .is_some_and(|mp| mp.table_of(id).is_some())
                         }))
                 {
                     if let Some(id) = lhs_id {
