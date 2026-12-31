@@ -6769,6 +6769,7 @@ impl Simulator {
             cond_waiter_checks: 0,
             vm_direct_calls: 0,
             queue_elem_moves: 0,
+            coll_elem_copies: 0,
             select_store_copies: 0,
             local_meta_reapplies: 0,
             local_meta_swaps: 0,

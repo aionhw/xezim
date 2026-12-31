@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Copying a whole queue or dynamic array of plain values,
+  alone or as a struct member passed to or returned from a function, moves
+  its elements as one run instead of one name per element (§7.5, §7.6).
+
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).

@@ -951,7 +951,9 @@ impl Simulator {
             self.clear_dynamic_assoc_rows(name, retained);
         }
         if let Some(sn) = &src {
-            for i in 0..keep {
+            let copied = keep > 0 && sn.as_str() != name && self.copy_plain_elems(name, sn, keep);
+            for i in if copied { keep } else { 0 }..keep {
+                self.coll_elem_copies += 1;
                 // §7.5.1: a row that is itself a dynamic array or queue
                 // (`int d[][]`) is copied with its size and elements; read as
                 // one value it was x (#595).

@@ -4765,6 +4765,10 @@ pub struct Simulator {
     /// moved one at a time by name, because the queue's elements are not a
     /// single run of plain values (`[PROF] queue_elem_moves`).
     queue_elem_moves: u64,
+    /// Elements a whole-collection copy moved one by one, by name
+    /// (`Simulator::coll_elem_copies`).
+    #[serde(skip)]
+    coll_elem_copies: u64,
     /// Stores to an element or member of a packed vector wider than 64 bits
     /// that read the whole vector out and stored it back instead of editing
     /// it in place (`[PROF] select_store_copies`).

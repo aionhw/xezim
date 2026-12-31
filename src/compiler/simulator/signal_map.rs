@@ -911,6 +911,47 @@ impl SignalMap {
         }
     }
 
+    /// Clone the elements `name[lo]` .. `name[hi - 1]` of a run that covers
+    /// them (`run_covers`).
+    pub(super) fn clone_run(&self, name: &str, lo: u64, hi: u64) -> Option<VecDeque<Value>> {
+        if !self.run_covers(name, lo, hi) {
+            return None;
+        }
+        let run = self.runs.get(name)?;
+        Some(run.items.iter().take((hi - lo) as usize).cloned().collect())
+    }
+
+    /// Whether `store_run` can store elements from `name[start]` on: `name`
+    /// has a run that is empty or begins there, and no element outside it.
+    pub(super) fn run_accepts(&self, name: &str, start: u64) -> bool {
+        self.runs
+            .get(name)
+            .is_some_and(|run| run.strays == 0 && (run.items.is_empty() || run.start == start))
+    }
+
+    /// Store `items` as the elements `name[start]`, `name[start + 1]`, ... as
+    /// one `insert` for each does, where `run_accepts(name, start)` holds.
+    /// Elements past them stay.
+    pub(super) fn store_run(&mut self, name: &str, start: u64, mut items: VecDeque<Value>) {
+        if items.is_empty() {
+            return;
+        }
+        note_signal_key_write(&format!("{name}[{start}]"));
+        let Some(run) = self.runs.get_mut(name) else {
+            return;
+        };
+        let (old, new) = (run.items.len(), items.len());
+        if new < old {
+            items.extend(run.items.drain(new..));
+        }
+        run.start = start;
+        run.items = items;
+        if new > old {
+            self.run_keys += new - old;
+            self.stamp_base(Self::outer_of(name));
+        }
+    }
+
     /// Discard the dense suffix starting at `keep` without spelling its keys.
     pub(super) fn truncate_elem_run(&mut self, name: &str, keep: u64) {
         let Some(run) = self.runs.get_mut(name) else {

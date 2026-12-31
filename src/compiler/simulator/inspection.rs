@@ -45,6 +45,12 @@ impl Simulator {
         self.decl_param_rows.get()
     }
 
+    /// Deterministic §7.6 work: the elements whole-collection copies moved one
+    /// by one, each by its name.
+    pub fn coll_elem_copies(&self) -> u64 {
+        self.coll_elem_copies
+    }
+
     /// Deterministic §23.9 work: the design-wide signals compared to find a
     /// bare name by its last segment.
     pub fn leaf_name_candidates(&self) -> u64 {

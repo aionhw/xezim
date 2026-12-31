@@ -4048,6 +4048,7 @@ impl Simulator {
         chatter!("[PROF] condition_waiter_checks={}", self.cond_waiter_checks);
         chatter!("[PROF] vm_direct_calls={}", self.vm_direct_calls);
         chatter!("[PROF] queue_elem_moves={}", self.queue_elem_moves);
+        chatter!("[PROF] coll_elem_copies={}", self.coll_elem_copies);
         chatter!(
             "[PROF] row_clear_keys={}",
             super::statements::ROW_CLEAR_KEYS.load(std::sync::atomic::Ordering::Relaxed)
