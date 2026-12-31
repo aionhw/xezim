@@ -763,6 +763,9 @@ impl Simulator {
                 {
                     return Some(v.width);
                 }
+                if let Some(v) = self.package_constant_value(h) {
+                    return Some(v.width);
+                }
                 let n = self.resolve_hier_name(h);
                 if let Some(w) = self
                     .lookup_signal_width(&n)
@@ -2347,6 +2350,9 @@ impl Simulator {
                     && let Some((by, holds)) = self.root_member_size(h, expr.span)
                 {
                     return (self.infer_width_walk(&by).0, holds);
+                }
+                if let Some(v) = self.package_constant_value(h) {
+                    return (v.width, true);
                 }
                 let n = self.resolve_hier_name(h);
                 // The resolution is node-stable only once the resolver has

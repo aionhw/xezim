@@ -163,6 +163,7 @@ mod shift_context_width;
 mod shift_width_and_scope_hint;
 mod compiled_member_operand_width;
 mod package_constant_operand;
+mod package_constant_own_type;
 mod shortreal_binary32;
 mod shortreal_parameters;
 mod signedness_and_power_context;

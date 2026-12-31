@@ -8,6 +8,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A concurrent assertion that names a constant or an
+  enumeration label which two packages declare reads the one its module
+  imports, or the one `pkg::NAME` names. The compiled boolean could read the
+  other package's, so a right design failed or a wrong one passed (§16.7,
+  §26.3).
+- **Correctness** — `pkg::NAME` has the sign, the width and the type of that
+  package's constant or label, in assertions and in procedural code. Interpreted
+  code took them from the bare name, so where the module imports or declares
+  another constant of that name, `p::K < 2` with a signed `p::K` of -1 was false
+  (§11.6.1, §11.8.1, §26.3).
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
