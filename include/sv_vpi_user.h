@@ -64,6 +64,7 @@
 #define vpiArrayTypespec     642
 #define vpiVoidTypespec      643
 #define vpiTypespecMember    644   /* also the vpi_iterate relation */
+#define vpiClassDefn         652
 #define vpiPackedArrayTypespec 692
 #define vpiEventTypespec     698
 #define vpiFinal             676

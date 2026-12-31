@@ -2077,6 +2077,15 @@ fn check_enum_values(et: &EnumType, scope: ConstScope, errs: &mut Vec<String>) {
 /// §8.20: a `pure virtual` method (or any method qualified `pure`) is legal
 /// only inside a *virtual* (abstract) class or an interface class. A concrete
 /// class declaring one is an error.
+fn push_class_span_err(
+    elab: &ElaboratedModule,
+    span: xezim_core::ast::Span,
+    errs: &mut Vec<String>,
+    msg: String,
+) {
+    errs.push(xezim_core::elaborate::span_error(elab, span, &msg));
+}
+
 fn check_class(
     c: &ClassDeclaration,
     classes: &HashMap<&str, &ClassDeclaration>,
@@ -2099,11 +2108,16 @@ fn check_class(
                 let pure = m.qualifiers.contains(&ClassQualifier::Pure)
                     || matches!(m.kind, ClassMethodKind::PureVirtual(_));
                 if pure {
-                    errs.push(format!(
-                        "class '{}': a pure virtual method is illegal in a non-virtual, \
-                         non-interface class (LRM 1800-2017 §8.20)",
-                        c.name.name
-                    ));
+                    push_class_span_err(
+                        elab,
+                        m.span,
+                        errs,
+                        format!(
+                            "class '{}': a pure virtual method is illegal in a non-virtual, \
+                             non-interface class (LRM 1800-2017 §8.20)",
+                            c.name.name
+                        ),
+                    );
                     break;
                 }
             }
@@ -2120,11 +2134,16 @@ fn check_class(
             && ((ext.scopes.is_empty() && !classes.contains_key("process"))
                 || (ext.scopes.len() == 1 && ext.scopes[0].name == "std"));
         if is_std_proc {
-            errs.push(format!(
-                "class '{}': it is illegal to extend the built-in 'process' class \
-                 (IEEE 1800-2023 §9.7)",
-                c.name.name
-            ));
+            push_class_span_err(
+                elab,
+                ext.span,
+                errs,
+                format!(
+                    "class '{}': it is illegal to extend the built-in 'process' class \
+                     (IEEE 1800-2023 §9.7)",
+                    c.name.name
+                ),
+            );
         }
     }
     // §8.10: a static method cannot access non-static members by bare name.
@@ -2181,33 +2200,48 @@ fn check_class(
         // class methods.
         match item {
             ClassItem::Property(p) => {
-                check_dup_qualifiers(&c.name.name, &p.qualifiers, errs);
+                check_dup_qualifiers(&c.name.name, &p.qualifiers, elab, p.span, errs);
                 let has_local = p.qualifiers.contains(&ClassQualifier::Local);
                 let has_prot = p.qualifiers.contains(&ClassQualifier::Protected);
                 if has_local && has_prot {
-                    errs.push(format!(
-                        "class '{}': property cannot be both 'local' and 'protected' \
-                         (IEEE 1800-2023 §8.3, §8.18)",
-                        c.name.name
-                    ));
+                    push_class_span_err(
+                        elab,
+                        p.span,
+                        errs,
+                        format!(
+                            "class '{}': property cannot be both 'local' and 'protected' \
+                             (IEEE 1800-2023 §8.3, §8.18)",
+                            c.name.name
+                        ),
+                    );
                 }
                 if p.qualifiers.contains(&ClassQualifier::Rand)
                     && p.qualifiers.contains(&ClassQualifier::Randc)
                 {
-                    errs.push(format!(
-                        "class '{}': property cannot be both 'rand' and 'randc' \
-                         (IEEE 1800-2023 §8.3, §18.4)",
-                        c.name.name
-                    ));
+                    push_class_span_err(
+                        elab,
+                        p.span,
+                        errs,
+                        format!(
+                            "class '{}': property cannot be both 'rand' and 'randc' \
+                             (IEEE 1800-2023 §8.3, §18.4)",
+                            c.name.name
+                        ),
+                    );
                 }
                 if p.qualifiers.contains(&ClassQualifier::Pure)
                     || p.qualifiers.contains(&ClassQualifier::Extern)
                 {
-                    errs.push(format!(
-                        "class '{}': property cannot have 'pure' or 'extern' qualifier \
-                         (IEEE 1800-2023 §8.3)",
-                        c.name.name
-                    ));
+                    push_class_span_err(
+                        elab,
+                        p.span,
+                        errs,
+                        format!(
+                            "class '{}': property cannot have 'pure' or 'extern' qualifier \
+                             (IEEE 1800-2023 §8.3)",
+                            c.name.name
+                        ),
+                    );
                 }
                 if let DataType::IntegerVector { dimensions, .. }
                 | DataType::TypeReference { dimensions, .. } = &p.data_type
@@ -2222,42 +2256,62 @@ fn check_class(
                         }
                     }
                     if uses_super {
-                        errs.push(format!(
-                            "class '{}': 'super' cannot be used in a property's packed dimension \
-                             (IEEE 1800-2023 §8.5, §8.15)",
-                            c.name.name
-                        ));
+                        push_class_span_err(
+                            elab,
+                            p.span,
+                            errs,
+                            format!(
+                                "class '{}': 'super' cannot be used in a property's packed dimension \
+                                 (IEEE 1800-2023 §8.5, §8.15)",
+                                c.name.name
+                            ),
+                        );
                     }
                 }
             }
             ClassItem::Method(m) => {
-                check_dup_qualifiers(&c.name.name, &m.qualifiers, errs);
+                check_dup_qualifiers(&c.name.name, &m.qualifiers, elab, m.span, errs);
                 let has_local = m.qualifiers.contains(&ClassQualifier::Local);
                 let has_prot = m.qualifiers.contains(&ClassQualifier::Protected);
                 if has_local && has_prot {
-                    errs.push(format!(
-                        "class '{}': method cannot be both 'local' and 'protected' \
-                         (IEEE 1800-2023 §8.3, §8.18)",
-                        c.name.name
-                    ));
+                    push_class_span_err(
+                        elab,
+                        m.span,
+                        errs,
+                        format!(
+                            "class '{}': method cannot be both 'local' and 'protected' \
+                             (IEEE 1800-2023 §8.3, §8.18)",
+                            c.name.name
+                        ),
+                    );
                 }
                 if m.qualifiers.contains(&ClassQualifier::Static)
                     && m.qualifiers.contains(&ClassQualifier::Virtual)
                 {
-                    errs.push(format!(
-                        "class '{}': method cannot be both 'static' and 'virtual' \
-                         (IEEE 1800-2023 §8.3, §8.10)",
-                        c.name.name
-                    ));
+                    push_class_span_err(
+                        elab,
+                        m.span,
+                        errs,
+                        format!(
+                            "class '{}': method cannot be both 'static' and 'virtual' \
+                             (IEEE 1800-2023 §8.3, §8.10)",
+                            c.name.name
+                        ),
+                    );
                 }
                 if m.qualifiers.contains(&ClassQualifier::Rand)
                     || m.qualifiers.contains(&ClassQualifier::Randc)
                 {
-                    errs.push(format!(
-                        "class '{}': method cannot have 'rand' or 'randc' qualifier \
-                         (IEEE 1800-2023 §8.3)",
-                        c.name.name
-                    ));
+                    push_class_span_err(
+                        elab,
+                        m.span,
+                        errs,
+                        format!(
+                            "class '{}': method cannot have 'rand' or 'randc' qualifier \
+                             (IEEE 1800-2023 §8.3)",
+                            c.name.name
+                        ),
+                    );
                 }
                 let (mname, specifier, lifetime) = match &m.kind {
                     ClassMethodKind::Function(f)
@@ -2270,11 +2324,16 @@ fn check_class(
                 if matches!(m.kind, ClassMethodKind::Function(_))
                     && matches!(lifetime, Some(xezim_core::ast::types::Lifetime::Static))
                 {
-                    errs.push(format!(
-                        "class '{}': method '{}' cannot have 'static' lifetime \
-                         (IEEE 1800-2023 §8.6)",
-                        c.name.name, mname
-                    ));
+                    push_class_span_err(
+                        elab,
+                        m.span,
+                        errs,
+                        format!(
+                            "class '{}': method '{}' cannot have 'static' lifetime \
+                             (IEEE 1800-2023 §8.6)",
+                            c.name.name, mname
+                        ),
+                    );
                 }
                 let is_virt = m.qualifiers.contains(&ClassQualifier::Virtual);
                 if let Some(spec) = specifier {
@@ -2285,11 +2344,16 @@ fn check_class(
                     // requires either, since it must override an ancestor's
                     // virtual method (checked in class_checks.rs).
                     if spec.is_extends() && !is_virt && !has_base {
-                        errs.push(format!(
-                            "class '{}': ':extends' on method '{}' requires a base class \
-                             or 'virtual' (IEEE 1800-2023 §8.20.5)",
-                            c.name.name, mname
-                        ));
+                        push_class_span_err(
+                            elab,
+                            m.span,
+                            errs,
+                            format!(
+                                "class '{}': ':extends' on method '{}' requires a base class \
+                                 or 'virtual' (IEEE 1800-2023 §8.20.5)",
+                                c.name.name, mname
+                            ),
+                        );
                     }
                     // §8.20: `pure virtual function :final` is illegal — a
                     // final method cannot later be overridden, so declaring it
@@ -2297,11 +2361,16 @@ fn check_class(
                     let pure = m.qualifiers.contains(&ClassQualifier::Pure)
                         || matches!(m.kind, ClassMethodKind::PureVirtual(_));
                     if spec.is_final() && pure {
-                        errs.push(format!(
-                            "class '{}': 'pure virtual function :final' is illegal; a final \
-                             method cannot be pure virtual (IEEE 1800-2023 §8.20)",
-                            c.name.name
-                        ));
+                        push_class_span_err(
+                            elab,
+                            m.span,
+                            errs,
+                            format!(
+                                "class '{}': 'pure virtual function :final' is illegal; a final \
+                                 method cannot be pure virtual (IEEE 1800-2023 §8.20)",
+                                c.name.name
+                            ),
+                        );
                     }
                     if c.is_interface {
                         let label = match spec {
@@ -2311,11 +2380,16 @@ fn check_class(
                             MethodSpecifier::FinalExtends => ":final :extends",
                             MethodSpecifier::FinalInitial => ":final :initial",
                         };
-                        errs.push(format!(
-                            "class '{}': method override specifier '{}' on an interface \
-                             class method is illegal (IEEE 1800-2023 §8.26.2)",
-                            c.name.name, label
-                        ));
+                        push_class_span_err(
+                            elab,
+                            m.span,
+                            errs,
+                            format!(
+                                "class '{}': method override specifier '{}' on an interface \
+                                 class method is illegal (IEEE 1800-2023 §8.26.2)",
+                                c.name.name, label
+                            ),
+                        );
                     }
                 }
             }
@@ -2606,7 +2680,13 @@ fn check_class(
 }
 
 /// Flag duplicate member qualifiers on a class property or method (§8.3).
-fn check_dup_qualifiers(cls: &str, quals: &[ClassQualifier], errs: &mut Vec<String>) {
+fn check_dup_qualifiers(
+    cls: &str,
+    quals: &[ClassQualifier],
+    elab: &ElaboratedModule,
+    span: xezim_core::ast::Span,
+    errs: &mut Vec<String>,
+) {
     for i in 0..quals.len() {
         if quals[..i].contains(&quals[i]) {
             let label = match quals[i] {
@@ -2620,9 +2700,12 @@ fn check_dup_qualifiers(cls: &str, quals: &[ClassQualifier], errs: &mut Vec<Stri
                 ClassQualifier::Extern => "extern",
                 ClassQualifier::Const => "const",
             };
-            errs.push(format!(
-                "class '{cls}': duplicate '{label}' qualifier (IEEE 1800-2023 §8.3)"
-            ));
+            push_class_span_err(
+                elab,
+                span,
+                errs,
+                format!("class '{cls}': duplicate '{label}' qualifier (IEEE 1800-2023 §8.3)"),
+            );
         }
     }
 }

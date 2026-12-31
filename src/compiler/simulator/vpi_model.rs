@@ -174,6 +174,7 @@ pub(super) mod c {
     pub const ARRAY_TS: c_int = 642;
     pub const VOID_TS: c_int = 643;
     pub const TYPESPEC_MEMBER: c_int = 644;
+    pub const CLASS_DEFN: c_int = 652;
     pub const FINAL: c_int = 676;
     pub const ENUM_NET: c_int = 680;
     pub const INTEGER_NET: c_int = 681;
@@ -445,6 +446,7 @@ pub(super) fn type_name(code: c_int) -> Option<&'static str> {
         c::ARRAY_TS => "vpiArrayTypespec",
         c::VOID_TS => "vpiVoidTypespec",
         c::TYPESPEC_MEMBER => "vpiTypespecMember",
+        c::CLASS_DEFN => "vpiClassDefn",
         c::FINAL => "vpiFinal",
         c::ENUM_NET => "vpiEnumNet",
         c::INTEGER_NET => "vpiIntegerNet",
@@ -775,6 +777,9 @@ pub(super) enum OData {
     /// IEEE 1800-2017 Clause 39: a concurrent assertion, the property it
     /// instantiates, or a property declaration (see `vpi_assert.rs`).
     Assertion(vpi_assert::AssertRef),
+    ClassDefn {
+        name: Box<str>,
+    },
 }
 
 impl OData {
@@ -6105,6 +6110,27 @@ fn obj_rel(
             let ts = m.typespec_obj(bt);
             out(Some(plain_obj_handle(m, ts)))
         }
+        c::CLASS_DEFN => {
+            if let OData::Typespec { td } = m.objs[o as usize].d
+                && let TKind::Class(cname) = m.tdescs[td as usize].kind.clone()
+                && sim.module.classes.contains_key(&cname)
+            {
+                let x = m.memo_obj((8, o, 0), |_| MObj {
+                    type_code: c::CLASS_DEFN,
+                    name: cname.to_string(),
+                    full: cname.to_string(),
+                    scope: NONE,
+                    parent: o,
+                    file: NONE,
+                    line: 0,
+                    d: OData::ClassDefn {
+                        name: cname.into(),
+                    },
+                });
+                return out(Some(plain_obj_handle(m, x)));
+            }
+            out(None)
+        }
         _ => {
             let r = match &m.objs[o as usize].d {
                 OData::ContAssign {
@@ -6211,6 +6237,31 @@ pub(super) fn iterate(
                         v
                     }
                     c::PACKAGE => m.packages.clone(),
+                    c::CLASS_DEFN => {
+                        let mut names: Vec<String> =
+                            sim.module.classes.keys().cloned().collect();
+                        names.sort();
+                        let handles: Vec<VpiHandle> = names
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, cname)| {
+                                let x = m.memo_obj((9, u32::MAX, i as u32), |_| MObj {
+                                    type_code: c::CLASS_DEFN,
+                                    name: cname.clone(),
+                                    full: cname.clone(),
+                                    scope: NONE,
+                                    parent: NONE,
+                                    file: NONE,
+                                    line: 0,
+                                    d: OData::ClassDefn {
+                                        name: cname.into_boxed_str(),
+                                    },
+                                });
+                                plain_obj_handle(m, x)
+                            })
+                            .collect();
+                        return Some(vpi_make_iterator(handles));
+                    }
                     _ => return None,
                 };
                 v.into_iter().map(|s| scope_handle(m, s)).collect()
@@ -6286,6 +6337,39 @@ fn scope_iter(m: &mut VpiModel, sim: &mut Simulator, rel: c_int, s: u32) -> Opti
             _ => false,
         }),
         c::PARAMETER => objs_where(m, sim, &|_, ob| matches!(ob.d, OData::Param { .. })),
+        c::CLASS_DEFN => {
+            let scope_name = m.scopes[s as usize].name.clone();
+            let mut names: Vec<String> = sim
+                .module
+                .classes
+                .iter()
+                .filter(|(_, cd)| {
+                    cd.declaring_module.as_deref() == Some(scope_name.as_str())
+                        || cd.declaring_module.is_none()
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            names.sort();
+            names
+                .into_iter()
+                .enumerate()
+                .map(|(i, cname)| {
+                    let x = m.memo_obj((9, s, i as u32), |_| MObj {
+                        type_code: c::CLASS_DEFN,
+                        name: cname.clone(),
+                        full: cname.clone(),
+                        scope: s,
+                        parent: NONE,
+                        file: NONE,
+                        line: 0,
+                        d: OData::ClassDefn {
+                            name: cname.into_boxed_str(),
+                        },
+                    });
+                    plain_obj_handle(m, x)
+                })
+                .collect()
+        }
         c::PORT => {
             let mut v: Vec<u32> = members
                 .iter()
@@ -6451,6 +6535,68 @@ fn obj_iter(
                     }
                 }
                 _ => {}
+            }
+        }
+        c::PARAMETER | c::TASK_FUNC | c::FUNCTION | c::TASK => {
+            if let OData::ClassDefn { name } = &m.objs[o as usize].d {
+                let cname = name.to_string();
+                if let Some(cls) = sim.module.classes.get(&cname).cloned() {
+                    if rel == c::PARAMETER {
+                        for (i, (pname, _)) in cls.param_defaults.iter().enumerate() {
+                            let td = m.add_td(TDesc {
+                                kind: TKind::Int,
+                                signed: true,
+                                packed: Vec::new(),
+                                unpacked: Vec::new(),
+                                name: None,
+                            });
+                            let full = format!("{cname}::{pname}");
+                            let x = m.memo_obj((10, o, i as u32), |_| MObj {
+                                type_code: c::PARAMETER,
+                                name: pname.clone(),
+                                full: full.clone(),
+                                scope: NONE,
+                                parent: o,
+                                file: NONE,
+                                line: 0,
+                                d: OData::Param {
+                                    flat: Box::new(full),
+                                    sig: None,
+                                    td,
+                                    local: false,
+                                    const_type: 0,
+                                },
+                            });
+                            v.push(plain_obj_handle(m, x));
+                        }
+                    } else {
+                        let mut mnames: Vec<String> = cls.methods.keys().cloned().collect();
+                        mnames.sort();
+                        for (i, mname) in mnames.into_iter().enumerate() {
+                            let cm = &cls.methods[&mname];
+                            let is_task = matches!(
+                                cm.kind,
+                                crate::ast::decl::ClassMethodKind::Task(_)
+                            );
+                            if (rel == c::FUNCTION && is_task) || (rel == c::TASK && !is_task) {
+                                continue;
+                            }
+                            let tc = if is_task { c::TASK } else { c::FUNCTION };
+                            let full = format!("{cname}::{mname}");
+                            let x = m.memo_obj((11, o, i as u32), |_| MObj {
+                                type_code: tc,
+                                name: mname.clone(),
+                                full,
+                                scope: NONE,
+                                parent: o,
+                                file: NONE,
+                                line: 0,
+                                d: OData::Stmt(NONE),
+                            });
+                            v.push(plain_obj_handle(m, x));
+                        }
+                    }
+                }
             }
         }
         c::IO_DECL => {
@@ -7353,7 +7499,7 @@ fn obj_get(
                 c::SIZE => *width as c_int,
                 _ => c::UNDEFINED,
             },
-            OData::Modport { .. } | OData::Stmt(_) => c::UNDEFINED,
+            OData::Modport { .. } | OData::Stmt(_) | OData::ClassDefn { .. } => c::UNDEFINED,
             OData::ModportIo { dir, expr } => match prop {
                 c::DIRECTION => *dir,
                 c::SIZE => {
