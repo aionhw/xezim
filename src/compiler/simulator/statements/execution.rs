@@ -2773,11 +2773,15 @@ impl Simulator {
                         self.module.typedef_types.clone(),
                     )
                 });
-                self.local_typedef_undo.push((
-                    td.name.name.clone(),
-                    self.module.typedefs.get(&td.name.name).copied(),
-                    self.module.typedef_types.get(&td.name.name).cloned(),
-                ));
+                let prev_w = self.module.typedefs.get(&td.name.name).copied();
+                let prev_dt = self.module.typedef_types.get(&td.name.name).cloned();
+                if prev_w.is_some() || prev_dt.is_some() {
+                    self.local_typedef_undo.push((
+                        td.name.name.clone(),
+                        prev_w,
+                        prev_dt,
+                    ));
+                }
                 self.module.typedefs.insert(td.name.name.clone(), w);
                 self.module
                     .typedef_types
