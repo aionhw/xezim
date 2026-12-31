@@ -1423,6 +1423,21 @@ impl Simulator {
                     // Recognize the collection before falling back to a
                     // scalar Value (which would turn an empty queue into {0}).
                     let e = Self::unparen(e);
+                    // §13.4.1: returning the function's own unpacked result
+                    // uses the same member storage as falling off the end.
+                    // The scalar slot still holds its initial value.
+                    if let ExprKind::Ident(h) = &e.kind
+                        && h.path.len() == 1 && h.path[0].selects.is_empty()
+                        && self.func_call_stack.last() == Some(&h.path[0].name.name)
+                        && let Some(ReturnPatternType::Func(dt)) = self.fn_ret_frames.last()
+                        && self.unpacked_struct_of(dt).is_some()
+                        && self.fn_ret_coll_dims(dt).is_none()
+                        && self.typedef_fixed_nd_dims(dt).is_none()
+                    {
+                        self.break_flag = true;
+                        self.return_flag = true;
+                        return;
+                    }
                     // §11.4.11/§13.4.1: `return c ? a : b` of unpacked structs
                     // returns the selected operand, dynamic members included.
                     let e = if xezim_core::vhdl::enabled() && Self::is_conditional(e) {

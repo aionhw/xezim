@@ -6581,6 +6581,8 @@ impl Simulator {
                 let v = real1(args, &mut |a| self.eval_expr(a));
                 Value::from_f64(v.atanh())
             }
+            // §6.24.1: const preserves the operand's self-determined type.
+            "$__xz_const_cast" => self.eval_expr(&args[0]),
             // §6.24.1 TYPE cast `int'(x)` / `real'(x)` — lowered by the
             // parser. A real → integral cast ROUNDS (§6.12.2); an integral
             // → real cast widens; otherwise resize to the type's width and

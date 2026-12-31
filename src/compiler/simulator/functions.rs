@@ -1436,6 +1436,9 @@ impl Simulator {
     /// the work that `exec_task_call` runs after the body. Mirrors the original
     /// inline cleanup exactly.
     pub(super) fn unwind_task_frame(&mut self, mut c: TaskCleanup) {
+        if !self.cg_task_events.is_empty() && let Some(name) = &c.task_name {
+            self.sample_task_events(name, true);
+        }
         // §13.5.2: the aliased leaves of a `ref` struct formal.
         self.ref_frame_flush();
         // A suspended call can resume after another activation updated the
@@ -2472,6 +2475,11 @@ impl Simulator {
     /// was used. Record the variable's own range, or drop that entry, behind
     /// the method's metadata save (`meta_note`).
     pub(super) fn note_plain_formal_range(&mut self, name: &str, dt: &DataType) {
+        // A plain formal also shadows a module array's element width.
+        if self.module.packed_signal_elem_widths.contains_key(name) {
+            self.meta_note(name);
+            class_metadata!(self.module.packed_signal_elem_widths, remove(name));
+        }
         let dims = match dt {
             DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. }
                 if dimensions.len() == 1 =>
@@ -4330,6 +4338,9 @@ impl Simulator {
         // §9.6.2 bookkeeping: this pid is now executing an invocation of
         // the named task, so a cross-process `disable <task>` can find it.
         let tname = td.name.name.name.clone();
+        if !self.cg_task_events.is_empty() {
+            self.sample_task_events(&tname, false);
+        }
         self.active_task_pids
             .entry(tname.clone())
             .or_default()

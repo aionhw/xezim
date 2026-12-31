@@ -1776,6 +1776,37 @@ impl Simulator {
         let saved_spec = self.seed_callee_spec_from_instance(handle, cname);
         self.this_stack.push(Some(handle));
         self.class_context_stack.push(Some(cname.to_string()));
+        // §8.25: freeze class-sized ranges in this receiver's parameter
+        // scope before registering the packed stride and index bounds.
+        let mut resolved;
+        let mut dt = dt;
+        if !Self::packed_dims_are_literal(dt)
+            && matches!(dt, DataType::IntegerVector { dimensions, .. }
+                | DataType::Implicit { dimensions, .. } if dimensions.len() > 1)
+        {
+            let params = self.class_param_overlay(cname);
+            let env = super::elaborate::ParamEnv::Overlay {
+                base: &self.module.parameters,
+                top: &params,
+            };
+            resolved = dt.clone();
+            if let DataType::IntegerVector { dimensions, .. }
+                | DataType::Implicit { dimensions, .. } = &mut resolved
+            {
+                for dim in dimensions {
+                    if let crate::ast::types::PackedDimension::Range { left, right, .. } = dim {
+                        for bound in [left, right] {
+                            if let Some(v) = super::elaborate::const_eval_i64_with_params_env(
+                                bound, Some(&env),
+                            ) {
+                                **bound = Self::int_literal_expr(v, bound.span);
+                            }
+                        }
+                    }
+                }
+                dt = &resolved;
+            }
+        }
         self.register_formal_type_metadata(name, dt, no_unpacked_dims);
         self.class_context_stack.pop();
         self.this_stack.pop();
@@ -2749,6 +2780,9 @@ impl Simulator {
                         let chk_dt = local.unwrap_or(&port.data_type);
                         matches!(self.resolve_dt_ref(chk_dt), DataType::Struct(_))
                             || self.names_packed_array_of_named(chk_dt)
+                            || matches!(self.resolve_dt_ref(chk_dt),
+                                DataType::IntegerVector { dimensions, .. }
+                                | DataType::Implicit { dimensions, .. } if dimensions.len() > 1)
                     } {
                         self.register_method_formal_type_metadata(
                             handle,
@@ -3557,7 +3591,16 @@ impl Simulator {
                         locals.insert(rn.to_string(), init);
                     }
                     if let ClassMethodKind::Function(f) = &method.kind {
-                        self.note_plain_formal_range(rn, &f.return_type);
+                        if matches!(self.resolve_dt_ref(&f.return_type),
+                            DataType::IntegerVector { dimensions, .. }
+                            | DataType::Implicit { dimensions, .. } if dimensions.len() > 1)
+                        {
+                            self.register_method_formal_type_metadata(
+                                handle, cname, rn, &f.return_type, true,
+                            );
+                        } else {
+                            self.note_plain_formal_range(rn, &f.return_type);
+                        }
                     }
                     // Register the return variable's class type so an
                     // implicit-return `funcname = new()` knows WHICH class to

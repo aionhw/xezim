@@ -135,7 +135,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.25: the widths of properties per specialization are no longer saved.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
 // §9.4.3, §14.13: Simulator::cond_waiter_polled and ::cond_waiter_checks.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc1";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc2";
 
 #[derive(Default)]
 struct Session {
@@ -1595,6 +1595,7 @@ checkpoint_state!(
     case_ctl_by_entry,
     case_ctl_dsts,
     case_ctl_rearm_pending,
+    cg_task_events,
     cg_event_waiters,
     cg_heap,
     cg_instance_event_waiters,

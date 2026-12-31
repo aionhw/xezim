@@ -334,6 +334,35 @@ fn check_unit<'a>(
         check_struct_pattern_coverage(unit_typedefs, u.items, elab, errs);
     }
     check_array_pattern_index_keys(u.items, elab, errs);
+    // §6.19: a const variable has a run-time initializer, unlike a
+    // parameter or an earlier enumeration constant. Check declarations
+    // in this unit only, before folding can erase the distinction.
+    let const_vars: HashSet<_> = u.items.iter().filter_map(|item| match item {
+        ModuleItem::DataDeclaration(d) if d.const_kw => Some(&d.declarators),
+        _ => None,
+    }).flatten().map(|v| v.name.name.as_str()).collect();
+    if !const_vars.is_empty() {
+        for item in u.items {
+            let ty = match item {
+                ModuleItem::DataDeclaration(d) => &d.data_type,
+                ModuleItem::TypedefDeclaration(t) => &t.data_type,
+                ModuleItem::NetDeclaration(n) => &n.data_type,
+                _ => continue,
+            };
+            let DataType::Enum(en) = ty else { continue };
+            for member in &en.members {
+                let Some(expr) = &member.init else { continue };
+                let mut names = Vec::new();
+                collect_idents(expr, &mut names);
+                if let Some(name) = names.iter().find(|n| const_vars.contains(n.as_str())) {
+                    errs.push(format!(
+                        "enum member '{}' initializer reads const variable '{name}' (IEEE 1800-2023 §6.19)",
+                        member.name.name
+                    ));
+                }
+            }
+        }
+    }
     for item in u.items {
         if let ModuleItem::DataDeclaration(d) = item {
             for v in &d.declarators {

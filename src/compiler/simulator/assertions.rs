@@ -771,7 +771,7 @@ impl Simulator {
                 // caller decides maximality; the values are recorded
                 // either way). A module variable passed the same way
                 // receives the value when the reading thread passes.
-                let assigned = self.seq_assigned_formals(&key, 0, &mut Vec::new());
+                let assigned = Self::seq_assigned_formals(&self.module, &key, 0, &mut Vec::new());
                 let formals: &[String] = self
                     .module
                     .property_params
@@ -927,7 +927,7 @@ impl Simulator {
     /// actual argument of a nested instance whose formal is assigned,
     /// or an actual of a nested `triggered` / `matched` application.
     fn seq_assigned_formals(
-        &self,
+        module: &ElaboratedModule,
         key: &str,
         depth: u32,
         seen: &mut Vec<String>,
@@ -937,11 +937,10 @@ impl Simulator {
         if depth > 8 || seen.iter().any(|k| k == key) {
             return out;
         }
-        let Some(decl) = self.module.property_decls.get(key) else {
+        let Some(decl) = module.property_decls.get(key) else {
             return out;
         };
-        let formals: &[String] = self
-            .module
+        let formals: &[String] = module
             .property_params
             .get(key)
             .map_or(&[], |v| v.as_ref());
@@ -1001,18 +1000,17 @@ impl Simulator {
             // the formal it binds in `inner` is.
             ExprKind::Call(bx_call) => {
                 let (func, args) = (&bx_call.func, &bx_call.args);
-                let Some(inner_key) = self
-                    .sva_named_key(func)
-                    .filter(|k| self.module.property_decls.contains_key(k.as_str()))
+                let Some(inner_key) = Self::sva_named_key_in(module, func)
+                    .filter(|k| module.property_decls.contains_key(k.as_str()))
                 else {
                     return;
                 };
                 let inner_assigned =
-                    self.seq_assigned_formals(&inner_key, depth + 1, seen);
+                    Self::seq_assigned_formals(module, &inner_key, depth + 1, seen);
                 if inner_assigned.is_empty() {
                     return;
                 }
-                let map = self.sva_bind_actuals(&inner_key, args);
+                let map = Self::sva_raw_actuals(module, &inner_key, args);
                 for formal in &inner_assigned {
                     if let Some(actual) = map.get(formal)
                         && let Some(f) = is_formal(actual)
@@ -1700,7 +1698,7 @@ impl Simulator {
         Self::sva_bind_actuals_in(&self.module, key, args)
     }
 
-    pub(super) fn sva_bind_actuals_in(
+    fn sva_raw_actuals(
         module: &ElaboratedModule,
         key: &str,
         args: &[Expression],
@@ -1741,6 +1739,39 @@ impl Simulator {
                     );
                     map.insert(f.clone(), d);
                 }
+            }
+        }
+        map
+    }
+
+    pub(super) fn sva_bind_actuals_in(
+        module: &ElaboratedModule,
+        key: &str,
+        args: &[Expression],
+    ) -> HashMap<String, Expression> {
+        let formals: &[String] = module
+            .property_params
+            .get(key)
+            .map_or(&[], |v| v.as_ref());
+        let mut map = Self::sva_raw_actuals(module, key, args);
+        // §16.8.1: bind each typed input after resolving named and default
+        // actuals. A signal used as an input needs the same conversion
+        // as a literal. Keep only assigned formals intact for writeback.
+        if let Some(types) = module.property_param_types.get(key) {
+            let assigned = Self::seq_assigned_formals(module, key, 0, &mut Vec::new());
+            for (formal, ty) in formals.iter().zip(types) {
+                let (Some(ty), Some(actual)) = (ty, map.get_mut(formal)) else { continue };
+                if assigned.contains(formal) {
+                    continue;
+                }
+                let span = actual.span;
+                let target = Expression::new(ExprKind::TypeLiteral(Box::new(ty.clone())), span);
+                *actual = Expression::new(ExprKind::SystemCall(Box::new(
+                    crate::ast::expr::SystemCallData {
+                        name: "$__xz_type_cast".into(),
+                        args: vec![target, actual.clone()],
+                    },
+                )), span);
             }
         }
         map

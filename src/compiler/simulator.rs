@@ -398,7 +398,8 @@ thread_local! {}
 // 5f94: a method's own name hides a packed array of the module in its selects (§23.9).
 // 5f95: calls with a struct formal compile, and one reads 0 past a 2-state member (§13.5, §11.5.1).
 // 5f96: unpacked-struct results, locals and non-input formals of free functions (§7.2, §13.4.1, §13.5.2).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f96;
+// 5f97: packed method formals and results use their own stride (§7.4.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f97;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -1066,6 +1067,7 @@ mod constraint_solver;
 mod constraint_targets;
 mod construction;
 mod coverage;
+mod cross_sets;
 mod coverage_transitions;
 mod coverage_implicit;
 mod coverage_option_access;
@@ -4874,6 +4876,9 @@ pub struct Simulator {
     /// Source file of each process's module, for assertion tallies.
     pid_src_file: HashMap<usize, Option<u32>>,
     /// Covergroups waiting for sampling events
+    // §19.3: sample once at the selected task boundary, even if the
+    // invocation suspended and resumed in a later time slot.
+    cg_task_events: HashMap<String, Vec<(usize, bool)>>,
     cg_event_waiters: Vec<(usize, Vec<SensitivityId>)>,
     /// Covergroups sampled on a named event (`@(ev)`), by the event's
     /// signal id: (instance, the event term's `iff`). Sampled when the

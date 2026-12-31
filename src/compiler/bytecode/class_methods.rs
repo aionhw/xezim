@@ -3,6 +3,21 @@
 use super::*;
 
 impl<'a> BytecodeCompiler<'a> {
+    /// §7.4.1, §13.5: formal and result registers have their own packed
+    /// shape, just like a declared local. Never borrow a module's stride.
+    fn record_method_dimensions(&mut self, name: &str, r: RegId, width: u32,
+        dt: &crate::ast::types::DataType) {
+        self.note_local_decl_type(r, dt);
+        if let Some(ew) = self.decl_elem_width(dt).filter(|&n| n > 1) {
+            if width < ew || width % ew != 0 || self.decl_outer_dim_unnormalized(dt) {
+                self.bail("packed_outer_dim_method");
+                return;
+            }
+            self.local_var_elem.insert(name.to_owned(), ew);
+            self.record_local_packed_type(r, dt);
+        }
+    }
+
     /// class-perf method-body mode: compile a whole class-method BODY to a
     /// standalone `CompiledBlock`. All-or-nothing — if every statement lowers
     /// to VM bytecode (member access via `this`/class-handle formals, method-
@@ -297,7 +312,7 @@ impl<'a> BytecodeCompiler<'a> {
                         .map(|i| Self::port_effective_type(ports, i).clone())
                 });
                 if let Some(dt) = &dt {
-                    self.note_local_decl_type(r, dt);
+                    self.record_method_dimensions(name, r, w, dt);
                     if self.vif_registers.contains_key(name) {
                         self.local_kinds.insert(r, LocalKind::Handle);
                     }
@@ -484,7 +499,7 @@ impl<'a> BytecodeCompiler<'a> {
                 if rname != "new" && self.method_result_leaves.is_empty() {
                     self.local_var_regs.insert(rname.to_string(), (r, rw));
                     if let Some(dt) = self.method_return_type {
-                        self.note_local_decl_type(r, dt);
+                        self.record_method_dimensions(rname, r, rw, dt);
                     }
                     if !is_class && !is_string && !ret_is_collection && rw > 0 {
                         if let Some(dt) = self.method_return_type {

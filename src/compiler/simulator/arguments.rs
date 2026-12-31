@@ -1098,6 +1098,10 @@ impl Simulator {
         // §13.5: the parser has resolved inherited types. A remaining
         // implicit formal is integral, including scalar `input v`.
         port.dimensions.is_empty()
+            // Packed arrays need per-frame element widths and range labels.
+            && !matches!(&port.data_type,
+                DataType::IntegerVector { dimensions, .. }
+                | DataType::Implicit { dimensions, .. } if dimensions.len() > 1)
             && matches!(
                 port.data_type,
                 DataType::IntegerAtom { .. }
