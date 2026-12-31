@@ -151,3 +151,4 @@ mod hidden_parameter_names;
 mod member_constant_names;
 mod member_index_dependency;
 mod connected_signal_names;
+mod fork_frame_sync;

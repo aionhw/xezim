@@ -3121,6 +3121,9 @@ pub struct Simulator {
     /// Scopes resolved to their enclosing instance's module definition, for
     /// the profile (`[PROF] timescale_scope_walks`).
     timescale_scope_walks: Cell<u64>,
+    /// Fork children `sync_parent_frames_to_fork_children` looked at, for the
+    /// profile (`[PROF] fork_frame_sync_visits`).
+    fork_sync_visits: u64,
     /// Collection name a `return <collection>` recorded (§13.4: functions may
     /// return arrays/queues). The caller's assign-from-call consumes it with
     /// a whole-collection copy; a plain value return leaves it None.
