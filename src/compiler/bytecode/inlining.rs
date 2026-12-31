@@ -3758,8 +3758,8 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// §11.3, §11.4.7, §11.4.11: every call in `e` is evaluated exactly once
     /// and in left-to-right order when `e` runs: none sits in an arm of a
-    /// conditional (a condition with x/z evaluates both arms) or in a system
-    /// call's arguments. The right operand of `&&`, `||` and `->` qualifies:
+    /// conditional (a condition with x/z evaluates both arms) or in the
+    /// arguments of a system call other than a cast. The right operand of `&&`, `||` and `->` qualifies:
     /// it is lowered once, under the left operand's branch.
     pub(super) fn calls_evaluated_once(e: &Expression) -> bool {
         match &e.kind {
@@ -3780,6 +3780,15 @@ impl<'a> BytecodeCompiler<'a> {
             }
             ExprKind::Index { expr, index } => {
                 Self::calls_evaluated_once(expr) && Self::calls_evaluated_once(index)
+            }
+            // §6.24.1: a cast evaluates its operand once.
+            ExprKind::SystemCall(c)
+                if matches!(
+                    c.name.as_str(),
+                    "$__xz_size_cast" | "$__xz_type_cast" | "$__xz_named_cast" | "$signed" | "$unsigned"
+                ) =>
+            {
+                c.args.iter().all(Self::calls_evaluated_once)
             }
             _ => !Self::expr_has_effect(e),
         }
