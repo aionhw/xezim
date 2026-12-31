@@ -3737,7 +3737,7 @@ impl<'a> Ck<'a> {
                 | Ty::Enum { .. }
                 | Ty::Struct(_)
                 | Ty::Unpacked { .. } => Some(format!(
-                    "cannot assign {} to class {} (IEEE 1800-2023 §8.4)",
+                    "illegal assignment: cannot assign {} to class {} (only a class handle or null is allowed, IEEE 1800-2023 §6.18, §8.4)",
                     rt.describe(),
                     class_base(a)
                 )),
@@ -3752,7 +3752,7 @@ impl<'a> Ck<'a> {
                 | Ty::Enum { .. }
                 | Ty::Struct(_)
                 | Ty::Unpacked { .. } => Some(format!(
-                    "cannot assign {} to chandle (IEEE 1800-2023 §8.4)",
+                    "illegal assignment: cannot assign {} to chandle (IEEE 1800-2023 §8.4)",
                     rt.describe()
                 )),
                 _ => None,
@@ -5892,6 +5892,7 @@ impl<'a> Ck<'a> {
                 if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast")
                     && args.len() == 2
                     && matches!(self.ty_of(&args[1]), Ty::Class(_))
+                    && !crate::compiler::simulator::relax_class_handle_cast()
                 {
                     let bad_target = match name.as_str() {
                         "$__xz_type_cast" => match &args[0].kind {

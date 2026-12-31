@@ -61,6 +61,16 @@ endmodule
 /// associative array packs the members and entries in order.
 #[test]
 fn cast_from_dynamic_member_struct_class_assoc() {
+    // The bare `p = bit[31:0]'(h)` line casts a CLASS HANDLE to an integral.
+    // IEEE 1800-2023 §6.22.5 treats class handles as type incompatible with
+    // all other types, so strict xezim rejects it (matching Xcelium and
+    // Verilator); Questa accepts it as an extension and yields the handle's
+    // value. This test exercises the Questa-style extension under
+    // `--relax-class-handle-cast` and resets so the rest of the suite sees
+    // the strict default (see also
+    // `bitstream_cast_dynamic_members_strict::class_handle_cast_rejected`).
+    let _g = crate::bitstream_cast_dynamic_members_strict::RELAX_CAST_LOCK.lock().unwrap();
+    xezim::compiler::simulator::set_relax_class_handle_cast(true);
     let got = lines(
         r#"
 module top;
@@ -99,9 +109,9 @@ module top;
 endmodule
 "#,
     );
-    assert_eq!(
-        got,
-        [
+    xezim::compiler::simulator::set_relax_class_handle_cast(false);
+    drop(_g);
+    assert_eq!(got, [
             "20 1011 67",
             "ffff0043 32",
             "0102 2 00 67",

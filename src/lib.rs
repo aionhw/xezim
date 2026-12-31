@@ -323,6 +323,10 @@ fn design_cache_key_for(
     // zero-fills or space-pads — a cached design must not serve the
     // other mode.
     hash.bytes(&[compiler::simulator::relax_format_zero_pad() as u8]);
+    // §6.22.5: whether class-handle→integral casts are accepted (relax) or
+    // rejected (strict) changes which designs elaborate, so a cached design
+    // must not serve the other mode.
+    hash.bytes(&[compiler::simulator::relax_class_handle_cast() as u8]);
     // An opt-in parser relaxation or keyword set accepts other source.
     for f in sv_parser::relax_flags() {
         hash.bytes(&[f.get() as u8]);

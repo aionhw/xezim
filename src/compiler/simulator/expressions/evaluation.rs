@@ -5491,7 +5491,7 @@ impl Simulator {
                 // as `.p(arr[1:0])` carried 2 bits into a 256-bit port.
                 {
                     if let ExprKind::Ident(h) = &expr.kind
-                        && self.frame_bound_bare_name(h).is_none()
+                        && self.frame_bound_bare_name(h).is_none_or(|n| self.frame_packed_array(n))
                     {
                         let nm = self.resolve_hier_name(h);
                         if let Some(&elem_w) = self

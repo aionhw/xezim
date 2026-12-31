@@ -810,6 +810,14 @@ impl Simulator {
         }
     }
 
+    /// Whether the frame variable `name` is a multi-dimension packed array
+    /// (has a registered element width), so its element selects keep packed
+    /// geometry even though it is frame-bound and would otherwise hide a
+    /// same-named design vector with its own geometry (P2 #3039).
+    pub(super) fn frame_packed_array(&self, name: &str) -> bool {
+        self.module.packed_signal_elem_widths.contains_key(name)
+    }
+
     /// Whether the frame variable `name` has a 2-state declared type
     /// (§6.11.2: it stores and reads x/z bits as 0).
     fn frame_var_two_state(&self, name: &str) -> bool {
