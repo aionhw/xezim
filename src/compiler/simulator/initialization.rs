@@ -6558,6 +6558,8 @@ impl Simulator {
             pending_vm_value_args: None,
             vm_val_args_pool: Vec::new(),
             foreach_arena: Vec::new(),
+            frame_arrays: Vec::new(),
+            frame_array_input_alias: HashMap::default(),
             vm_regs_pool: Vec::new(),
             clock_generators: Vec::new(),
             clock_gen_src: Vec::new(),

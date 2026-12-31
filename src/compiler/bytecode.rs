@@ -15,6 +15,8 @@ mod expressions;
 mod vif;
 mod struct_cells;
 mod fallbacks;
+mod frame_arrays;
+pub(crate) use frame_arrays::FrameArrayVar;
 mod inlining;
 mod locals;
 pub(super) use locals::stmt_children;
@@ -386,6 +388,10 @@ pub struct CompiledBlock {
 pub(super) struct PreboundCompiledMethod {
     /// (formal name, seed width); width 0 = keep the caller's width.
     pub formals: Vec<(String, u32)>,
+    /// §13.5: the unpacked array formals of a free function the body keeps
+    /// in frame arrays, as (port index, direction); frame-array slot `k`
+    /// holds the `k`-th.
+    pub frame_array_formals: std::rc::Rc<Vec<(usize, crate::ast::types::PortDirection)>>,
     /// Seed widths only — the block-cache key component; `Rc` so a call
     /// clones a refcount instead of rebuilding the `Vec`.
     pub formal_widths: std::rc::Rc<Vec<u32>>,
@@ -509,6 +515,28 @@ pub struct CompiledMethodEntry {
     /// recorded on entry (needed only when `$cast` or an AST fallback runs).
     #[serde(default = "default_true")]
     pub needs_decl_meta: bool,
+    /// §6.21, §7.4, §7.5: the shape of each frame-array slot the block
+    /// uses (`frame_array_shapes`); empty for a block that uses none.
+    #[serde(default)]
+    pub frame_arrays: Vec<Option<FrameArrayShape>>,
+}
+
+/// The shape of each frame-array slot `block` operates on, by slot.
+pub(crate) fn frame_array_shapes(block: &CompiledBlock) -> Vec<Option<FrameArrayShape>> {
+    let mut out: Vec<Option<FrameArrayShape>> = Vec::new();
+    for insn in &block.instructions {
+        if let Insn::FrameArray(op) = insn {
+            let s = op.shape();
+            let k = s.slot as usize;
+            if out.len() <= k {
+                out.resize(k + 1, None);
+            }
+            if out[k].is_none() {
+                out[k] = Some(s.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Result of probing / populating the compiled-class-method cache for a
@@ -1376,6 +1404,18 @@ pub struct BytecodeCompiler<'a> {
     /// bank — the registers have no runtime indexing — so any dynamic access
     /// fails the enclosing compile, which rolls back to the AST path.
     local_array_regs: HashMap<String, LocalArrayBank>,
+    /// §6.21, §7.4, §7.5, §13.5: the frame arrays of a compiled free
+    /// function (`frame_arrays.rs`), by name: its dynamic and
+    /// two-dimensional array locals and the array formals the plan admits.
+    frame_array_vars: HashMap<String, FrameArrayVar>,
+    /// Frame-array slots handed out so far.
+    frame_array_slots: u16,
+    /// Every name a frame array took in this body, nested blocks included.
+    frame_array_names: HashSet<String>,
+    /// Set by the free-function planner: array locals may become frame
+    /// arrays, and these formals are frame arrays.
+    pub allow_frame_arrays: bool,
+    pub frame_array_formals: Vec<String>,
     /// class-perf row 3: bare names of LOCAL queue / dynamic-array
     /// declarations compiled in this method body (delegated to the
     /// interpreter via a StmtFallback of the declaration, so the per-call
@@ -1743,6 +1783,11 @@ impl<'a> BytecodeCompiler<'a> {
             local_const_vars: HashMap::default(),
             local_const_kinds: HashMap::default(),
             local_array_regs: HashMap::default(),
+            frame_array_vars: HashMap::default(),
+            frame_array_slots: 0,
+            frame_array_names: HashSet::default(),
+            allow_frame_arrays: false,
+            frame_array_formals: Vec::new(),
             local_coll_names: HashSet::default(),
             local_coll_strings: HashSet::default(),
             local_coll_elems: HashMap::default(),

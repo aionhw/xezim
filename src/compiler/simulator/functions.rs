@@ -263,6 +263,7 @@ impl Simulator {
         // Install scalar formal types after supplied arguments have been
         // evaluated. A caller's variable may have the same bare name.
         let mut scalar_formals: Vec<usize> = Vec::new();
+        let alias_ports = self.frame_array_alias_ports(fd);
         for (i, port) in fd.ports.iter().enumerate() {
             let is_out = matches!(
                 port.direction,
@@ -340,13 +341,24 @@ impl Simulator {
                     } else {
                         port.dimensions.clone()
                     };
+                // §13.5.1: an input array formal that the compiled body copies
+                // into its frame array at entry binds to the actual's storage
+                // without a copy of its own (`frame_array_alias_ports`).
+                let bind_dir = if arg_supplied(i)
+                    && alias_ports.as_deref().is_some_and(|p| p.contains(&i))
+                    && self.frame_array_alias_actual_ok(args, i)
+                {
+                    PortDirection::Ref
+                } else {
+                    port.direction
+                };
                 if let Some((store, caller)) = self.bind_queue_param(
                     &port.name.name,
                     &eff_dims,
                     port.dimensions.is_empty(),
                     actual,
                     &port.data_type,
-                    port.direction,
+                    bind_dir,
                     None,
                 ) {
                     self.register_formal_type_metadata(&port.name.name, &port.data_type, false);

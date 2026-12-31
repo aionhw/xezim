@@ -550,6 +550,8 @@ impl<'a> BytecodeCompiler<'a> {
             None => (None, None),
         };
 
+        // §13.5: array formals the plan keeps in frame arrays.
+        let leaf_layout_ok = leaf_layout_ok && self.bind_frame_array_formals();
         // Compile every body statement. One the compiler cannot lower runs
         // as a statement fallback where it can carry what it touches;
         // anything else fails the whole body.

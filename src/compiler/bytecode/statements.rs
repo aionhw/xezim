@@ -76,7 +76,16 @@ impl<'a> BytecodeCompiler<'a> {
         // resolves first, and a fallback in the body carries the ones it
         // names; a local that fails to bind fails the inline. The caller's
         // process locals are not visible in it either.
+        // §26.3: a package subroutine's body cannot name a design signal, so
+        // its local hides none and needs no shadow frame.
+        let pkg_free_fn = self.free_function_mode
+            && self
+                .method_class
+                .as_deref()
+                .and_then(|c| c.strip_prefix("__free_fn__"))
+                .is_some_and(|p| !p.is_empty());
         if self.inlining_stack.is_empty()
+            && !pkg_free_fn
             && !self.register_constructor(stmt)
             && !(self.method_mode
                 && matches!(
@@ -1252,6 +1261,10 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_fallback(stmt)
             }
             StatementKind::BlockingAssign { lvalue, rvalue } => {
+                // §7.4, §7.5.1: an element store or `new[n]` of a frame array.
+                if let Some(done) = self.compile_frame_array_assign(lvalue, rvalue) {
+                    return done;
+                }
                 // §25.9: the interpreter binds a virtual interface; a compiled
                 // store would only copy the instance name's signal value.
                 if self.names_virtual_interface(lvalue) {
@@ -2207,6 +2220,7 @@ impl<'a> BytecodeCompiler<'a> {
                 let mut cells: Vec<(String, RegId)> = Vec::new();
                 let saved_locals = self.local_var_regs.clone();
                 let saved_decl_locals = self.decl_local_regs.clone();
+                let saved_frame_arrays = self.frame_array_vars.clone();
                 // A block's declarations re-type their names only inside it.
                 let saved_reals = self.local_var_is_real.clone();
                 let saved_strings = self.local_var_is_string.clone();
@@ -2319,6 +2333,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.m_labels.truncate(m_depth);
                 self.local_var_regs = saved_locals;
                 self.decl_local_regs = saved_decl_locals;
+                self.frame_array_vars = saved_frame_arrays;
                 self.local_var_is_real = saved_reals;
                 self.local_var_is_string = saved_strings;
                 ok
