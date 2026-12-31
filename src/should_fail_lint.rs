@@ -1335,6 +1335,18 @@ impl<'a> ConstScope<'a> {
         }
     }
 
+    /// §11.5.1, §11.6: range bounds are self-determined. The plain
+    /// integer folder verifies visibility but can lose signed literal
+    /// widths and carries that wrap inside a narrow expression.
+    fn range_label(&self, e: &Expression) -> Option<i64> {
+        self.value(e)?;
+        let v = xezim_core::elaborate::eval_const_expr_val_env(e, &self.params());
+        if v.is_real || v.has_xz() || v.width > 64 {
+            return None;
+        }
+        v.to_i64()
+    }
+
     /// The width of `dt`, 0 when it is not known here.
     fn type_width(&self, dt: &DataType) -> u32 {
         let bound_known = |e: &Expression| match self.inst {
@@ -1473,9 +1485,17 @@ fn packed_decl_dirs(
         if depth > 16 {
             return None;
         }
+        // §7.4: a typedef may supply the unpacked dimension even
+        // when the variable declarator has none. Its slice selects
+        // elements, not bits of the packed element type.
+        if let DataType::TypeReference { name, .. } = dt
+            && typedef_dim_count(scope.elab, &name.name.name) != 0
+        {
+            return None;
+        }
         let dims = packed_dims_of(dt);
         if let Some(PackedDimension::Range { left, right, .. }) = dims.first() {
-            return match (scope.value(left), scope.value(right)) {
+            return match (scope.range_label(left), scope.range_label(right)) {
                 (Some(l), Some(r)) if l != r => Some(l > r),
                 _ => None,
             };
@@ -1594,7 +1614,7 @@ fn check_reversed_part_select(
     if !width_is_confident(&rs.left, scope) || !width_is_confident(&rs.right, scope) {
         return;
     }
-    let (Some(l), Some(r)) = (scope.value(&rs.left), scope.value(&rs.right)) else {
+    let (Some(l), Some(r)) = (scope.range_label(&rs.left), scope.range_label(&rs.right)) else {
         return;
     };
     if (*descending && l < r) || (!*descending && l > r) {
