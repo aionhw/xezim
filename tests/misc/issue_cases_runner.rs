@@ -1439,7 +1439,21 @@ fn scoped_packed_cells_keep_element_width() {
         ("packed_calls.sv", "bytes 11 81 56 1182"),
         ("packed_method_formals.sv", "DONE"),
     ];
-    for (file, row) in cases {
+    check_method_modes(&cases);
+}
+
+/// IEEE 1800-2023 §§6.24.2, 7.12.2, 11.4.11, 11.5.1, 23.9, 26.3.
+#[test]
+fn qualified_selects_and_method_scope() {
+    check_method_modes(&[
+        ("qualified_selects.sv", "DONE"),
+        ("method_scope.sv", "DONE"),
+        ("nested_formals.sv", "DONE"),
+    ]);
+}
+
+fn check_method_modes(cases: &[(&str, &str)]) {
+    for &(file, row) in cases {
         for mode in ["0", "1"] {
             let result = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
                 .args(["--no-cache", "-s", "top"])
@@ -1453,8 +1467,11 @@ fn scoped_packed_cells_keep_element_width() {
                 .output()
                 .expect("run scoped packed select case");
             let text = String::from_utf8_lossy(&result.stdout);
+            let stderr = String::from_utf8_lossy(&result.stderr);
             assert!(
                 result.status.success()
+                    && !text.contains("[error]")
+                    && !stderr.contains("[error]")
                     && text.lines().any(|l| l.trim() == row)
                     && !text.contains("FAIL"),
                 "{file}, XEZIM_COMPILE_METHODS={mode}: {text}{}",
