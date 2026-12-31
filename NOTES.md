@@ -8,6 +8,19 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Package constant selects keep their inferred width in
+  methods. Unknown indices yield X and partially out-of-range reads retain
+  the in-range bits (§11.5.1, §26.3).
+- **Correctness** — A method's local variables and queue arguments shadow
+  outer declarations. Nested calls preserve the element class of a queue
+  and the width of each property in a concatenation (§23.9, §11.6).
+- **Correctness** — Fixed arrays of queues or dynamic arrays pass their
+  rows by value. String queue arguments sort lexicographically (§13.5.1,
+  §7.12.2).
+- **Correctness** — A discarded `$cast` function result is silent on failure.
+  Sizing a conditional arm no longer reads through a null object in a
+  nested property chain (§6.24.2, §11.4.11).
+
 - **Correctness** — A multiclocked property starts on its semantic leading
   clock (§16.16.1). A typed sequence or property formal converts an input
   actual before substitution (§16.8.1). Procedural assertions accept
