@@ -16,10 +16,7 @@
 //! dispatch (read, write, and queue operations through 2+ member levels):
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 fn assert_pass(sim: &xezim::compiler::Simulator, tag: &str) {
     let msgs = messages(sim);

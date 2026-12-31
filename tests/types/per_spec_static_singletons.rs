@@ -18,10 +18,7 @@
 //! Cross-checked against an independent tool's output.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 /// Two concrete subclasses of a parameterized base must get DISTINCT static
 /// singletons from the inherited static-ID method.

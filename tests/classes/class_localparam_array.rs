@@ -16,16 +16,7 @@
 //! which is what makes the parameter form's failure a pure elaboration gap
 //! rather than a missing runtime capability.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 const READ_AND_SIZE: &str = r#"
 module top;

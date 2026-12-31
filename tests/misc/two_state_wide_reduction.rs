@@ -13,16 +13,7 @@
 //! cannot accidentally produce the right answer: the interesting bits sit
 //! ONLY in the high word.
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn reduce_or_high_word_only() {

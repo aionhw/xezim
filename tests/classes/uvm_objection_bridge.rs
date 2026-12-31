@@ -21,10 +21,7 @@
 //!      task argument), not only a literal condition.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 /// Objection-style counter with a raise-then-drop waiter. The waiter must
 /// release only after a raise followed by a drop, not at t=0.

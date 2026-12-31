@@ -2,12 +2,7 @@
 //! formal was stamped signed BEFORE it was widened, so the frame later
 //! sign-extended it: `new(2'b10)` and `new(v[25:24])` read -2. Module
 //! functions widened first and were fine.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn narrow_actual_to_int_method_formal_zero_extends() {

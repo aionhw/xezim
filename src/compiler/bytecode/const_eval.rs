@@ -247,7 +247,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// The inliner spells an instance's `Cfg.LW` as ONE hierarchical
     /// identifier whose last segment is the member (`u1.Cfg` . `LW`).
     pub(super) fn const_param_member_path(&self, h: &HierarchicalIdentifier) -> Option<Value> {
-        if h.path.len() < 2 {
+        // §23.9: `cfg.width` of a variable `cfg` is not a member of the
+        // parameter `cfg` that the variable hides.
+        if h.path.len() < 2 || self.names_closer_variable(h) {
             return None;
         }
         let member = h.path.last()?.name.name.as_str();

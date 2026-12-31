@@ -4318,6 +4318,7 @@ impl Simulator {
                     self.bare_class_member_names(cname, &member_safe, &admission.subclasses);
                 let dpi_fds = self.dpi_import_fd_table();
                 let compiled = {
+                    let mut bound_struct_formals = HashMap::default();
                     // §6.18 / §8.25: retain lexical aliases and resolve type
                     // parameters against this receiver's specialization.
                     let mut local_typedef_types = HashMap::default();
@@ -4335,6 +4336,12 @@ impl Simulator {
                         for name in &cd.type_param_names {
                             let binding = self.obj_type_param(handle, &cn, name).and_then(
                                 |binding| {
+                                    if self.resolve_type_binding_dt(&binding).is_some_and(|ty| {
+                                        matches!(self.resolve_dt_ref(&ty), DataType::Struct(su)
+                                            if Self::spreads_member_wise(su))
+                                    }) {
+                                        Self::record_struct_formals(cd, name, &mut bound_struct_formals);
+                                    }
                                     self.bound_type_dt(&binding)
                                         .or_else(|| self.bound_non_integral_dt(&binding))
                                 },
@@ -4642,6 +4649,7 @@ impl Simulator {
                     compiler.vif_functions = Some(self.module.functions.as_map());
                     compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
                     self.configure_method_collections(cname, &mut compiler);
+                    compiler.bound_struct_formals = bound_struct_formals;
                     compiler.method_admission = Some(admission);
                     // issue-301 plan fact: multi-dim packed coll elements.
                     compiler.coll_elem_packed_dims = (*pre.coll_elem_packed_dims).clone();
@@ -6885,14 +6893,54 @@ impl Simulator {
         )
     }
 
-    /// Is `port`, a formal of a method of `class_name`, declared with unpacked
-    /// dimensions, either directly or through a typedef?
+    /// §8.25, §13.5.1. Only this specialization binds `param` to a
+    /// member-wise value. Keep these positions out of the shared table.
+    fn record_struct_formals(
+        class: &super::elaborate::ElaboratedClass,
+        param: &str,
+        positions: &mut HashMap<(String, String), HashSet<usize>>,
+    ) {
+        use crate::ast::decl::ClassMethodKind as Kind;
+        for method in class.methods.values() {
+            let (name, ports) = match &method.kind {
+                Kind::Function(f) | Kind::Extern(f) | Kind::PureVirtual(f) => {
+                    (&f.name.name.name, &f.ports)
+                }
+                Kind::Task(t) => (&t.name.name.name, &t.ports),
+            };
+            for (i, port) in ports.iter().enumerate() {
+                if matches!(&port.data_type, DataType::TypeReference { name: n, .. }
+                    if !n.has_scope() && n.name.name == param)
+                {
+                    positions
+                        .entry((class.name.clone(), name.clone()))
+                        .or_default()
+                        .insert(i);
+                }
+            }
+        }
+    }
+
+    /// §7.2, §13.5.1: the scalar call ABI cannot carry an array or the
+    /// separate leaves of an unpacked struct. Keep the actual expression
+    /// for member-wise binding, including a nested function result.
     fn formal_is_unpacked_collection(
         &self,
         class_name: &str,
         port: &crate::ast::decl::FunctionPort,
     ) -> bool {
         if !port.dimensions.is_empty() {
+            return true;
+        }
+        let mut dt = &port.data_type;
+        if let DataType::TypeReference { name, .. } = dt
+            && !class_name.is_empty()
+            && !name.has_scope()
+            && let Some(local) = self.class_local_typedef(class_name, &name.name.name)
+        {
+            dt = local;
+        }
+        if matches!(self.resolve_dt_ref(dt), DataType::Struct(su) if Self::spreads_member_wise(su)) {
             return true;
         }
         let DataType::TypeReference { name, .. } = &port.data_type else {

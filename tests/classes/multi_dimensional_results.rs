@@ -1,13 +1,6 @@
 //! Functions that return multi-dimensional fixed arrays (§13.4.1, §7.4.5).
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// Elements written under a loop to the variable named like the function are
 /// returned.

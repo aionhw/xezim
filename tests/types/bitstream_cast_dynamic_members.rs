@@ -7,14 +7,7 @@
 //! every later one is emptied. `$bits` of such a struct (§20.6.2) is
 //! the size of what it holds now.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// Casting bits into a struct with a dynamic member sizes that member
 /// greedily, wherever it sits; a second dynamic member stays empty.

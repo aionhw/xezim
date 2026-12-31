@@ -14,10 +14,7 @@
 //! Reference-validated byte-for-byte.
 
 use xezim::simulate;
-
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 /// THE minimal shape: `function void fill(output edges_t o); o[other] = 1;`
 /// where the key type is a CLASS (handle-keyed assoc).

@@ -6,10 +6,7 @@
 //! then never latched a new read address and the icache returned stale tags.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn flop_rearms_on_an_input_read_through_a_dynamic_offset() {

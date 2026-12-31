@@ -3,18 +3,7 @@
 //! dimensions after the selected ones), and every loop variable runs from
 //! its dimension's left bound to its right bound (`[3:1]` visits 3, 2, 1).
 //!
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 /// 3-D, descending, constant-row, packed-bit, block-local and parameter-sized arrays.
 #[test]

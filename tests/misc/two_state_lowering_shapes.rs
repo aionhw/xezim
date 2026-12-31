@@ -17,16 +17,7 @@
 //!    arms — each use stays inside its own arm, so stream-order width
 //!    tracking is exact and the block still lowers.
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn wide_repetition_preserves_fill_and_general_patterns() {

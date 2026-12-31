@@ -5,12 +5,7 @@
 //! expansion took 1-D sources only, so the assignment was dropped and the row
 //! read x. Expected values are from the reference simulator.
 
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn assert_line(msgs: &[String], want: &str) {
     assert!(

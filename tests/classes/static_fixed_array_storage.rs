@@ -19,10 +19,7 @@
 //! queue/assoc members already got.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 // ── the issue #126 repro ──────────────────────────────────────────────
 // A non-static `int M[3]` in the same class is the control: it stored and

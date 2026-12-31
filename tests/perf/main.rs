@@ -147,4 +147,8 @@ mod class_table_scans;
 mod spec_width_param_copies;
 
 mod rnm_natural_forms;
+mod hidden_parameter_names;
+mod member_constant_names;
+mod member_index_dependency;
+mod connected_signal_names;
 mod fork_frame_sync;

@@ -614,3 +614,6 @@ mod type_operator_equality;
 
 mod declaration_and_selects;
 mod type_literal_casts;
+
+#[path = "../fixtures/sim_output.rs"]
+mod sim_output;

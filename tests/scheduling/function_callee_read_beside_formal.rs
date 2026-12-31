@@ -6,10 +6,7 @@
 //! the block nor the continuous assign re-ran when it changed.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn callee_read_of_a_name_the_caller_binds_as_a_formal() {

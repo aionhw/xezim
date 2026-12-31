@@ -15,10 +15,7 @@
 //!   3. Elements of that nested array must read/write consistently.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 #[test]
 fn nested_member_class_array_size_fill_and_read() {

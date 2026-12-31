@@ -71,9 +71,7 @@ module top;
 endmodule
 "#;
 
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 pub(super) fn objection_gated_run_phase_reaches_target_time() {
     let sim = simulate(SRC, 1000).expect("simulate failed");

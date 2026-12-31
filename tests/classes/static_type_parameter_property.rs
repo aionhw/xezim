@@ -1,14 +1,7 @@
 //! IEEE 1800-2023 §8.9, §8.25: a static property whose type is a type
 //! parameter is an object of the type that the named specialization binds.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// `new`, a member read, a member write and a method call, through
 /// `C#(...)::` and a typedef.

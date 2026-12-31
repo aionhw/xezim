@@ -10,16 +10,7 @@
 //! of the interpreter-side `expr_max_width returned 1 for every index select`
 //! fix from earlier.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 const SRC: &str = r#"
 module m (

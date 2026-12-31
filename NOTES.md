@@ -4,7 +4,7 @@ Release notes, verified workloads and compliance results. The user guide is
 in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 [docs/building.md](docs/building.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-# What's new in 0.11
+# What's new in 0.12
 
 ### Unreleased
 
@@ -13,6 +13,143 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   a loop, or gave up control, the search went over every forked process of the
   design that has a frame in common with it. For 40 children of one task that
   each stop 50 times, it looked at 242,200 processes and now looks at 3,760.
+
+### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
+
+#### Run VHDL and SystemVerilog together
+
+Xezim 0.12.0 brings VHDL simulation into the standard build. Existing
+Verilog and SystemVerilog commands work unchanged. Pass `--ena-vhd` to
+run a VHDL testbench or connect SystemVerilog and VHDL in one simulation.
+The standalone parser uses the same flag.
+
+Try these examples from the repository root with `xezim` on your path.
+
+```bash
+xezim --ena-vhd tests/vhdl/designs/nested_record_drivers.vhd
+xezim --ena-vhd tests/vhdl/mixed/mixed_packed_record_array.sv \
+    tests/vhdl/mixed/mixed_packed_record_array.vhd
+```
+
+The first example reports `PASS` at 5 ns. In the second, SystemVerilog reads
+a VHDL record array by hierarchical name and prints its contents, including
+unknown and high-impedance values.
+
+VHDL-2008 is the default. Use `--std=19` for
+[selected VHDL-2019 features](docs/vhdl-guide.md#vhdl-2019).
+
+#### What changes for SystemVerilog users
+
+- **Ports.** An omitted input, a blank positional argument or an unmatched
+  `.*` connection uses the input's declared default. An explicit `.rst()`
+  leaves the input open even alongside `.*`. For example, an undriven
+  `input wire rst = 1'b1` reads as `1` when omitted and `z` with `.rst()`.
+  [See the connection examples](docs/user-guide.md#input-port-defaults).
+- **Classes and structs.** Parameterized classes keep the correct property
+  width when two parameter values have the same digits but different
+  widths or signedness. Struct copies and delayed nonblocking assignments
+  preserve collection members. Comparisons account for X and Z values.
+- **Method calls.** Nested calls keep unpacked struct fields when execution
+  switches to bytecode. A method reading a package array and a class static
+  with the same name uses each array's declared element width and direction.
+  [Run the example](docs/user-guide.md#scoped-packed-reads).
+- **Constant expressions.** A variable that hides a constant keeps its live
+  value in compiled code. Block parameters can use constant real and string
+  expressions for part-select bounds. A parameter initializer that reads
+  simulation time now produces an error.
+- **Assertions.** Eligible concurrent assertion expressions compile on
+  first use. Signed operands now extend correctly in wider expressions. A blocking
+  `expect` can retry across the clock cycles in its final delay range.
+- **Verification.** UPF isolation respects port-specific clamp values.
+  Coverage databases preserve counts for `$coverage_merge` and covergroup
+  samples for `$load_coverage_db`.
+
+#### Performance and debugging
+
+- VHDL simulations skip idle signal groups. Mixed designs avoid copying
+  unchanged inputs and skip unnecessary calls across the language boundary.
+- More loops, open-array arguments and nested struct returns run as
+  compiled code. RTL and memory models skip redundant parameter lookups.
+- VPI creates module path and timing check objects on demand. On a
+  5,000-cell test with 16 paths and checks per cell, memory for the VPI
+  model at first access fell from 237 MB to 26 MB.
+- Use [`--tee`](docs/user-guide.md#saving-a-transcript) to save a transcript
+  or [`XEZIM_OOM_TRACE`](docs/user-guide.md#diagnosing-memory-growth) to
+  track memory growth during elaboration.
+
+#### Upgrading from 0.11.x
+
+**Recompile saved designs and regenerate checkpoints from source.** Restore
+checkpoints with the same build that saved them. The new format preserves
+suspended event controls and distinct pending struct assignments. The
+automatic design cache rebuilds on first use.
+
+Pass `--ena-vhd` on every invocation involving VHDL, including when loading
+a compiled design. See the [upgrade guide](docs/user-guide.md#upgrading-to-0120)
+for details.
+
+#### 0.12.0 regression results
+
+The optimized [release regression](CONTRIBUTING.md#release-regression)
+passed 13,986 tests with zero failures.
+
+| Suite | Passed | Ignored |
+|---|---:|---:|
+| Simulator | 11,934 | 3 |
+| VHDL and mixed language | 141 | 0 |
+| Core | 1,507 | 2 |
+| Parser | 404 | 0 |
+
+The [Accellera 2020.3.2 source test](docs/uvm-guide.md) passed separately.
+The other four ignored tests cover external VHDL inputs, a clocking event
+guard in a fork and a statement-local dimension query.
+
+Thank you to the [contributors](CONTRIBUTORS.md#highlights-for-0120) who
+implemented these changes, reduced failing designs to small examples,
+reviewed patches and added regression tests.
+
+#### Detailed changes
+
+- **Correctness** — A member such as `status.ready` remains a live read
+  when another scope declares a parameter or enum literal named `ready`.
+  Changes to the member can select a different array element (§23.9, #3134).
+- **Correctness** — Calls that pass an unpacked struct retain its members
+  when a function or method becomes hot. This includes nested results and
+  class type parameters bound to unpacked structs (§7.2, §13.5.1, #3133).
+- **Correctness** — Indexed packed values keep their package or class
+  qualifier when a local variable has the same name (§26.3, #2852).
+  Methods also preserve packed element widths and ascending ranges when
+  a class static and a package variable share a name (§7.4.1, §8.9).
+  Method locals, results and properties sized with `$bits(T)` use the
+  specialization's type argument (§8.25, #3067).
+- **Correctness** — A class extending a module type parameter inherits
+  the base class selected by each instance (§8.13, #2970).
+- **Correctness** — Part-select bounds may use block parameters derived
+  from constant real or string expressions. Reading simulation time in a
+  parameter initializer is an error, including inside a cast (§11.2.1,
+  §11.5.1, §20.3, [core #831](https://github.com/aionhw/xezim-core/issues/831)
+  and [core #832](https://github.com/aionhw/xezim-core/issues/832)).
+- **Correctness** — An input without a matching `.*` connection takes its
+  declared default, evaluated with the instance's parameters. A blank
+  positional argument also uses the default. An explicit `.name()` leaves
+  the input open, even alongside `.*`. An implicit `.name` still requires
+  a matching signal (IEEE 1800-2023 §§23.2.2.4 and 23.3.2.1–4).
+- **Correctness** — A virtual method called by a base constructor dispatches
+  to the derived override before the derived property initializers run.
+  Nonvirtual calls keep the base implementation (§8.20).
+- **Correctness** — A final cycle-delay range in a blocking `expect` can
+  retry on subsequent clock events. Actions that use `break` or `continue`
+  retain their enclosing loop as the target (§16.17).
+
+- **Correctness** — A name that is a variable where it is used is read as one
+  wherever compiled code looks for a constant, also when another module, a
+  package or another instance has a parameter or an enum label of that name
+  (§23.9, #3134): an index or a bound (`v[SEL]`), a case label, the exponent of
+  `**`, the left operand of `&&`. So is a formal, a loop variable, a member of
+  a structure (`s.EN`) or a class property. The value of the constant was used.
+- **Correctness** — A combinational block that reads an array element whose
+  index is a member of a variable (`un[s.LO]`) runs again when the member
+  changes, also when a parameter is named like the member (§9.2.2.2.1).
 - **Performance** — A `typedef` in a method body that names the type it named
   the last time leaves the design's type tables alone, and with them the plans
   of method calls, structure layouts and names of collection members that are
@@ -1491,6 +1628,8 @@ unions stay scalar-like) (§11.4.14.1, §7.10).
   fails to parse and needs `-sv`/`--sv` (every file as SystemVerilog);
   `--v2001`/`-v2001` forces the Verilog-2001 set for every file. An
   explicit `--keywords` choice wins over the extension and over `-sv`.
+
+# What's new in 0.11
 
 ### 0.11.8 — power-aware simulation, scheduling, and SystemVerilog conformance (December 2026)
 

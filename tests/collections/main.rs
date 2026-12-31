@@ -301,3 +301,6 @@ mod queue_of_struct_arrays;
 mod dynamic_to_fixed_row;
 
 mod declaration_and_selects;
+
+#[path = "../fixtures/sim_output.rs"]
+mod sim_output;
