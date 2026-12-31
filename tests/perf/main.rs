@@ -151,3 +151,7 @@ mod hidden_parameter_names;
 mod member_constant_names;
 mod member_index_dependency;
 mod connected_signal_names;
+mod formal_two_state_selects;
+mod packed_elem_member_assigns;
+mod const_left_operands;
+mod wide_constant_selects;

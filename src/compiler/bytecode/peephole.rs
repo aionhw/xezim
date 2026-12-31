@@ -3541,6 +3541,22 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
+                // §11.6.1, §11.8.1: an index such as `N*2 + 1` changes the sign
+                // and the width of its constants before it calculates.
+                insn @ (Insn::SetSigned(r) | Insn::ClearSigned(r) | Insn::Resize(r, _))
+                    if fold_stores & 8 != 0 =>
+                {
+                    if let Some(constant) = known.get(r) {
+                        let mut constant = constant.clone();
+                        match insn {
+                            Insn::Resize(_, w) if constant.width == *w => {}
+                            Insn::Resize(_, w) => constant = constant.resize_for_assign(*w),
+                            _ => constant.is_signed = matches!(insn, Insn::SetSigned(_)),
+                        }
+                        insns[i] = Insn::LoadConst(*r, Box::new(constant));
+                        folded += 1;
+                    }
+                }
                 _ => {}
             }
             match dest {

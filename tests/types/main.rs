@@ -614,6 +614,7 @@ mod type_operator_equality;
 
 mod declaration_and_selects;
 mod type_literal_casts;
+mod packed_struct_array_names_in_methods;
 
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;

@@ -8,6 +8,30 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — A continuous assignment that writes or reads a member of an
+  element of a packed array of packed structs (`assign rs[i].d = rq[i].aw.addr;`),
+  or selects from an array member of one (`q[i].pg[j][k]`), is compiled, and so
+  is a port connected to such a member (§10.3.2, §23.3.3, §7.4.1). Calls that
+  pass a packed struct with 2-state and 4-state members to a function that only
+  reads it (§7.2.1), functions with a `case inside` over constant ranges
+  (§12.5.4), and `P && f(x)` with a constant left operand that decides the
+  result (§11.4.7) are compiled too. A design with overlapping drivers of such a
+  member, or of an unpacked array or its elements, which are not resolved
+  (§6.6.1), interprets them as before; `XEZIM_COMPILE_FAIL_STATS=1` counts those
+  drivers.
+- **Correctness** — A member of an element of a packed array (`q[2].aw.neg`)
+  counts with its declared width and sign in the expression around it (§11.6.1,
+  §11.8.1): `w < (~q[2].aw.neg)` inverted the one bit before it was extended.
+  `p[k].f` of a 2-state array reads 0, not x, when the index is out of range
+  (§7.4.6). An assignment that is still interpreted keeps both faults.
+- **Correctness** — A select of a 2-state member of a packed struct formal
+  (`c.i[k]`, `c.h[5:2]`) reads 0 for the bits outside the member's range, not x
+  (§11.5.1, §7.4.6), and a run-time index of a packed array in such a formal
+  cannot wrap into the range.
+- **Correctness** — With `XEZIM_JIT=1` in a `jit` build, a select of a constant
+  wider than 64 bits reads its own bits (§11.5.1, §6.20.2). It read the low 64
+  bits of the constant. Such a block now runs as bytecode.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

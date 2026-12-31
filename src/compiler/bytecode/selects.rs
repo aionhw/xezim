@@ -693,6 +693,21 @@ impl<'a> BytecodeCompiler<'a> {
                 .contains_key(hier.path[0].name.name.as_str())
     }
 
+    /// §23.9: whether a function or method compiled on its own binds the
+    /// first name of `hier`, as a formal, a local or a member of its class.
+    /// The design's packed-geometry tables, keyed by signal name, then
+    /// describe another object: `a[1]` on a method's `logic [31:0] a` read a
+    /// byte where the module declares a `logic [3:0][7:0] a`.
+    pub(super) fn method_binds_root(&self, hier: &HierarchicalIdentifier) -> bool {
+        self.method_mode
+            && hier.root.is_none()
+            && !hier.module_scoped
+            && hier
+                .path
+                .first()
+                .is_some_and(|s| self.frame_hides(s.name.name.as_str()))
+    }
+
     /// §7.4.1: the dimension that a select of `base` (`t[..]`, `t3[1][..]`)
     /// indexes, when `base` roots in a register-backed local, with the
     /// local's register. `Ok(None)` when the select is of bits (a vector, or
@@ -1568,7 +1583,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// select. None for a chain with no member select, for a root that is
     /// not a module variable whose declared type is as wide as its signal,
     /// and for a step the types do not resolve.
-    pub(super) fn member_chain_dims(&self, e: &Expression) -> Option<Vec<(i64, i64)>> {
+    pub(crate) fn member_chain_dims(&self, e: &Expression) -> Option<Vec<(i64, i64)>> {
         let (dims, elem) = self.member_chain_shape(e)?;
         elem.is_none().then_some(dims)
     }
@@ -1578,7 +1593,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// sg_t [1:0] ga_t`), its dimensions with the element's bits as the
     /// last one, so that an index into it selects a whole element at its
     /// label (`compile_member_elem_select`). None for any other chain.
-    pub(super) fn member_chain_struct_elem_dims(&self, e: &Expression) -> Option<Vec<(i64, i64)>> {
+    pub(crate) fn member_chain_struct_elem_dims(&self, e: &Expression) -> Option<Vec<(i64, i64)>> {
         self.member_chain_walk(e, |mut dims, elem, at, _| {
             if dims.is_empty() {
                 return None;

@@ -163,6 +163,67 @@ impl<'a> BytecodeCompiler<'a> {
         (!v.has_xz() && !v.is_real).then_some(v)
     }
 
+    /// Whether the constant `e` is true as an operand of `&&`, `||` or `!`
+    /// (§11.4.7). None when it is not constant, and when its value depends on
+    /// a width that `fold_const` does not model: that evaluates each operator
+    /// at the widths of its operands, but the sum in `N + 4'd1 == 5'd16` has
+    /// five bits (§11.6.1). So this reads only the operands that
+    /// `const_leaf` knows, alone or as the two sides of a comparison, and
+    /// `!`, `&&` and `||` over them.
+    pub(super) fn const_condition(&self, e: &Expression) -> Option<bool> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.const_condition(inner),
+            ExprKind::Unary {
+                op: UnaryOp::LogNot,
+                operand,
+            } => Some(!self.const_condition(operand)?),
+            // The right operand need not be constant if the left one decides.
+            ExprKind::Binary {
+                op: BinaryOp::LogAnd,
+                left,
+                right,
+            } => Some(self.const_condition(left)? && self.const_condition(right)?),
+            ExprKind::Binary {
+                op: BinaryOp::LogOr,
+                left,
+                right,
+            } => Some(self.const_condition(left)? || self.const_condition(right)?),
+            ExprKind::Binary { op, left, right } => {
+                let compare = match op {
+                    BinaryOp::Eq => Value::is_equal,
+                    BinaryOp::Neq => Value::is_not_equal,
+                    BinaryOp::Lt => Value::less_than,
+                    BinaryOp::Leq => Value::less_equal,
+                    BinaryOp::Gt => Value::greater_than,
+                    BinaryOp::Geq => Value::greater_equal,
+                    _ => return None,
+                };
+                compare(&self.const_leaf(left)?, &self.const_leaf(right)?).is_nonzero()
+            }
+            _ => self.const_leaf(e)?.is_nonzero(),
+        }
+    }
+
+    /// The value of `e` if no width around it can change it: that of a
+    /// literal, a parameter, a member of a structure parameter, or `$clog2` of
+    /// one of these. None for anything else, such as an operator, `'1` or the
+    /// variable of an unrolled loop, and for a real or x/z value.
+    fn const_leaf(&self, e: &Expression) -> Option<Value> {
+        let is_leaf = match &e.kind {
+            ExprKind::Paren(inner) => return self.const_leaf(inner),
+            ExprKind::Number(_) | ExprKind::MemberAccess(_) => true,
+            ExprKind::Ident(h) => !matches!(h.path.as_slice(), [name]
+                if self.local_const_vars.contains_key(&name.name.name)),
+            ExprKind::SystemCall(call) => {
+                call.name == "$clog2"
+                    && matches!(call.args.as_slice(), [arg] if self.const_leaf(arg).is_some())
+            }
+            _ => false,
+        };
+        let value = is_leaf.then(|| self.fold_const(e)).flatten()?;
+        (!value.is_fill).then_some(value)
+    }
+
     /// §11.4.3 Table 11-4: `left ** right` folded as the Pow insn computes
     /// it: the base widened to the operation width `opw` (unsigned when the
     /// expression is) and the exponent self-determined. The base must be a

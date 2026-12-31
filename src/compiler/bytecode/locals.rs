@@ -1426,6 +1426,22 @@ pub(super) fn static_local_never_written(
         name,
         decl_at,
         handle,
+        pure_body: false,
+    };
+    body.iter().all(|s| w.stmt(s))
+}
+
+/// Does the body of a function that is known to be pure leave its formal
+/// `name` unchanged? As `static_local_never_written`, except that a member or
+/// an element of the formal can be an argument of a call: every callee of a
+/// pure function is pure, and writes at most a whole name passed to a `ref`
+/// formal (§13.5.2).
+pub(super) fn pure_body_never_writes(body: &[Statement], name: &str) -> bool {
+    let w = NeverWritten {
+        name,
+        decl_at: 0,
+        handle: false,
+        pure_body: true,
     };
     body.iter().all(|s| w.stmt(s))
 }
@@ -1434,6 +1450,8 @@ struct NeverWritten<'n> {
     name: &'n str,
     decl_at: usize,
     handle: bool,
+    /// The body is that of a pure function (`pure_body_never_writes`).
+    pure_body: bool,
 }
 
 /// System functions that only read their arguments.
@@ -1572,7 +1590,23 @@ impl NeverWritten<'_> {
                     },
                     _ => self.expr(&call.func),
                 };
-                callee_ok && call.args.iter().all(|a| self.lvalue(a))
+                let arg_ok = |a: &Expression| match &a.kind {
+                    ExprKind::MemberAccess(_)
+                    | ExprKind::Index { .. }
+                    | ExprKind::RangeSelect(_)
+                        if self.pure_body =>
+                    {
+                        self.expr(a)
+                    }
+                    ExprKind::Ident(h)
+                        if self.pure_body
+                            && (h.path.len() > 1 || !h.path[0].selects.is_empty()) =>
+                    {
+                        self.expr(a)
+                    }
+                    _ => self.lvalue(a),
+                };
+                callee_ok && call.args.iter().all(arg_ok)
             }
             ExprKind::SystemCall(call) => {
                 if READ_ONLY_SYSCALLS.contains(&call.name.as_str()) {
