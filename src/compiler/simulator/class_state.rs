@@ -2151,7 +2151,10 @@ pub(super) struct InstTemplate {
     pub(super) chain: Vec<Arc<crate::compiler::elaborate::ElaboratedClass>>,
     /// Pre-seeded scalar/handle property map for the chain (cloned in one
     /// allocation per `new()` instead of inserting property-by-property).
-    pub(super) base_props: HashMap<String, Value>,
+    /// Populated only when `property_seed_keys.is_some()` (classes where a
+    /// descendant property hides an ancestor parameter); otherwise `layout`
+    /// holds all keys and defaults.
+    pub(super) base_props: Option<HashMap<String, Value>>,
     /// Per-class keys into `base_props` when a descendant property hides an
     /// ancestor parameter. Such chains need property/parameter interleaving.
     pub(super) property_seed_keys: Option<Vec<Vec<String>>>,

@@ -135,7 +135,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.25: the widths of properties per specialization are no longer saved.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
 // P1: ClassLayout::handle_slots and ::type_param_slots.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc0";
+// M2.1: has_method_cache merged into class_has_method_memo.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc1";
 
 #[derive(Default)]
 struct Session {
@@ -1798,7 +1799,6 @@ checkpoint_state!(
     gate_off_delay_by_id,
     growth_trace_next,
     has_member_owners,
-    has_method_cache,
     has_coll_rows,
     has_static_class_arrays,
     has_extra_class_colls,

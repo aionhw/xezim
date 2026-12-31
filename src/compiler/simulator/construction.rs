@@ -4639,9 +4639,9 @@ impl Simulator {
             // §8.10/§8.25: seed this class AFTER its ancestors' parameters,
             // so a derived property can hide a same-named base parameter.
             if let Some(t) = tpl.as_ref() {
-                if let Some(keys) = &t.property_seed_keys {
+                if let (Some(keys), Some(bp)) = (&t.property_seed_keys, &t.base_props) {
                     for key in &keys[ci] {
-                        instance.insert_unslotted_prop(key.clone(), t.base_props[key].clone());
+                        instance.insert_unslotted_prop(key.clone(), bp[key].clone());
                     }
                 }
             } else {

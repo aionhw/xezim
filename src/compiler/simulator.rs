@@ -4354,6 +4354,10 @@ pub struct Simulator {
     /// restore.
     #[serde(skip)]
     class_bits_plain: Vec<(usize, usize, usize)>,
+    /// TODO(M2.4): High-traffic String-keyed class-metadata memos (`prop_raw_ty_cache`,
+    /// `class_coll_index`, `prop_width_memo`, `method_def_cache`, `nonvirtual_target_cache`,
+    /// `is_static_method_memo`) can be converted to `(ClassId, u16)` / `ClassId` keys using
+    /// `class_meta` and `method_slot_ids` to avoid per-lookup String hashing.
     /// See `nonvirtual_target_class`.
     #[allow(clippy::type_complexity)]
     nonvirtual_target_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<String>>>>,
@@ -4370,8 +4374,6 @@ pub struct Simulator {
     spec_sig_cache: std::cell::RefCell<class_specialization::SpecSigCache>,
     /// Whether any class definition in the design has an N-D array property.
     has_any_array_nd_properties: std::cell::Cell<Option<bool>>,
-    /// `class_has_method` answers by class then method (see there).
-    has_method_cache: std::cell::RefCell<HashMap<String, HashMap<String, bool>>>,
     /// See `member_string_keyed_unbound`.
     #[allow(clippy::type_complexity)]
     string_keyed_member_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<bool>>>>,
