@@ -136,7 +136,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
 // P1: ClassLayout::handle_slots and ::type_param_slots.
 // M2.1: has_method_cache merged into class_has_method_memo.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc1";
+// P3.3: ClassLayout::has_type_param_props.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc2";
 
 #[derive(Default)]
 struct Session {
