@@ -4,6 +4,19 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// §8.25 / §8.15: one step up from a specialization LEVEL, as
+/// `spec_level_hop` finds it. A level is the `(origin, sig)` pair an entry
+/// name does not fully encode, so a walk of it must distinguish a chain that
+/// ended unmatched from one it cannot read.
+pub(super) enum SpecHop {
+    /// The base level, with this level's arguments substituted into it.
+    Level(String, String),
+    /// The class declares no base: the chain is complete and unmatched.
+    Root,
+    /// A hop this pass cannot spell, so the relation is not known.
+    Unknown,
+}
+
 impl Simulator {
     /// §8.25 / A.4.1.1: a class specialization written inside an `extends`
     /// argument with named parameter assignments (`base #(.REQ(REQ))` in
@@ -1187,6 +1200,156 @@ impl Simulator {
             .insert(name.clone(), cname.to_string());
         name
     }
+
+    /// §8.25 / §8.15: one step up from a specialization LEVEL.
+    ///
+    /// A level is the `(origin, sig)` pair the entry name does not fully
+    /// encode: value arguments live only in the sig, and the origin doubles
+    /// as its own default level (`Cn#(Leaf,2)` has entry `Cn`). Walking
+    /// `extends` alone therefore confuses "reached the top, unrelated" with
+    /// "cannot tell", which is what makes a sibling cast succeed and a legal
+    /// upcast fail.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn spec_level_hop(&self, base: &str, sig: &str) -> SpecHop {
+        let args: Vec<String> = if sig.trim().is_empty() {
+            Vec::new()
+        } else {
+            Self::split_spec_args(sig)
+                .into_iter()
+                .map(|a| a.trim().to_string())
+                .collect()
+        };
+        if self.is_dep_class(base) {
+            let Some((b, bargs)) = self.spec_base_link(base, &args) else {
+                return SpecHop::Unknown;
+            };
+            let bsig = self.canonicalize_spec_sig(&b, &bargs.join(","));
+            if b == base && bsig == sig {
+                return SpecHop::Unknown;
+            }
+            return SpecHop::Level(b, bsig);
+        }
+        let Some(cd) = self.module.classes.get(base) else {
+            return SpecHop::Unknown;
+        };
+        // A class that declares no base ends the chain: nothing above it can
+        // match, so the answer is a definite no rather than an unknown.
+        let Some(e) = cd.extends.clone() else {
+            return SpecHop::Root;
+        };
+        let e = self.typedef_unroll(&e);
+        let (b, s) = Self::strip_class_specialization(&e);
+        if !self.module.classes.contains_key(&b) {
+            return SpecHop::Unknown;
+        }
+        // A subclass of a specialization keeps its arguments in
+        // `extends_type_args` (`class Fixed3 extends Cn #(Leaf, 3)`); the
+        // entry name of such a base is the origin, so the sig lives there.
+        let mut text = if self.is_dep_class(&b) {
+            cd.extends_type_args.join(",")
+        } else {
+            s.clone().unwrap_or_default()
+        };
+        // The primary source carried no arguments. `extends` may store only the
+        // base ENTRY name, leaving the real arguments in `extends_type_args`
+        // even when the base is not itself registered as parameter-dependent;
+        // an empty text there silently adopts the generic's DEFAULT arguments
+        // and reports the wrong level, which rejects a legal upcast
+        // (`leaf_c extends wrap_c #(derived_c)` read as `wrap_c #(base_c)`) and
+        // accepts an unrelated sibling in its place.
+        if text.trim().is_empty() {
+            if !cd.extends_type_args.is_empty() {
+                text = cd.extends_type_args.join(",");
+            } else if let Some(t) = s.as_deref() {
+                text = t.to_string();
+            }
+        }
+        let bsig = self.canonicalize_spec_sig(&b, &text);
+        if b == base && bsig == sig {
+            return SpecHop::Unknown;
+        }
+        SpecHop::Level(b, bsig)
+    }
+
+    /// §8.15 / §8.25: the signature of the LEVEL whose class entry is `entry`,
+    /// found by walking the instance's own level chain from `(base, sig)`
+    /// (each hop substituting the level's arguments into `extends`).
+    ///
+    /// A generic class whose base is its own type parameter has as many
+    /// entries as specializations: the origin doubles as the default level's
+    /// entry (`Cn` for `Cn#(Leaf,2)`) and every level above adds a
+    /// `Cn<Cn>`-style entry. Those entries are BELOW the instance's own
+    /// class, so the `extends`-chain walks (`ancestor_spec` and friends)
+    /// cannot reach them; this walk can. None when `entry` names no level of
+    /// the chain.
+    pub(super) fn spec_sig_for_entry_in_chain(
+        &self,
+        base: &str,
+        sig: &str,
+        entry: &str,
+    ) -> Option<String> {
+        let mut b = self.class_origin(base).to_string();
+        let mut s = self.canonicalize_spec_sig(&b, sig);
+        for _ in 0..=32 {
+            if self.spec_entry(&b, &s) == entry {
+                return Some(s);
+            }
+            match self.spec_level_hop(&b, &s) {
+                SpecHop::Level(nb, ns) => {
+                    b = self.class_origin(&nb).to_string();
+                    s = ns;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// §8.25 / §8.15: is the level `(sub, sub_sig)` the level `(sup, sup_sig)`
+    /// or a class derived from it?
+    ///
+    /// `class G #(type T = P) extends T` makes `G#(G#(P))` a DIRECT subclass
+    /// of `G#(P)` (IEEE 1800-2023 §8.25, "class D4 #(type P = C#(real))
+    /// extends P"), so an upcast between two levels of one generic class is a
+    /// plain legal assignment. Entry names cannot answer that: the origin
+    /// doubles as its own default level, so `Cn#(Leaf,2)` and `Cn#(Leaf,3)`
+    /// share entry `Cn` and only the sig tells them apart. Walk the levels
+    /// with each hop's arguments substituted into `extends`
+    /// (`spec_level_hop`), comparing sigs at every level.
+    ///
+    /// `None` means a hop could not be spelled; the caller keeps whatever
+    /// permissive behavior it had. `Some(false)` is a proof: the chain was
+    /// walked to a class with no base without matching.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn spec_level_is_a(
+        &self,
+        sub: &str,
+        sub_sig: &str,
+        sup: &str,
+        sup_sig: &str,
+    ) -> Option<bool> {
+        let sup_origin = self.class_origin(sup).to_string();
+        let sup_sig = self.canonicalize_spec_sig(sup, sup_sig);
+        let mut base = self.class_origin(sub).to_string();
+        let mut sig = self.canonicalize_spec_sig(sub, sub_sig);
+        for _ in 0..=32 {
+            if base == sup_origin && (sup_sig.is_empty() || sig == sup_sig) {
+                return Some(true);
+            }
+            match self.spec_level_hop(&base, &sig) {
+                SpecHop::Level(b, s) => {
+                    base = self.class_origin(&b).to_string();
+                    sig = s;
+                }
+                SpecHop::Root => return Some(false),
+                SpecHop::Unknown => return None,
+            }
+        }
+        None
+    }
+
 
     /// §8.25 / §8.3: link every class whose base class depends on its
     /// parameters. `class wrap_c #(type BASE = base_c) extends BASE;` stored

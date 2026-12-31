@@ -5949,26 +5949,65 @@ impl Simulator {
                 // §8.25: specializations of a class whose base is a type
                 // parameter are distinct class entries; the source must
                 // derive from the destination's own specialization.
-                if self.is_dep_class(&resolved)
-                    && !self.cast_dep_spec_ok(
+                // §8.15: the origin doubles as its own default level, so the
+                // entry chain cannot tell a legal upcast between two levels
+                // of one generic class from an unrelated sibling; walk the
+                // levels with each hop's arguments substituted into
+                // `extends` first, and fall back to the entry walk only when
+                // a hop cannot be spelled.
+                let mut level_matched = false;
+                if self.is_dep_class(&resolved) {
+                    match self.cast_dep_spec_level(
                         src_class,
+                        h,
                         &resolved,
                         spec_args_from_name.as_deref(),
                         dest,
-                    )
-                {
-                    return false;
+                    ) {
+                        Some(true) => level_matched = true,
+                        Some(false) => return false,
+                        None => {
+                            if !self.cast_dep_spec_ok(
+                                src_class,
+                                &resolved,
+                                spec_args_from_name.as_deref(),
+                                dest,
+                            ) {
+                                return false;
+                            }
+                        }
+                    }
                 }
                 // Value-parameter specialization check: if the dest class
                 // has value parameters, src and dest must agree on every
                 // one (e.g. $cast(me[special_comp#(2)], a1[#1]) must fail).
                 // Dest value bindings come from the resolved name's `#(...)`
                 // (type-param-dest case) or the dest var's declared
-                // `#(...)` type_args (direct-decl case).
-                let vp_ok =
-                    self.cast_value_params_ok(&resolved, spec_args_from_name.as_deref(), dest, h);
-                let tp_ok =
-                    self.cast_type_params_ok(&resolved, spec_args_from_name.as_deref(), dest, h);
+                // `#(...)` type_args (direct-decl case). When the level walk
+                // already matched, it compared the destination's arguments
+                // against the object's chain, and the object's OWN
+                // parameters (the most-derived level's) must not be compared
+                // against an intermediate level's.
+                let vp_ok = if level_matched {
+                    true
+                } else {
+                    self.cast_value_params_ok(
+                        &resolved,
+                        spec_args_from_name.as_deref(),
+                        dest,
+                        h,
+                    )
+                };
+                let tp_ok = if level_matched {
+                    true
+                } else {
+                    self.cast_type_params_ok(
+                        &resolved,
+                        spec_args_from_name.as_deref(),
+                        dest,
+                        h,
+                    )
+                };
                 vp_ok && tp_ok
             }
             None => {
@@ -5982,6 +6021,36 @@ impl Simulator {
             }
         }
     }
+    /// §8.25 / §8.15: does the object at `src_handle` reach the destination's
+    /// LEVEL of the `dep_base` class `resolved`?
+    ///
+    /// The entry walk in `cast_dep_spec_ok` compares entry names, but the
+    /// origin doubles as its own default level: `Cn#(Leaf,2)` and
+    /// `Cn#(Leaf,3)` share entry `Cn`, so the walk accepts a sibling cast
+    /// (C-159) and, once value arguments are compared against the object's
+    /// most-derived level, rejects a legal upcast. Compare the `(origin, sig)`
+    /// levels instead, substituting each hop's arguments into `extends`.
+    ///
+    /// `None` when a hop cannot be spelled, leaving the entry walk in charge.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn cast_dep_spec_level(
+        &self,
+        src_class: &str,
+        src_handle: usize,
+        resolved: &str,
+        from_name: Option<&str>,
+        dest: &Expression,
+    ) -> Option<bool> {
+        let want = self.cast_dest_spec_args(from_name, dest).join(",");
+        let inst = self.heap.get(src_handle).and_then(|o| o.as_ref())?;
+        let (sub, sub_sig): (&str, &str) = match inst.spec() {
+            Some((b, s)) => (b.as_ref(), s.as_ref()),
+            None => (src_class, ""),
+        };
+        self.spec_level_is_a(sub, sub_sig, resolved, &want)
+    }
+
     /// §8.25: `src_class` derives from the destination's own specialization
     /// of `dep_base` class `resolved` (each is a distinct class entry).
     #[cold]
