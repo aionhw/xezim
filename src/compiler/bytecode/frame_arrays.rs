@@ -461,4 +461,84 @@ impl BytecodeCompiler<'_> {
         }
         true
     }
+
+    /// `var = f(args)` for an unpacked-struct variable of the body kept in
+    /// leaf locals (`struct_leaf_vars`). None when `lvalue` names none;
+    /// `Some(false)` when the assignment fails the compile.
+    pub(super) fn compile_struct_var_assign(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> Option<bool> {
+        if self.struct_leaf_vars.is_empty() {
+            return None;
+        }
+        let ExprKind::Ident(h) = &lvalue.kind else {
+            return None;
+        };
+        if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+            return None;
+        }
+        let leaves = self
+            .struct_leaf_vars
+            .iter()
+            .find(|(n, _)| *n == h.path[0].name.name)?
+            .1
+            .clone();
+        let ExprKind::Call(call) = &rvalue.kind else {
+            self.bail("struct_var_assign_shape");
+            return Some(false);
+        };
+        Some(self.compile_struct_call_into(&call.func, &call.args, &leaves))
+    }
+
+    /// Inline the struct-returning call `func(args)` once and store each of
+    /// its members into the leaf local of the same member (§7.2, §10.7).
+    pub(super) fn compile_struct_call_into(
+        &mut self,
+        func: &Expression,
+        args: &[Expression],
+        leaves: &[(String, String, LocalKind)],
+    ) -> bool {
+        let Some(outputs) = self.compile_struct_call_multi(func, args) else {
+            self.bail("struct_call_inline");
+            return false;
+        };
+        if outputs.len() != leaves.len() {
+            self.bail("struct_call_members");
+            return false;
+        }
+        let mut moves = Vec::with_capacity(leaves.len());
+        for (m, local, kind) in leaves {
+            let Some((_, reg, is_real, _)) = outputs.iter().find(|(om, ..)| om == m) else {
+                self.bail("struct_call_members");
+                return false;
+            };
+            let Some(&(dest, _)) = self.local_var_regs.get(local.as_str()) else {
+                self.bail("struct_call_members");
+                return false;
+            };
+            moves.push((dest, *reg, *is_real, *kind));
+        }
+        // Every member is computed before any leaf is written.
+        for (dest, reg, is_real, kind) in moves {
+            self.emit(Insn::Move(dest, reg));
+            match kind {
+                LocalKind::Real => {
+                    if !is_real {
+                        self.emit_to_real(dest);
+                    }
+                }
+                LocalKind::Int { width, .. } => {
+                    if is_real {
+                        self.emit(Insn::RealToInt(dest));
+                    }
+                    self.emit(Insn::Resize(dest, width));
+                    self.emit_local_fit(dest);
+                }
+                _ => {}
+            }
+        }
+        true
+    }
 }

@@ -2109,8 +2109,7 @@ impl Simulator {
         // unpacked struct, or that carries an unpacked dimension, has no
         // storage of its own — only the leaves beneath it do. Binding only the
         // top level left `p.inner.x` and `p.arr[i]` unbound in the callee.
-        let mut leaves = Vec::new();
-        self.unpacked_struct_leaves(port_name, arg, &su, 0, &mut leaves);
+        let leaves = self.struct_formal_leaves_cached(port_name, arg, &su);
         self.any_struct_formal_markers = true;
         self.note_struct_root(port_name);
         locals.insert(format!("{}.", port_name), Value::zero(1));
@@ -2193,7 +2192,8 @@ impl Simulator {
         };
         let mut leaf_pos = 0usize;
         let mut backs = Vec::new();
-        for (key, caller_expr, w, is_real) in leaves {
+        for (key, caller_expr, w, is_real) in leaves.iter() {
+            let (key, w, is_real) = (key.clone(), *w, *is_real);
             if copies_in {
                 let v = if let Some(pv) = &pattern_vals {
                     pv[leaf_pos].clone()
@@ -2216,7 +2216,7 @@ impl Simulator {
                 locals.insert(key.clone(), seed);
             }
             if copies_out {
-                backs.push((key, caller_expr));
+                backs.push((key, caller_expr.clone()));
             }
         }
         Some(backs)

@@ -542,7 +542,7 @@ impl Simulator {
     /// else (an unpacked or dynamic member, an enum, a packed struct or
     /// union, a `shortreal`) is left out, so a body that reads it keeps the
     /// interpreter.
-    fn struct_formal_scalar_leaves(
+    pub(super) fn struct_formal_scalar_leaves(
         &self,
         prefix: &str,
         su: &crate::ast::types::StructUnionType,
@@ -2721,6 +2721,15 @@ impl Simulator {
                 if port.direction == PortDirection::Input || is_frame_array_formal(pi) {
                     continue;
                 }
+                // §13.5.2: an automatic free function's flat unpacked-struct
+                // output, inout or ref formal is written back from its leaves.
+                if automatic_fn
+                    && cname.starts_with("__free_fn__")
+                    && port.dimensions.is_empty()
+                    && self.flat_struct_of(&port.data_type).is_some()
+                {
+                    continue;
+                }
                 let shape_ok = port.dimensions.is_empty()
                     && (self.typeref_names_class(&port.data_type)
                         || self
@@ -2751,6 +2760,24 @@ impl Simulator {
             // implicit local so a never-written cell reads back exactly the
             // AST value, and an (illegal-SV) `f = x` write even mirrors
             // last-write-wins.
+            // §7.2, §13.4.1: a free function's unpacked-struct locals and
+            // result run as leaf locals over a rewritten body
+            // (`struct_results.rs`); a shape the rewrite does not take keeps
+            // the decisions below as they were.
+            let struct_body: Option<std::rc::Rc<super::struct_results::StructBodyPlan>> =
+                match kind {
+                    CompiledBodyKind::Function(f)
+                        if cname.starts_with("__free_fn__")
+                            && matches!(f.lifetime, Some(crate::ast::types::Lifetime::Automatic)) =>
+                    {
+                        self.struct_body_plan(f, body).ok().flatten().map(std::rc::Rc::new)
+                    }
+                    _ => None,
+                };
+            let is_struct_result =
+                struct_body.as_ref().is_some_and(|p| !p.result_leaves.is_empty());
+            let body: &[crate::ast::stmt::Statement] =
+                struct_body.as_ref().map_or(body, |p| p.body.as_slice());
             let is_void_result = matches!(&_f.return_type, crate::ast::types::DataType::Void(_))
                 || (_f.name.name.name == "new"
                     && matches!(
@@ -2823,6 +2850,9 @@ impl Simulator {
                 // Step 6: an enum RETURN is integral — width of the enum's base
                 // type. The Return handler resizes to it like any scalar.
                 pair
+            } else if is_struct_result {
+                // §13.4.1: the result leaves carry the value.
+                (0u32, false)
             } else {
                 trace_decline("ret_type");
                 self.compiled_method_skip.insert((cid, mid, spec_id));
@@ -2837,6 +2867,9 @@ impl Simulator {
             let mut string_formals: HashSet<String> = Default::default();
             let mut frame_formals: HashSet<String> = Default::default();
             let mut frame_leaves: Vec<(String, super::bytecode::LocalKind)> = Vec::new();
+            // Indices into `frame_leaves` of the leaves of non-input struct
+            // formals, written back to the frame at exit.
+            let mut writeback_leaves: Vec<usize> = Vec::new();
             for (pi, port) in ports.iter().enumerate() {
                 // §13.5: a frame-array formal has a placeholder register.
                 if is_frame_array_formal(pi) {
@@ -2956,11 +2989,51 @@ impl Simulator {
                     // §7.2, §13.5.2: a formal DECLARED as an unpacked struct
                     // is bound member-wise too; it lives in the frame on the
                     // same terms (`admit_struct_frame_formal`).
-                    // A free function takes them alongside frame-array
-                        // formals (§13.5), the shape of a numeric routine
-                        // over arrays and a parameter record.
+                    // An automatic free function takes them too.
+                    // §13.5.2: an output, inout or ref one is copied in (but
+                    // for an output) and out by the binder member-wise; every
+                    // leaf is a register written back to the frame at exit.
                     if !is_type_param_formal
-                        && (!cname.starts_with("__free_fn__") || !frame_array_formals.is_empty())
+                        && automatic_fn
+                        && cname.starts_with("__free_fn__")
+                        && port.direction != PortDirection::Input
+                        && port.dimensions.is_empty()
+                        && self.flat_struct_of(&port.data_type).is_some()
+                        && let Some(su) =
+                            self.method_struct_formal_type(&port.data_type, Some(handle))
+                    {
+                        let mut leaves = Vec::new();
+                        self.struct_formal_scalar_leaves(&port.name.name, &su, 0, &mut leaves);
+                        let keys: HashSet<String> = leaves.iter().map(|l| l.0.clone()).collect();
+                        let rest = crate::compiler::struct_formal_leaves::rewrite(
+                            body,
+                            &port.name.name,
+                            &keys,
+                            &HashSet::default(),
+                        )
+                        .map(|(r, _)| r)
+                        .filter(|r| {
+                            let mut scan = crate::compiler::fb_scan::FbScan::new(None);
+                            for st in r {
+                                scan.stmt(st);
+                            }
+                            !scan.names.iter().any(|(n, _)| *n == port.name.name)
+                                && !scan.decls.iter().any(|d| *d == port.name.name)
+                        });
+                        if rest.is_none() {
+                            trace_decline("formal_struct_use");
+                            self.compiled_method_skip.insert((cid, mid, spec_id));
+                            return None;
+                        }
+                        let first = frame_leaves.len();
+                        frame_formals.insert(port.name.name.clone());
+                        frame_leaves.extend(leaves);
+                        writeback_leaves.extend(first..frame_leaves.len());
+                        formals.push((port.name.name.clone(), 0));
+                        continue;
+                    }
+                    if !is_type_param_formal
+                        && (!cname.starts_with("__free_fn__") || automatic_fn)
                         && let Some(su) =
                             self.method_struct_formal_type(&port.data_type, Some(handle))
                     {
@@ -3038,7 +3111,7 @@ impl Simulator {
             // Leave ambiguous integral results to the activation frame. A
             // fixed two-state conversion could erase its four-state default.
             if !is_class_result && !is_string_result && !is_collection_result
-                && !is_real_result && !is_type_param_result
+                && !is_real_result && !is_type_param_result && !is_struct_result
                 && matches!(&_f.return_type, DataType::TypeReference { .. })
             {
                 let pkg = cname.strip_prefix("__free_fn__");
@@ -3061,6 +3134,7 @@ impl Simulator {
             // never param-resolved either.
             let param_able_result = !is_class_result
                 && !is_string_result
+                && !is_struct_result
                 && !is_void_result
                 && !is_collection_result
                 && !is_real_result
@@ -3070,6 +3144,8 @@ impl Simulator {
                 )
                 && !Self::packed_dims_are_literal(&_f.return_type);
             let pre = std::rc::Rc::new(super::bytecode::PreboundCompiledMethod {
+                struct_body: struct_body.clone(),
+                writeback_leaves: std::rc::Rc::new(writeback_leaves),
                 frame_array_formals: std::rc::Rc::new(frame_array_formals),
                 formal_widths: std::rc::Rc::new(formals.iter().map(|f| f.1).collect()),
                 class_formals: std::rc::Rc::new(class_formals),
@@ -4482,6 +4558,11 @@ impl Simulator {
                         }
                     });
                     compiler.set_method_formal_types(ports);
+                    // §7.2, §13.4.1: unpacked-struct locals and result.
+                    if let Some(sb) = &pre.struct_body {
+                        compiler.method_result_leaves = sb.result_leaves.clone();
+                        compiler.struct_leaf_vars = sb.struct_vars.clone();
+                    }
                     // §6.21, §13.5: a free function keeps its array locals and
                     // the plan's array formals in frame arrays.
                     if cname.starts_with("__free_fn__")
@@ -4753,6 +4834,8 @@ impl Simulator {
                     // read struct leaf spelled as its frame key. A rewrite
                     // that fails leaves `t.a` as written, which the
                     // compiler declines (`frame_formal_read`).
+                    let body: &[crate::ast::stmt::Statement] =
+                        pre.struct_body.as_ref().map_or(body, |p| p.body.as_slice());
                     let leaf_body = (!pre.frame_leaves.is_empty()).then(|| {
                         let mut cur = body.to_vec();
                         for formal in pre.frame_formals.iter() {
@@ -4952,10 +5035,21 @@ impl Simulator {
         // §13.5.2: the struct leaves the body reads, from the frame entries
         // the binder filled; a call whose entries do not match the plan runs
         // on the interpreter.
+        // §13.4.1: an unpacked-struct result's leaves start at the frame's
+        // result leaves, which the binder seeded.
+        let result_leaf_seeds: Vec<Value> = match &pre.struct_body {
+            Some(sb) if !sb.result_leaves.is_empty() => {
+                match self.frame_leaf_seeds(&sb.result_leaves) {
+                    Some(v) => v,
+                    None => return None,
+                }
+            }
+            _ => Vec::new(),
+        };
         let leaf_seeds = if pre.frame_leaves.is_empty() {
             Vec::new()
         } else {
-            match self.frame_leaf_seeds(&pre.frame_leaves) {
+            match self.frame_leaf_seeds_wb(&pre.frame_leaves, &pre.writeback_leaves) {
                 Some(seeds) => seeds,
                 None => {
                     if method_trace_enabled() {
@@ -5025,9 +5119,15 @@ impl Simulator {
         }
         // The leaf registers follow the formals (`compile_class_method`).
         let leaf_base = this_reg as usize + 1 + ports.len();
+        let result_leaf_base = leaf_base + leaf_seeds.len();
         for (j, v) in leaf_seeds.into_iter().enumerate() {
             if leaf_base + j < block.num_regs as usize {
                 self.vm_regs[leaf_base + j] = v;
+            }
+        }
+        for (j, v) in result_leaf_seeds.into_iter().enumerate() {
+            if result_leaf_base + j < block.num_regs as usize {
+                self.vm_regs[result_leaf_base + j] = v;
             }
         }
         // Step 9e: seed a void/ctor result cell with the frame's implicit
@@ -5215,11 +5315,54 @@ impl Simulator {
         if let Some(prev) = _prev_comp {
             CUR_METHOD_COMPILED.store(prev, Ordering::Relaxed);
         }
-        let result = self
+        let mut result = self
             .vm_regs
             .get(result_reg as usize)
             .cloned()
             .unwrap_or_else(|| Value::zero(32));
+        // §13.5.2: the leaves of output, inout and ref struct formals go back
+        // to the frame, which the epilogue copies to the actuals.
+        if !pre.writeback_leaves.is_empty() {
+            let leaf_base = this_reg as usize + 1 + ports.len();
+            let vals: Vec<(String, Value)> = pre
+                .writeback_leaves
+                .iter()
+                .filter_map(|&i| {
+                    let key = pre.frame_leaves.get(i)?.0.clone();
+                    Some((key, self.vm_regs.get(leaf_base + i)?.clone()))
+                })
+                .collect();
+            if let Some(fr) = self.local_stack.last_mut() {
+                let fr = fr.make_mut();
+                for (k, v) in vals {
+                    fr.insert(k, v);
+                }
+            }
+        }
+        // §13.4.1: write the result leaves to the frame and pack them as the
+        // interpreter's epilogue packs an unpacked-struct result.
+        if let Some(sb) = pre.struct_body.as_ref().filter(|sb| !sb.result_leaves.is_empty()) {
+            let leaf_base = this_reg as usize + 1 + ports.len() + pre.frame_leaves.len();
+            let vals: Vec<(String, Value)> = sb
+                .result_leaves
+                .iter()
+                .enumerate()
+                .filter_map(|(j, (k, _))| {
+                    self.vm_regs.get(leaf_base + j).map(|v| (k.clone(), v.clone()))
+                })
+                .collect();
+            if let Some(fr) = self.local_stack.last_mut() {
+                let fr = fr.make_mut();
+                for (k, v) in vals {
+                    fr.insert(k, v);
+                }
+            }
+            if let Some(su) = self.unpacked_struct_of(&pre.return_type) {
+                result = self
+                    .pack_unpacked_struct(&pre.fn_ret_name, &su)
+                    .unwrap_or_else(|| Value::new(32));
+            }
+        }
         // class-perf row 2: copy non-INPUT formal registers back into the
         // bound locals frame BEFORE restoring the caller's register file,
         // so the interpreter's epilogue write-back (output_bindings snapshot
@@ -5376,6 +5519,7 @@ impl Simulator {
             || (spec_id == 0 && pre.returns_type_param)
             || !pre.frame_formals.is_empty()
             || !pre.frame_array_formals.is_empty()
+            || pre.struct_body.as_ref().is_some_and(|b| !b.result_leaves.is_empty())
             || self.is_static_method(dclass, method)
         {
             never(self);
@@ -5689,7 +5833,9 @@ impl Simulator {
                 is_pure_leaf_insn(insn)
                     || matches!(insn, Insn::CallMethod(..) | Insn::CallScopedMethod(..))
             });
+        let real_formals_tmp: Box<[bool]> = Box::new([]);
         let entry = std::rc::Rc::new(FastCallEntry {
+            real_formals: real_formals_tmp.clone(),
             block,
             this_reg: rc_entry.this_reg,
             result_reg: rc_entry.result_reg,
@@ -5746,6 +5892,7 @@ impl Simulator {
         if !pre.writeback_formals.is_empty()
             || !pre.frame_formals.is_empty()
             || !pre.frame_array_formals.is_empty()
+            || pre.struct_body.as_ref().is_some_and(|b| !b.result_leaves.is_empty())
         {
             never(self);
             return None;
@@ -5803,12 +5950,15 @@ impl Simulator {
             never(self);
             return None;
         }
-        // §13.5: see `vm_fast_entry_for` — a `real` formal's conversion
-        // belongs to the interpreter's binder.
-        if fd.ports.iter().any(|p| Self::dt_is_plain_real(&p.data_type)) {
-            never(self);
-            return None;
-        }
+        // §13.5: a `real` formal converts an integral actual to real as the
+        // interpreter's binder does (`vm_try_direct_free_fn_call`).
+        let real_formals: Vec<bool> =
+            fd.ports.iter().map(|p| Self::dt_is_plain_real(&p.data_type)).collect();
+        let real_formals_tmp: Box<[bool]> = if real_formals.iter().any(|&r| r) {
+            real_formals.into()
+        } else {
+            Box::new([])
+        };
         use crate::ast::types::DataType as DT;
         let mut coerce: Vec<(Box<str>, u32, Option<bool>)> = Vec::with_capacity(fd.ports.len());
         for port in fd.ports.iter() {
@@ -5858,6 +6008,7 @@ impl Simulator {
             }
         };
         let entry = std::rc::Rc::new(FastCallEntry {
+            real_formals: real_formals_tmp.clone(),
             block,
             this_reg: rc_entry.this_reg,
             result_reg: rc_entry.result_reg,
@@ -5910,6 +6061,15 @@ impl Simulator {
             let Some(src) = self.vm_regs.get(arg_base + i) else {
                 return None;
             };
+            // §13.5: `fit_scalar_formal_seed` for a `real` formal.
+            if entry.real_formals.get(i).copied().unwrap_or(false) {
+                args.push(if src.is_real {
+                    src.clone()
+                } else {
+                    Value::from_f64(src.to_f64())
+                });
+                continue;
+            }
             if src.is_real {
                 return None;
             }
@@ -6035,6 +6195,7 @@ impl Simulator {
             || pre.is_collection_result
             || !pre.frame_formals.is_empty()
             || !pre.frame_array_formals.is_empty()
+            || pre.struct_body.as_ref().is_some_and(|b| !b.result_leaves.is_empty())
         {
             never(self);
             return None;
@@ -6078,7 +6239,9 @@ impl Simulator {
             never(self);
             return None;
         }
+        let real_formals_tmp: Box<[bool]> = Box::new([]);
         let entry = std::rc::Rc::new(FastCallEntry {
+            real_formals: real_formals_tmp.clone(),
             block,
             this_reg: rc_entry.this_reg,
             result_reg: rc_entry.result_reg,
@@ -7202,6 +7365,29 @@ impl Simulator {
     /// for a class handle the 32-bit known value a handle is (§6.15: null is
     /// 0). The registers then start bit-identical to what the interpreter
     /// would read.
+    /// `frame_leaf_seeds`, taking the leaves at `writeback` (those of an
+    /// output, inout or ref struct formal, §13.5.2) as the frame holds them:
+    /// an output member starts unwritten, as the binder seeded it.
+    fn frame_leaf_seeds_wb(
+        &self,
+        leaves: &[(String, super::bytecode::LocalKind)],
+        writeback: &[usize],
+    ) -> Option<Vec<Value>> {
+        if writeback.is_empty() {
+            return self.frame_leaf_seeds(leaves);
+        }
+        let frame = self.local_stack.last()?;
+        let mut out = Vec::with_capacity(leaves.len());
+        for (i, leaf) in leaves.iter().enumerate() {
+            if writeback.contains(&i) {
+                out.push(frame.get(leaf.0.as_str())?.clone());
+            } else {
+                out.push(self.frame_leaf_seeds(std::slice::from_ref(leaf))?.pop()?);
+            }
+        }
+        Some(out)
+    }
+
     fn frame_leaf_seeds(
         &self,
         leaves: &[(String, super::bytecode::LocalKind)],

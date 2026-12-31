@@ -514,7 +514,12 @@ impl Simulator {
     /// `frame_array_alias_ports`)? Its actual must name a dynamic array, and
     /// no other actual may have an effect that could change it before the
     /// body copies it in.
-    pub(super) fn frame_array_alias_actual_ok(&mut self, args: &[Expression], i: usize) -> bool {
+    pub(super) fn frame_array_alias_actual_ok(
+        &mut self,
+        args: &[Expression],
+        i: usize,
+        port: &crate::ast::decl::FunctionPort,
+    ) -> bool {
         let Some(actual) = args.get(i) else {
             return false;
         };
@@ -527,10 +532,40 @@ impl Simulator {
         if !args.iter().all(frame_arr_effect_free) {
             return false;
         }
-        match self.queue_actual_storage_in(actual, false) {
-            Some(key) => self.has_dynamic_array(&key),
-            None => false,
+        let Some(key) = self.queue_actual_storage_in(actual, false) else {
+            return false;
+        };
+        // The actual's elements must be the formal's own type: an alias
+        // reads them without the binder's conversion.
+        let Some(elem) = self.p_elem_type_ref(&key) else {
+            return false;
+        };
+        let fdt = &port.data_type;
+        let same_type = self.dt_is_real(fdt) == self.dt_is_real(&elem)
+            && (self.dt_is_real(fdt)
+                || (super::elaborate::resolve_type_width(
+                    fdt,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                ) == super::elaborate::resolve_type_width(
+                    &elem,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                ) && super::elaborate::is_type_signed(fdt)
+                    == super::elaborate::is_type_signed(&elem)));
+        if !same_type {
+            return false;
         }
+        if self.has_dynamic_array(&key) {
+            return true;
+        }
+        // §7.6: a fixed actual whose indices run 0 up to N-1 is the
+        // dynamic formal's elements in order, which a one-dimensional
+        // formal can alias.
+        port.dimensions.len() == 1
+            && !self.is_descending_array(&key)
+            && self.array_2d_opt(&key).is_none()
+            && self.array_bounds_opt(&key).is_some_and(|(lo, _, _)| lo == 0)
     }
 
     /// Record the alias-bindable input formals of a free function that has
@@ -668,6 +703,29 @@ fn frame_arr_effect_free(e: &Expression) -> bool {
     use crate::ast::expr::UnaryOp;
     match &e.kind {
         ExprKind::Number(_) | ExprKind::StringLiteral(_) | ExprKind::Null => true,
+        // §20.3, §20.8: time reads and math functions change nothing.
+        ExprKind::SystemCall(sc) => {
+            matches!(
+                sc.name.as_str(),
+                "$realtime"
+                    | "$time"
+                    | "$stime"
+                    | "$sqrt"
+                    | "$exp"
+                    | "$ln"
+                    | "$log10"
+                    | "$pow"
+                    | "$floor"
+                    | "$ceil"
+                    | "$abs"
+                    | "$rtoi"
+                    | "$itor"
+                    | "$realtobits"
+                    | "$bitstoreal"
+                    | "$signed"
+                    | "$unsigned"
+            ) && sc.args.iter().all(frame_arr_effect_free)
+        }
         ExprKind::Ident(h) => h
             .path
             .iter()

@@ -1052,6 +1052,35 @@ impl<'a> BytecodeCompiler<'a> {
                     self.method_ret_jumps.push(j);
                     return true;
                 }
+                // §13.4.1: an unpacked-struct result is returned in its leaves;
+                // a call returning one inlines once over the members.
+                if !self.method_result_leaves.is_empty() {
+                    if let Some(e) = e {
+                        let ExprKind::Call(call) = &e.kind else {
+                            self.bail("Return_struct_shape");
+                            return false;
+                        };
+                        let leaves: Vec<(String, String, LocalKind)> = self
+                            .method_result_leaves
+                            .iter()
+                            .map(|(k, kind)| {
+                                let m = k.split_once('.').map_or(k.as_str(), |(_, m)| m);
+                                (
+                                    m.to_string(),
+                                    crate::compiler::struct_formal_leaves::leaf_local_name(k),
+                                    *kind,
+                                )
+                            })
+                            .collect();
+                        if !self.compile_struct_call_into(&call.func, &call.args, &leaves) {
+                            return false;
+                        }
+                    }
+                    let j = self.insns.len();
+                    self.emit(Insn::Jump(0));
+                    self.method_ret_jumps.push(j);
+                    return true;
+                }
                 if let Some(e) = e {
                     let Some(rv) = self.method_return_val_reg else {
                         self.bail("Return_value_in_void");
@@ -1263,6 +1292,11 @@ impl<'a> BytecodeCompiler<'a> {
             StatementKind::BlockingAssign { lvalue, rvalue } => {
                 // §7.4, §7.5.1: an element store or `new[n]` of a frame array.
                 if let Some(done) = self.compile_frame_array_assign(lvalue, rvalue) {
+                    return done;
+                }
+                // §7.2: a whole unpacked-struct variable kept in leaf locals,
+                // assigned from a call returning that struct.
+                if let Some(done) = self.compile_struct_var_assign(lvalue, rvalue) {
                     return done;
                 }
                 // §25.9: the interpreter binds a virtual interface; a compiled

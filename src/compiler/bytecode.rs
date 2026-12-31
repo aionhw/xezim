@@ -392,6 +392,14 @@ pub(super) struct PreboundCompiledMethod {
     /// in frame arrays, as (port index, direction); frame-array slot `k`
     /// holds the `k`-th.
     pub frame_array_formals: std::rc::Rc<Vec<(usize, crate::ast::types::PortDirection)>>,
+    /// §7.2, §13.4.1: the body rewritten over leaf locals for unpacked-struct
+    /// locals and result (`struct_results.rs`), when it has any.
+    #[serde(skip)]
+    pub struct_body: Option<std::rc::Rc<super::simulator::struct_results::StructBodyPlan>>,
+    /// §13.5.2: indices into `frame_leaves` of the leaves of output, inout
+    /// and ref struct formals, written back to the frame at exit.
+    #[serde(default)]
+    pub writeback_leaves: std::rc::Rc<Vec<usize>>,
     /// Seed widths only — the block-cache key component; `Rc` so a call
     /// clones a refcount instead of rebuilding the `Vec`.
     pub formal_widths: std::rc::Rc<Vec<u32>>,
@@ -1416,6 +1424,12 @@ pub struct BytecodeCompiler<'a> {
     /// arrays, and these formals are frame arrays.
     pub allow_frame_arrays: bool,
     pub frame_array_formals: Vec<String>,
+    /// §13.4.1: the leaves (`<fn>.<member>`) and kinds of an unpacked-struct
+    /// result, held in registers after the frame leaves (`struct_results.rs`).
+    pub method_result_leaves: Vec<(String, LocalKind)>,
+    /// §7.2: the unpacked-struct variables of the body by name, as
+    /// (member, leaf local, kind) in member order.
+    pub struct_leaf_vars: Vec<(String, Vec<(String, String, LocalKind)>)>,
     /// class-perf row 3: bare names of LOCAL queue / dynamic-array
     /// declarations compiled in this method body (delegated to the
     /// interpreter via a StmtFallback of the declaration, so the per-call
@@ -1788,6 +1802,8 @@ impl<'a> BytecodeCompiler<'a> {
             frame_array_names: HashSet::default(),
             allow_frame_arrays: false,
             frame_array_formals: Vec::new(),
+            method_result_leaves: Vec::new(),
+            struct_leaf_vars: Vec::new(),
             local_coll_names: HashSet::default(),
             local_coll_strings: HashSet::default(),
             local_coll_elems: HashMap::default(),

@@ -21,6 +21,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   body never assigns binds to the actual without a copy. A package routine
   that diagonalizes a small matrix per call (`bench/calls/c2_array_args.sv`)
   runs about 30 times faster.
+- An automatic free function that returns an unpacked struct, keeps
+  unpacked-struct locals, or takes unpacked-struct formals of any direction
+  now runs as compiled code: each member is a register, a struct returned
+  from another function is inlined once over its members, and the result is
+  packed exactly as the interpreter packs it. A call from compiled code to a
+  function with `real` formals no longer goes through the interpreter's
+  argument binder, an input array argument that starts at index 0 binds
+  without a copy, and package bodies read the parameters of the packages
+  they import. A charge-pump and RC-filter co-simulation spends about 2.6
+  times fewer instructions in simulation.
 
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
