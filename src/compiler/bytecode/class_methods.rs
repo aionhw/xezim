@@ -389,6 +389,27 @@ impl<'a> BytecodeCompiler<'a> {
             }
             self.method_frame_leaves.push((key, kind));
         }
+        // §13.4.1: an unpacked-struct result's leaves follow the frame leaves
+        // (the runtime seeds them from the activation's result leaves and
+        // writes them back for the epilogue to pack).
+        let result_leaf_base = leaf_base + self.method_frame_leaves.len();
+        for (j, (key, kind)) in self.method_result_leaves.clone().into_iter().enumerate() {
+            let r = self.alloc_reg();
+            let name = crate::compiler::struct_formal_leaves::leaf_local_name(&key);
+            if r as usize != result_leaf_base + j || self.local_var_regs.contains_key(&name) {
+                self.bail("result_leaf_layout");
+                leaf_layout_ok = false;
+            }
+            let w = match kind {
+                LocalKind::Int { width, .. } => width,
+                _ => 0,
+            };
+            self.local_var_regs.insert(name.clone(), (r, w));
+            self.local_kinds.insert(r, kind);
+            if matches!(kind, LocalKind::Real) {
+                self.local_var_is_real.insert(name);
+            }
+        }
         // Step 6: class-typed LOCAL declarations the simulator pre-identified
         // (the compiler cannot see the class table). Stash the names so the
         // VarDecl arm treats them as handle locals.
@@ -459,7 +480,8 @@ impl<'a> BytecodeCompiler<'a> {
                 // pre=0, post=0). Leave the name unbound: an Ident("new")
                 // read then bails ident_lookup and the whole body falls to
                 // the AST interpreter, which allocates.
-                if rname != "new" {
+                // §13.4.1: an unpacked-struct result lives in its leaves.
+                if rname != "new" && self.method_result_leaves.is_empty() {
                     self.local_var_regs.insert(rname.to_string(), (r, rw));
                     if let Some(dt) = self.method_return_type {
                         self.note_local_decl_type(r, dt);
@@ -659,6 +681,23 @@ impl<'a> BytecodeCompiler<'a> {
         // every fall-through/`return` path executes it.
         for name in writeback_formals {
             if let Some(&(fr, _)) = self.local_var_regs.get(name) {
+                self.emit(Insn::Move(fr, fr));
+            }
+        }
+        // §13.4.1: the same marker for an unpacked-struct result's leaves,
+        // which the runtime reads after the block.
+        // An output, inout or ref struct formal's leaves are read the same way.
+        let frame_leaf_keys: Vec<String> =
+            self.method_frame_leaves.iter().map(|(k, _)| k.clone()).collect();
+        for key in frame_leaf_keys {
+            let name = crate::compiler::struct_formal_leaves::leaf_local_name(&key);
+            if let Some(&(fr, _)) = self.local_var_regs.get(&name) {
+                self.emit(Insn::Move(fr, fr));
+            }
+        }
+        for (key, _) in self.method_result_leaves.clone() {
+            let name = crate::compiler::struct_formal_leaves::leaf_local_name(&key);
+            if let Some(&(fr, _)) = self.local_var_regs.get(&name) {
                 self.emit(Insn::Move(fr, fr));
             }
         }

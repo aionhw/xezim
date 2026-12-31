@@ -397,7 +397,8 @@ thread_local! {}
 // 5f94: free functions keep array locals and array formals in frame arrays (§7.4, §7.5, §13.5).
 // 5f94: a method's own name hides a packed array of the module in its selects (§23.9).
 // 5f95: calls with a struct formal compile, and one reads 0 past a 2-state member (§13.5, §11.5.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f95;
+// 5f96: unpacked-struct results, locals and non-input formals of free functions (§7.2, §13.4.1, §13.5.2).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f96;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -1082,6 +1083,7 @@ mod file_io;
 mod formatting;
 mod functions;
 mod frame_arrays;
+pub(crate) mod struct_results;
 mod initialization;
 mod inline_constraints;
 mod inspection;
@@ -3944,6 +3946,16 @@ pub struct Simulator {
     /// formals) a compiled run with frame arrays has proven it copies in at
     /// entry and never writes; their binding needs no copy of its own
     /// (`frame_array_alias_ports`).
+    /// §13.5.1: the leaves of a struct actual at one call site, by the
+    /// actual's address and span, with member reads spelled as dotted names
+    /// whose resolution caches survive from call to call
+    /// (`struct_formal_leaves_cached`).
+    #[serde(skip)]
+    struct_leaf_cache: HashMap<(usize, u32, u32, u64), (String, usize, std::rc::Rc<Vec<(String, Expression, u32, bool)>>)>,
+    /// §13.4.1: the result-leaf seeds of a function returning an unpacked
+    /// struct, by name and declaration offset (`struct_return_leaf_seeds`).
+    #[serde(skip)]
+    struct_ret_seed_cache: HashMap<(String, usize), std::rc::Rc<Vec<(String, Value)>>>,
     #[serde(skip)]
     frame_array_input_alias: HashMap<String, Vec<(usize, std::rc::Rc<[usize]>)>>,
     /// Spare register files for the combinational and continuous-assignment

@@ -168,6 +168,7 @@ impl Simulator {
         fd: &FunctionDeclaration,
         args: &[Expression],
     ) -> Value {
+
         // §6.21 / §13.4.2: a function's locals take ITS lifetime, not the
         // calling task's. A static function called from an automatic task
         // shares its locals across calls, so the caller's per-invocation
@@ -346,7 +347,7 @@ impl Simulator {
                 // without a copy of its own (`frame_array_alias_ports`).
                 let bind_dir = if arg_supplied(i)
                     && alias_ports.as_deref().is_some_and(|p| p.contains(&i))
-                    && self.frame_array_alias_actual_ok(args, i)
+                    && self.frame_array_alias_actual_ok(args, i, port)
                 {
                     PortDirection::Ref
                 } else {
@@ -732,7 +733,19 @@ impl Simulator {
         // live in the frame under `<fn>.<member>`, like any other local.
         self.register_formal_type_metadata(&ret_name, &fd.return_type, true);
         if let Some(su) = self.unpacked_struct_of(&fd.return_type) {
-            for (k, seed) in self.struct_return_leaf_seeds(&ret_name, &su) {
+            // The seeds depend only on the declared type (cached per body).
+            let seed_key = (ret_name.clone(), fd.span.start as usize);
+            let seeds = match self.struct_ret_seed_cache.get(&seed_key) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = std::rc::Rc::new(self.struct_return_leaf_seeds(&ret_name, &su));
+                    if self.module.functions.contains_key(&ret_name) {
+                        self.struct_ret_seed_cache.insert(seed_key, s.clone());
+                    }
+                    s
+                }
+            };
+            for (k, seed) in seeds.iter().cloned() {
                 locals.insert(k, seed);
             }
         }

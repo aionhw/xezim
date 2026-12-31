@@ -136,6 +136,7 @@ mod block_array_two_state_elements;
 mod real_subroutines_compiled;
 mod impure_inline_in_casts;
 mod frame_array_calls;
+mod struct_calls;
 mod impure_inline_shadow_locals;
 mod module_helper_compile;
 mod interpreted_statement_probes;

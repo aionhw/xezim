@@ -6560,6 +6560,8 @@ impl Simulator {
             foreach_arena: Vec::new(),
             frame_arrays: Vec::new(),
             frame_array_input_alias: HashMap::default(),
+            struct_leaf_cache: HashMap::default(),
+            struct_ret_seed_cache: HashMap::default(),
             vm_regs_pool: Vec::new(),
             clock_generators: Vec::new(),
             clock_gen_src: Vec::new(),

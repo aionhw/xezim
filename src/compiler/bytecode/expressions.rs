@@ -707,17 +707,60 @@ impl<'a> BytecodeCompiler<'a> {
                         // §26.3: a parameter of the declaring package is immutable.
                         // Use only its qualified entry. A bare parameter lookup can
                         // take a namesake in the module or another package.
+                        // §26.3: inside an inlined package callee, its own package.
+                        let scope_pkg: Option<String> = if self.inlining_stack.is_empty() {
+                            self.method_pkg.as_ref().map(|(p, _)| p.clone())
+                        } else {
+                            self.inline_pkg_stack.last().cloned().flatten()
+                        };
                         if self.free_function_mode
-                            && self.inlining_stack.is_empty()
+                            && (self.inlining_stack.is_empty()
+                                || !self.local_var_regs.contains_key(bare))
                             && hier.path[0].selects.is_empty()
-                            && !self.method_bound_names.contains(bare)
-                            && let Some((pkg, params)) = &self.method_pkg
+                            && !(self.inlining_stack.is_empty()
+                                && self.method_bound_names.contains(bare))
+                            && let Some(pkg) = scope_pkg.as_deref()
+                            && let Some((_, params)) = &self.method_pkg
                             && let Some(value) = params.get(&format!("{pkg}::{bare}"))
                         {
                             let value = value.clone();
                             let r = self.alloc_reg();
                             self.emit(Insn::LoadConst(r, Box::new(value)));
                             return Some(r);
+                        }
+                        // §26.3: a parameter the declaring package imports, when
+                        // exactly one of its imports supplies the name.
+                        if self.free_function_mode
+                            && (self.inlining_stack.is_empty()
+                                || !self.local_var_regs.contains_key(bare))
+                            && hier.path[0].selects.is_empty()
+                            && !(self.inlining_stack.is_empty()
+                                && self.method_bound_names.contains(bare))
+                            && let Some(pkg) = scope_pkg.as_deref()
+                            && let Some((_, params)) = &self.method_pkg
+                            && let Some(imports) =
+                                self.method_pkg_imports.and_then(|all| all.get(pkg))
+                            && !self.method_admission.as_ref().is_some_and(|facts| {
+                                facts.package_cells.contains_key(&format!("{pkg}::{bare}"))
+                            })
+                        {
+                            let mut found: Option<&Value> = None;
+                            let mut ambiguous = false;
+                            for (ipkg, item) in imports {
+                                if item.as_deref().is_some_and(|i| i != bare) {
+                                    continue;
+                                }
+                                if let Some(v) = params.get(&format!("{ipkg}::{bare}")) {
+                                    ambiguous |= found.is_some();
+                                    found = Some(v);
+                                }
+                            }
+                            if let (Some(value), false) = (found, ambiguous) {
+                                let value = value.clone();
+                                let r = self.alloc_reg();
+                                self.emit(Insn::LoadConst(r, Box::new(value)));
+                                return Some(r);
+                            }
                         }
                         // class-perf free-function tier: a free (package/
                         // module-scope) function frame has NO class scope —
