@@ -4192,7 +4192,7 @@ impl<'a> BytecodeCompiler<'a> {
                 dims.push((w as i64 - 1, 0));
             }
         } else if let Some(ref k) = key_opt
-            && let Some(pdims) = self.packed_full_dims.and_then(|m| m.get(k.as_str()))
+            && let Some(pdims) = self.packed_full_dims_for(h).and_then(|m| m.get(k.as_str()))
         {
             dims.extend_from_slice(pdims);
         }

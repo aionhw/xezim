@@ -395,6 +395,7 @@ thread_local! {}
 // 5f92: unpacked struct arguments keep their member bindings across calls (§13.5.1).
 // 5f93: scoped packed selects retain their element width in methods (§7.4.1).
 // 5f94: free functions keep array locals and array formals in frame arrays (§7.4, §7.5, §13.5).
+// 5f94: a method's own name hides a packed array of the module in its selects (§23.9).
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f94;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
