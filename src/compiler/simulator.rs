@@ -2332,6 +2332,13 @@ pub struct Simulator {
     /// (#1149) Whether the `u32::MAX` marker (an entry with no resolvable
     /// read) is in `deferred_proc_entries`.
     deferred_proc_unres: bool,
+    /// Counts the times `deferred_proc_entries` was drained or rebuilt.
+    deferred_proc_gen: u64,
+    /// Per comb entry, the `deferred_proc_gen` in which all its reads were
+    /// listed: until the next drain, listing them again changes nothing.
+    deferred_entry_gen: Vec<u64>,
+    /// Reads visited to list them (`Simulator::deferred_read_visits`).
+    deferred_read_visits: u64,
     /// The buffer of a deferring settle's changed signals: the ones its
     /// process wrote (the dirty seeds), then the outputs its eager entries
     /// changed. A deferred `always` entry lists these, not every signal it
