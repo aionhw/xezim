@@ -8,6 +8,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Clocking blocks reached hierarchically (§14.3).** A clocking event
+  naming its clock by hierarchical reference (`@(posedge top.clk)`)
+  now resolves to that clock instead of returning at time 0, and a
+  property declared in a clocking block asserted through the block
+  (`b1.sb.p1` through a modport) now resolves to its declaration
+  instead of failing every cycle.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

@@ -497,7 +497,20 @@ impl Simulator {
         // declares is keyed by its path (`u.s`, `g[1].s`).
         let mut path = String::new();
         Self::sva_path_text(module, e, &mut path)?;
-        decls.contains_key(path.as_str()).then_some(path)
+        if decls.contains_key(path.as_str()) {
+            return Some(path);
+        }
+        // §14.3: a sequence or property declared in a clocking block is
+        // keyed under the block (`bus.sb::p1`); a hierarchical reference
+        // through the block (`bus.sb.p1`, or `b1.sb.p1` through a modport
+        // that exposes the block, §25.5.4) replaces the last dot.
+        if let Some((scope, leaf)) = path.rsplit_once('.') {
+            let q = format!("{scope}::{leaf}");
+            if decls.contains_key(&q) {
+                return Some(q);
+            }
+        }
+        None
     }
 
     /// `e` as the hierarchical name of a declaration, its selects constant.
