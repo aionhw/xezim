@@ -39,6 +39,7 @@ mod assign_wake_order;
 mod assoc_bracket_keys;
 mod audit_ports_disable_drivers;
 mod bare_clocking_event;
+mod clocking_hierarchical_refs;
 mod bit_sensitivity;
 mod block_local_decl_ast_fallback;
 mod blocking_loop_break_continue;
