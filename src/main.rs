@@ -4590,7 +4590,7 @@ suppressed but the explicit SDF annotation still applies."
                 let lint = xezim::should_fail_lint::lint_should_fail(&dv, &elab);
                 if !lint.is_empty() {
                     for e in &lint {
-                        eprintln!("error: {}", e);
+                        report_fatal_error(e);
                     }
                     std::process::exit(1);
                 }
@@ -4856,17 +4856,40 @@ fn report_parse_diagnostics(
 /// Print a fatal parse/elaboration error. A message that is already a
 /// located diagnostic (`file:line:col: error: ...`, or a "Parse errors in"
 /// block of them) stands on its own; anything else gets the generic prefix.
+/// A multi-message error (multiple lint violations joined with newlines) is
+/// judged message by message, so an already-located diagnostic (and its
+/// indented source-context lines) keeps its `file:line:col:` prefix instead
+/// of being wrapped as `Simulation error:`.
 fn report_fatal_error(e: &str) {
     let first = e.lines().next().unwrap_or("");
-    let located = first.starts_with("In file included from")
+    // Whole-block diagnostics: the leading marker names the format; every line
+    // is already part of one located report and must print verbatim.
+    if first.starts_with("In file included from")
         || first.starts_with("Parse errors in")
         || first.starts_with("Strict check failed in")
         || first.starts_with("Preprocessing failed in")
-        || first.contains(": error: ");
-    if located {
+    {
         eprintln!("{}", e);
-    } else {
-        eprintln!("Simulation error: {}", e);
+        return;
+    }
+    let lines: Vec<&str> = e.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        // A located diagnostic starts a verbatim block (header + the indented
+        // `N | source` / `| ^~~` context lines that follow it).
+        if line.contains(": error: ") || line.contains(": warning: ") {
+            eprintln!("{}", line);
+            i += 1;
+            // Consume continuation (indented or blank) lines verbatim.
+            while i < lines.len() && (lines[i].is_empty() || lines[i].starts_with(char::is_whitespace)) {
+                eprintln!("{}", lines[i]);
+                i += 1;
+            }
+        } else {
+            eprintln!("Simulation error: {}", line);
+            i += 1;
+        }
     }
 }
 
