@@ -2209,6 +2209,26 @@ fn check_class(
                         c.name.name
                     ));
                 }
+                if let DataType::IntegerVector { dimensions, .. }
+                | DataType::TypeReference { dimensions, .. } = &p.data_type
+                {
+                    let mut uses_super = false;
+                    for d in dimensions {
+                        if let xezim_core::ast::types::PackedDimension::Range { left, right, .. } =
+                            d
+                        {
+                            for_each_expr(left, &mut |x| uses_super |= expr_is_super(x));
+                            for_each_expr(right, &mut |x| uses_super |= expr_is_super(x));
+                        }
+                    }
+                    if uses_super {
+                        errs.push(format!(
+                            "class '{}': 'super' cannot be used in a property's packed dimension \
+                             (IEEE 1800-2023 §8.5, §8.15)",
+                            c.name.name
+                        ));
+                    }
+                }
             }
             ClassItem::Method(m) => {
                 check_dup_qualifiers(&c.name.name, &m.qualifiers, errs);
@@ -2239,12 +2259,23 @@ fn check_class(
                         c.name.name
                     ));
                 }
-                let (mname, specifier) = match &m.kind {
+                let (mname, specifier, lifetime) = match &m.kind {
                     ClassMethodKind::Function(f)
                     | ClassMethodKind::PureVirtual(f)
-                    | ClassMethodKind::Extern(f) => (f.name.name.name.as_str(), f.specifier),
-                    ClassMethodKind::Task(t) => (t.name.name.name.as_str(), t.specifier),
+                    | ClassMethodKind::Extern(f) => {
+                        (f.name.name.name.as_str(), f.specifier, f.lifetime)
+                    }
+                    ClassMethodKind::Task(t) => (t.name.name.name.as_str(), t.specifier, t.lifetime),
                 };
+                if matches!(m.kind, ClassMethodKind::Function(_))
+                    && matches!(lifetime, Some(xezim_core::ast::types::Lifetime::Static))
+                {
+                    errs.push(format!(
+                        "class '{}': method '{}' cannot have 'static' lifetime \
+                         (IEEE 1800-2023 §8.6)",
+                        c.name.name, mname
+                    ));
+                }
                 let is_virt = m.qualifiers.contains(&ClassQualifier::Virtual);
                 if let Some(spec) = specifier {
                     // §8.20 / §8.20.5: `:final` never requires `virtual` nor
@@ -2336,6 +2367,31 @@ fn check_class(
                             c.name.name
                         ));
                     }
+                }
+                let mut bad_super_super = false;
+                for st in items {
+                    for_each_stmt_expr(st, &mut |e| {
+                        for_each_expr(e, &mut |x| {
+                            if let ExprKind::MemberAccess(ma) = &x.kind
+                                && ma.member.name == "super"
+                                && expr_is_super(&ma.expr)
+                            {
+                                bad_super_super = true;
+                            } else if let ExprKind::Ident(h) = &x.kind
+                                && h.path.len() >= 2
+                                && h.path[0].name.name == "super"
+                                && h.path[1].name.name == "super"
+                            {
+                                bad_super_super = true;
+                            }
+                        });
+                    });
+                }
+                if bad_super_super {
+                    errs.push(format!(
+                        "class '{}': 'super.super' is illegal (IEEE 1800-2023 §8.15)",
+                        c.name.name
+                    ));
                 }
                 if !is_ctor {
                     let mut bad_super_new = false;
@@ -2463,6 +2519,18 @@ fn check_class(
             // value (`return expr;`) is illegal and rejected by the reference
             // simulator.
             if is_new {
+                if m.qualifiers.contains(&ClassQualifier::Static) {
+                    errs.push(format!(
+                        "class '{}': constructor 'new' cannot be 'static' (IEEE 1800-2023 §8.7)",
+                        c.name.name
+                    ));
+                }
+                if m.qualifiers.contains(&ClassQualifier::Virtual) {
+                    errs.push(format!(
+                        "class '{}': constructor 'new' cannot be 'virtual' (IEEE 1800-2023 §8.7)",
+                        c.name.name
+                    ));
+                }
                 match &m.kind {
                     ClassMethodKind::Task(_) => errs.push(format!(
                         "class '{}': a constructor cannot be a task (LRM 1800-2017 §8.7)",
@@ -2477,16 +2545,32 @@ fn check_class(
                             ));
                         }
                         let mut returns_val = false;
+                        let mut has_timing = false;
                         for st in &f.items {
                             for_each_stmt(st, &mut |s| {
                                 if matches!(s.kind, StatementKind::Return(Some(_))) {
                                     returns_val = true;
+                                }
+                                if matches!(
+                                    s.kind,
+                                    StatementKind::TimingControl { .. }
+                                        | StatementKind::Wait { .. }
+                                        | StatementKind::WaitFork { .. }
+                                ) {
+                                    has_timing = true;
                                 }
                             });
                         }
                         if returns_val {
                             errs.push(format!(
                                 "class '{}': a constructor cannot return a value \
+                                 (IEEE 1800-2023 §8.7)",
+                                c.name.name
+                            ));
+                        }
+                        if has_timing {
+                            errs.push(format!(
+                                "class '{}': a constructor cannot contain timing controls \
                                  (IEEE 1800-2023 §8.7)",
                                 c.name.name
                             ));
