@@ -1218,28 +1218,20 @@ impl Simulator {
         let names = self.instance_value_param_names(decl_class);
         let values: Vec<Option<&Value>> =
             names.iter().map(|n| inst.get_unslotted_prop(n)).collect();
-        // §8.25: a range that reads a TYPE parameter (`[$bits(TD)-1:0]`) must
-        // be sized per object by the concrete type the specialization selects,
-        // so fold those widths into BOTH the cache key (a `half_t`-sized
-        // property must not cache as its `byte` default) and the resolution
-        // env (mirroring `resolve_prop_packed_width`'s overlay).
-        let type_widths = self.instance_type_param_widths(handle);
-        if values.iter().all(Option::is_none) && type_widths.is_empty() {
+        // §8.25: a TYPE parameter enters the same way, bound to a value whose
+        // width is the concrete type this object's specialization selects —
+        // `$bits(TD)` then folds against the binding (mirroring
+        // `resolve_prop_packed_width`'s overlay).
+        let type_param_widths = self.instance_type_param_widths(handle);
+        if values.iter().all(Option::is_none) && type_param_widths.is_empty() {
             return None;
         }
-        // Owned view used both as the cache key (hash + row match) and the
-        // stored `params`: value params, then the type-param widths.
-        let owned: Vec<Option<Value>> = {
-            let mut v: Vec<Option<Value>> =
-                values.iter().map(|o| o.cloned()).collect();
-            for (_, w) in &type_widths {
-                v.push(Some(Value::from_u64(u64::from(*w), *w)));
-            }
-            v
-        };
         let key = {
             let cache = self.spec_prop_width_cache.borrow();
-            let key = std::hash::BuildHasher::hash_one(cache.hasher(), (decl_class, prop, &owned));
+            let key = std::hash::BuildHasher::hash_one(
+                cache.hasher(),
+                (decl_class, prop, &values, &type_param_widths),
+            );
             let hit = cache.get(&key).and_then(|rows| {
                 rows.iter().find(|row| {
                     row.class == decl_class
@@ -1248,7 +1240,8 @@ impl Simulator {
                             .params
                             .iter()
                             .map(Option::as_ref)
-                            .eq(owned.iter().map(Option::as_ref))
+                            .eq(values.iter().copied())
+                        && row.type_param_widths == type_param_widths
                 })
             });
             if let Some(row) = hit {
@@ -1261,7 +1254,7 @@ impl Simulator {
             .zip(&values)
             .filter_map(|(n, v)| Some((n.clone(), (*v)?.clone())))
             .collect();
-        for (tp, w) in &type_widths {
+        for (tp, w) in &type_param_widths {
             params.insert(tp.clone(), Value::from_u64(u64::from(*w), *w));
         }
         // The instance carries only the CLASS parameters. A range that also
@@ -1305,7 +1298,8 @@ impl Simulator {
             .push(SpecPropWidth {
                 class: decl_class.to_string(),
                 prop: prop.to_string(),
-                params: owned,
+                params: values.into_iter().map(Option::<&Value>::cloned).collect(),
+                type_param_widths,
                 width: out,
             });
         out

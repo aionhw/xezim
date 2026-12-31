@@ -14,10 +14,7 @@
 //! and CVA6 booted from address 0.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 #[test]
 fn struct_config_function_sizes_child_ports() {

@@ -12,6 +12,11 @@ per release are in the [release notes](../NOTES.md).
   back-annotation (`--sdf`).
 * Classes, constrained randomization, covergroups and concurrent assertions
   (SVA).
+* **Parameterized classes and aggregates** (§7.2, §8.13, §8.25, §13.5.1).
+  A module type parameter can supply a class base. Nested function and method
+  calls preserve unpacked struct fields, including when the formal type is
+  a class type parameter. [Scoped packed reads](user-guide.md#scoped-packed-reads)
+  respect each variable's declared bounds.
 * **Event-control `iff` guards** (§9.4.2.3) — `@(posedge clk iff rst_n)` is
   honoured in both procedural `@` waits and edge-sensitive `always` blocks: the
   process resumes only on an edge where the guard holds.

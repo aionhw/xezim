@@ -14,10 +14,7 @@
 //! active specialization (non-parameterized classes keep bare storage).
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 /// `static T m_q[$]` in `uvmq#(type T)`: push_back/size must be
 /// per-specialization. Two specs get independent element counts.

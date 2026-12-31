@@ -6,10 +6,7 @@
 //! (GitHub issue #109). Reference-validated.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 /// Two enums share the values 0/1/2; the key must use its own.
 #[test]

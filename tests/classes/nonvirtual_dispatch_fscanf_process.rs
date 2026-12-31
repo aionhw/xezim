@@ -27,9 +27,7 @@ fn u(sim: &xezim::compiler::Simulator, n: &str) -> u64 {
         .unwrap_or_else(|| panic!("{} not u64-able (x/z?)", n))
 }
 
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 /// Non-virtual binds by declared type; virtual (explicit or inherited-implicit)
 /// binds by runtime type.

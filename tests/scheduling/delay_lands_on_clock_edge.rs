@@ -12,16 +12,7 @@
 //! verified, for both the recognized clock-gen shape and a plain
 //! wheel-scheduled `forever #5` toggle.
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn task_final_delay_landing_on_posedge_is_caught() {

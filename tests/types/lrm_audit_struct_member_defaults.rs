@@ -9,14 +9,7 @@
 //! associative array's closing brace.
 
 use xezim::simulate;
-
-fn t_lines(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output
-        .iter()
-        .map(|o| o.message.trim_end().to_string())
-        .filter(|l| l.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged_messages as t_lines;
 
 #[test]
 fn two_state_members_start_at_zero() {

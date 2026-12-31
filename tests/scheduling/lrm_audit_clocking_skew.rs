@@ -6,14 +6,7 @@
 //! output skew after it was lost. Expected values come from the reference
 //! simulator.
 use xezim::simulate;
-
-fn t_lines(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output
-        .iter()
-        .map(|o| o.message.trim_end().to_string())
-        .filter(|l| l.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged_messages as t_lines;
 
 /// The audit repro (§14.4 / §14.13): `cb.d` after `@(cb)` is the pre-edge
 /// sample, and `default output #2` drives 2 units after the edge.

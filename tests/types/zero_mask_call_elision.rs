@@ -16,16 +16,7 @@
 //! The impure case below is the one that matters — a wrong answer there is a
 //! silently skipped side effect, which is far worse than a slow simulation.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 const SRC: &str = r#"
 module top;

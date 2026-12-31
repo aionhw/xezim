@@ -30,10 +30,7 @@
 //! and that a non-blocking task keeps the synchronous path in both forms.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 /// The minimal reproducer: a free task whose body is just `#10`, called
 /// without parentheses. The caller must block for 10 time units.

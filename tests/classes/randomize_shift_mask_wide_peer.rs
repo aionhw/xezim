@@ -5,12 +5,7 @@
 //! reach. Forcing the rand scalar directly (shift: uniform in
 //! `[c<<k, c<<k + 2^k)`, mask: OR random bits into the holes) covers any
 //! width, including a >64-bit constrained target. Reference-verified.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 const SRC: &str = r#"
 module top;

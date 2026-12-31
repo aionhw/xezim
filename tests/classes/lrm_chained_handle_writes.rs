@@ -2,17 +2,7 @@
 //!
 //! Expected lines come from the reference simulator.
 
-use xezim::simulate;
-
-fn t_lines(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .filter(|m| m.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged as t_lines;
 
 const CHAIN: &str = r#"
 // top: t8_15

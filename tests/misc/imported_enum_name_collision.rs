@@ -6,10 +6,7 @@
 //! the ADD arm never fired, so every ALU result was 0.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn each_module_reads_the_enum_constant_it_imports() {

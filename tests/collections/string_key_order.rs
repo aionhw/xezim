@@ -1,18 +1,7 @@
 //! §7.8.2: string indices are ordered lexicographically, also when every key
 //! looks like a number. Such an array was ordered numerically and `first()`
 //! wrote the key's integer value into its string argument (#781).
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn numeric_looking_string_keys_order_lexicographically() {

@@ -2,14 +2,7 @@
 //! the value of the expression, also when it reads properties of an object, a
 //! virtual interface or a signal of an instance.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// An operator, a bit, a struct member and an element of class properties.
 #[test]

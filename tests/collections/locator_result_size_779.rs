@@ -1,18 +1,7 @@
 //! §7.12.1, §7.10.2: a locator method returns a queue, so `size()` applies
 //! to its result. `q.find_index with (item > 2).size()` read 0: the call
 //! reached the scalar locator fallback instead of the locator (#779).
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn size_of_a_locator_result() {

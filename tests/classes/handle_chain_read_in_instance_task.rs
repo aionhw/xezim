@@ -3,12 +3,7 @@
 //! chain from a top-level task, from an initial block of the instance, or
 //! split into two steps (`r2 = w.r; r2.c`) was fine. The mailbox-delivered
 //! wake object of a UVM-style BFM host is exactly this shape.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn handle_chain_reads_through_a_task_local_in_a_sub_instance() {

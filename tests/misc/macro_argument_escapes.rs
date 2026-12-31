@@ -1,14 +1,7 @@
 //! IEEE 1800-2023 §5.9, §22.5.1: a string literal in a macro argument ends at
 //! its closing quote, also after an escaped backslash.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// One, two and an escaped quote after a backslash, before and after another
 /// argument.

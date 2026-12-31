@@ -4,12 +4,7 @@
 //! (`logic [3:0][1:0] sram_renA`): the compiler's element-width lookup fell
 //! back to the bare leaf name, which the elaborator keys per module. Bits 2
 //! and 3 of the member then read x while bit 0 happened to read 0.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 const DESIGN: &str = r#"
 module rdbuf_mem;

@@ -4,12 +4,7 @@
 //! rewritten node until the stack overflowed. Whole-value, element and
 //! part-select reads and writes through such a formal, from a module task
 //! and from a task of a bound instance.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn ref_formal_named_like_its_actual() {

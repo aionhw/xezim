@@ -6,14 +6,7 @@
 //! module-scope variable. Expected values come from the reference simulator.
 
 use xezim::simulate;
-
-fn t_lines(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output
-        .iter()
-        .map(|o| o.message.trim_end().to_string())
-        .filter(|l| l.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged_messages as t_lines;
 
 /// §7.4.1, §7.4.5: a compiled free function's `[N-1:0][63:0]` local selects a
 /// whole 64-bit lane, including when N is one.

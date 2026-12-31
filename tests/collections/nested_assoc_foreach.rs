@@ -2,19 +2,7 @@
 //! arrays walks each level's keys, each variable taking its level's key type
 //! (#312). Expected values are the reference simulator's.
 
-use xezim::simulate;
-
-fn t_lines(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    let mut v: Vec<String> = sim
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .filter(|m| m.starts_with("T|"))
-        .collect();
-    v.sort();
-    v
-}
+use crate::sim_output::sorted_tagged as t_lines;
 
 /// String inner keys print as text.
 #[test]

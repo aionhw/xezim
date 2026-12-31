@@ -1646,6 +1646,10 @@ impl<'a> BytecodeCompiler<'a> {
             }
             ExprKind::Paren(inner) => self.compile_expr_typed(inner, ctx_width, unsigned_context),
             ExprKind::Index { expr, index } => {
+                if let Some(dims) = self.scoped_cell_dims(expr).filter(|d| d.len() > 1) {
+                    let dims = dims.to_vec();
+                    return self.compile_member_elem_select(whole, ctx_width, expr, index, &dims);
+                }
                 if self.method_mode && self.member_coll_elem_width(expr) == Some(0) {
                     // Keep opaque and specialization-dependent values out of integral sizing.
                     self.bail("unresolved_collection_element_width");

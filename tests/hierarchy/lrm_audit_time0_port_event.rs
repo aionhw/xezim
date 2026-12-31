@@ -5,14 +5,7 @@
 //! the declaring scope does not (§6.8). Expected values come from the
 //! reference simulator.
 use xezim::simulate;
-
-fn t_lines(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output
-        .iter()
-        .map(|o| o.message.trim_end().to_string())
-        .filter(|l| l.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged_messages as t_lines;
 
 /// The audit probe: ANSI and non-ANSI children of declaration-initialized
 /// actuals, and a procedurally initialized one.

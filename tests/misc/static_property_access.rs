@@ -22,10 +22,7 @@
 //!                               that write instance members now persist.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 // ── ClassName::static_prop = new then read back ───────────────────────
 // Bare `new` to a static property must construct the right type. Before

@@ -6,12 +6,7 @@
 //! bits instead of the 10 elements while the same module run as the selected
 //! top was right. Declared dims are now chained with the typedef's for
 //! instance variables, ports and nets. Reference-verified counts.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn typedef_packed_dims_survive_the_multi_top_wrapper() {

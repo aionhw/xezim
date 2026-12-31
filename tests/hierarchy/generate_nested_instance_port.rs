@@ -5,10 +5,7 @@
 //! the driven port.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 #[test]
 fn relative_port_read_inside_nested_generate_scopes() {

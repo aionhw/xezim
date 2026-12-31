@@ -8,10 +8,7 @@
 //! No UVM library, no DPI — runs in-process via `simulate`.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 // ── status(): RUNNING vs WAITING ──────────────────────────────────────
 

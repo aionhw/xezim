@@ -4,17 +4,7 @@
 //! reported by akashlevy). Also an element `other.arr[0] = new()`, a
 //! derived class of a specialization, and `T` bound to a parameterized
 //! class.
-use xezim::simulate;
-
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn reported_testbench() {
