@@ -291,6 +291,9 @@ static FUSED_COPY_FWD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// two-state lowering's copy).
 const FOLD_STORES_PERSISTED: u32 = 1;
 const FOLD_STORES_LOWERING: u32 = 6;
+/// Every store fold, and a changed sign or width of a constant (8), for code
+/// that is only looked at and never runs (`BytecodeCompiler::stored_bits`).
+const FOLD_FOR_ANALYSIS: u32 = 15;
 
 /// Static count of `ClearSigned` insns deleted because the register provably
 /// held an unsigned value already (see `elide_provably_unsigned_scrubs`).
@@ -655,8 +658,11 @@ struct FormalMember {
     /// (`logic [3:0][4:0] sh`), outermost first: a select on it picks an
     /// element (`compile_formal_member_elem`), not a bit.
     elems: Option<Box<[(i64, i64)]>>,
-    /// The struct is 2-state: an out-of-range element reads 0, not x.
+    /// The member is 2-state: an out-of-range element reads 0, not x.
     two_state: bool,
+    /// §7.2.1: a 2-state member of a 4-state struct: its bits in the formal's
+    /// register can hold x or z, which a read turns into 0.
+    drop_xz: bool,
 }
 
 /// Where the bits of a formal's struct member are: in the struct formal's
@@ -1292,6 +1298,12 @@ pub struct BytecodeCompiler<'a> {
     /// interpreted fragment would stop the entry re-firing. Off by default;
     /// enabled only at the edge-block compile site.
     allow_expr_fallback: bool,
+    /// §6.6.1: some continuous assignments of the design drive the same bits
+    /// and are not resolved into one driver, so the one that runs last wins
+    /// (`Simulator::count_unresolved_drivers`). The order depends on what is
+    /// compiled. The lowerings that read this field then decline, and the
+    /// design keeps the order, and so the values, that it has without them.
+    unresolved_drivers: bool,
     /// Compiling a process loop (`try_exec_process_loop_bytecode`), the one
     /// site that takes the forms gated on it; methods, comb and edge blocks
     /// keep their own rules.
@@ -1745,6 +1757,7 @@ impl<'a> BytecodeCompiler<'a> {
             reg_var_loop_depth: 0,
             loop_index_bounds: HashMap::default(),
             allow_expr_fallback: false,
+            unresolved_drivers: false,
             process_loop: false,
             urandom_rhs: 0,
             tasks: None,
@@ -2144,6 +2157,11 @@ impl<'a> BytecodeCompiler<'a> {
         self.allow_expr_fallback = allow;
     }
 
+    /// See `unresolved_drivers`.
+    pub fn set_unresolved_drivers(&mut self, on: bool) {
+        self.unresolved_drivers = on;
+    }
+
     /// See `process_loop`.
     pub fn set_process_loop(&mut self, on: bool) {
         self.process_loop = on;
@@ -2332,12 +2350,15 @@ impl<'a> BytecodeCompiler<'a> {
     /// §7.4.1 physical bit position of a declared label: a descending range
     /// counts up from its low bound, an ascending one mirrors. Selects on
     /// such bases used to go to the AST interpreter for want of this map.
+    /// The difference may wrap for a label at the end of the 64-bit range. It
+    /// is outside the declared range then too: the positions in the range are
+    /// those of its own labels.
     fn label_to_phys(dim: (i64, i64), label: i64) -> i64 {
         let (lo_b, hi_b) = (dim.0.min(dim.1), dim.0.max(dim.1));
         if dim.0 >= dim.1 {
-            label - lo_b
+            label.wrapping_sub(lo_b)
         } else {
-            hi_b - label
+            hi_b.wrapping_sub(label)
         }
     }
 

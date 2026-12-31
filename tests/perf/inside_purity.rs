@@ -1,6 +1,7 @@
 //! §11.4.13, §12.5.4: a function that tests set membership (`inside`) against
 //! constants is pure, so it compiles inline; a range, a variable, a formal named
 //! like a parameter, an array or a wildcard member keeps it on the interpreter.
+//! An item of a `case ... inside` can also be a range of constants.
 //! The first test's lines are Verilator's; the 4-state test's are the
 //! interpreter's, which follow the LRM (Verilator keeps no x or z).
 
@@ -120,9 +121,10 @@ const INSIDE_4STATE: &[&str] = &[
 ];
 
 /// Functions with literal, parameter and enum-label members (and a package
-/// one, `~(val inside {T, F})`), and a `case … inside` with constant
-/// items, inline; those with a range, a variable, a formal named like a
-/// parameter, an unpacked array or a wildcard member do not.
+/// one, `~(val inside {T, F})`), and a `case … inside` with constants
+/// and ranges of constants, inline; an `inside` with a range, a variable, a
+/// formal named like a parameter, an unpacked array or a wildcard member does
+/// not.
 #[test]
 fn set_membership_with_constants_inlines() {
     let (t, report) = run("inside_purity.sv");
@@ -131,7 +133,6 @@ fn set_membership_with_constants_inlines() {
         inline_fails(&report),
         [
             "fn g_arr reason=impure",
-            "fn g_case reason=impure",
             "fn g_range reason=impure",
             "fn g_shadow reason=impure",
             "fn g_var reason=impure",

@@ -396,7 +396,8 @@ thread_local! {}
 // 5f93: scoped packed selects retain their element width in methods (§7.4.1).
 // 5f94: free functions keep array locals and array formals in frame arrays (§7.4, §7.5, §13.5).
 // 5f94: a method's own name hides a packed array of the module in its selects (§23.9).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f94;
+// 5f95: calls with a struct formal compile, and one reads 0 past a 2-state member (§13.5, §11.5.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f95;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -999,7 +1000,9 @@ macro_rules! write_sig {
 // §6.24.1, §11.8.1: a cast to an integral type has that type's sign.
 // §23.9: an index that is a member of a variable is a dependency, and a variable is not folded to a
 // parameter that it hides.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TH";
+// §10.3.2, §11.5.1: assigns to members of packed array elements compile, and a 2-state member of a
+// formal reads 0 out of range.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TI";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1103,6 +1106,7 @@ mod sens_check;
 mod seq_instances;
 mod sensitivity;
 mod settling;
+mod shared_target_bits;
 mod setup;
 mod signal_commits;
 mod signal_width_table;

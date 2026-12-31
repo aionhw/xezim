@@ -2624,9 +2624,20 @@ impl<'a> BytecodeCompiler<'a> {
             }
             binds.push((p.name.name.clone(), (slot, w)));
             self.note_formal_actual(slot, p, a, &items);
-            if let Some(fields) =
-                self.packed_formal_layout(Self::port_effective_type(&fd.ports, i), w)
-            {
+            // Nothing in the body changes a formal that is only read, under
+            // its own name or the instance-qualified one (`u0.c`).
+            let qualified = name
+                .rsplit_once('.')
+                .map(|(pfx, _)| cat_dot(pfx, &p.name.name));
+            let only_read = !impure_inline
+                && !self.unresolved_drivers
+                && matches!(p.direction, PortDirection::Input)
+                && p.dimensions.is_empty()
+                && std::iter::once(&p.name.name)
+                    .chain(&qualified)
+                    .all(|n| super::locals::pure_body_never_writes(&items, n));
+            let eff_dt = Self::port_effective_type(&fd.ports, i);
+            if let Some(fields) = self.packed_layout_of(eff_dt, w, only_read) {
                 struct_binds.push((p.name.name.clone(), (slot, fields)));
             }
             let formal_elems =

@@ -1605,7 +1605,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// select. None for a chain with no member select, for a root that is
     /// not a module variable whose declared type is as wide as its signal,
     /// and for a step the types do not resolve.
-    pub(super) fn member_chain_dims(&self, e: &Expression) -> Option<Vec<(i64, i64)>> {
+    pub(crate) fn member_chain_dims(&self, e: &Expression) -> Option<Vec<(i64, i64)>> {
         let (dims, elem) = self.member_chain_shape(e)?;
         elem.is_none().then_some(dims)
     }
@@ -1615,7 +1615,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// sg_t [1:0] ga_t`), its dimensions with the element's bits as the
     /// last one, so that an index into it selects a whole element at its
     /// label (`compile_member_elem_select`). None for any other chain.
-    pub(super) fn member_chain_struct_elem_dims(&self, e: &Expression) -> Option<Vec<(i64, i64)>> {
+    pub(crate) fn member_chain_struct_elem_dims(&self, e: &Expression) -> Option<Vec<(i64, i64)>> {
         self.member_chain_walk(e, |mut dims, elem, at, _| {
             if dims.is_empty() {
                 return None;
