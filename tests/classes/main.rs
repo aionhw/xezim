@@ -863,6 +863,7 @@ mod this_legality;
 mod static_member_access;
 mod typed_new_legality;
 mod ch8_legality_checks;
+mod ch8_c9_legality;
 mod ch8_method_specifiers;
 mod ch8_C3_scoping;
 mod ch8_C6_specialization;
