@@ -13,6 +13,9 @@ fn reversed_part_select_rejected_ascending_accepted() {
         // Ascending declaration, descending bounds.
         "module top; logic [0:7] v; logic [2:0] y; \
          initial begin v = 8'hA5; y = v[5:3]; end endmodule",
+        // §11.6: 3'sb111 is -1, and the three-bit sum wraps to 1.
+        "module top; logic [7:-4] v; wire [2:0] y; assign y = v[3'sb111:1]; endmodule",
+        "module top; logic [7:0] v; wire [6:0] y; assign y = v[(3'd7+3'd2):7]; endmodule",
         // Continuous assignment form.
         "module top; logic [7:0] v; wire [2:0] y; assign y = v[3:5]; endmodule",
     ] {
