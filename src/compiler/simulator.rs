@@ -399,7 +399,8 @@ thread_local! {}
 // 5f95: calls with a struct formal compile, and one reads 0 past a 2-state member (§13.5, §11.5.1).
 // 5f96: unpacked-struct results, locals and non-input formals of free functions (§7.2, §13.4.1, §13.5.2).
 // 5f97: packed method formals and results use their own stride (§7.4.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f97;
+// 5f98: preserve function semantics for discarded $cast results (§6.24.2).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f98;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

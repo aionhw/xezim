@@ -4489,6 +4489,14 @@ impl Simulator {
     /// name — the name-based `collection_element_class_named` core, so the
     /// gate path costs two str slices and no synthetic `Expression`.
     pub(super) fn elem_class_of_arr(&self, arr: &str) -> Option<String> {
+        // §23.9: a local collection keeps its element type under its
+        // activation's key even when a nested call reuses the bare name.
+        if let Some(key) = self.dyn_name_lookup(arr)
+            && key != arr
+            && let Some(class) = self.collection_element_class_named(key)
+        {
+            return Some(class);
+        }
         let leaf = arr.rsplit('.').next().unwrap_or(arr);
         let leaf = leaf.split('[').next().unwrap_or(leaf);
         self.collection_element_class_named(leaf).or_else(|| {

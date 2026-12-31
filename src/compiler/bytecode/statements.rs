@@ -2400,6 +2400,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // bare `q.pop_front();` form fell through to the AST fallback
                 // and worked, which is exactly how the difference hid. Peel
                 // the wrappers so the inner expression's own arm decides.
+                // §6.24.2: a discarded function result still uses the silent
+                // function form of $cast, unlike the bare task statement.
+                let discarded = matches!(e.kind, ExprKind::Paren(_));
                 let mut e = e;
                 while let ExprKind::Paren(inner) = &e.kind {
                     e = inner;
@@ -2726,7 +2729,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // runtime error, unlike the silent function form). Same
                     // insn as the expression form, `stmt_form` set.
                     ExprKind::SystemCall(bx_system_call1) if bx_system_call1.name == "$cast" && self.method_mode => {let (_name, args) = (&bx_system_call1.name, &bx_system_call1.args);
-                        if self.compile_cast_call(args, 0, true).is_some() {
+                        if self.compile_cast_call(args, 0, !discarded).is_some() {
                             return true;
                         }
                         self.bail("Expr_cast_stmt");

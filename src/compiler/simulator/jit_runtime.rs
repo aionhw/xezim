@@ -1009,6 +1009,20 @@ impl Simulator {
                     if let Some(w) = self.struct_member_declared_width(expr) {
                         return Some(w);
                     }
+                    // §11.4.11: sizing a nested property must not dereference
+                    // a receiver in the unselected arm of a conditional.
+                    if matches!(_bx_member_access.expr.kind, ExprKind::MemberAccess(_))
+                        && let Some((dt, dims)) = self.operand_path_decl(expr)
+                        && dims.is_empty()
+                    {
+                        if let DataType::TypeReference { name, .. } = &dt
+                            && self.module.classes.contains_key(&name.name.name)
+                        {
+                            return None;
+                        }
+                        let w = self.struct_or_type_bits(&dt);
+                        if w > 0 { return u32::try_from(w).ok(); }
+                    }
                     if let Some((handle, prop)) = self.class_prop_receiver(expr) {
                         if let Some(w) = self.class_prop_width_of(handle, &prop) {
                             return Some(w);

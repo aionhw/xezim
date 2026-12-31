@@ -3556,6 +3556,28 @@ impl Simulator {
             self.map_formal_dyn(&port.name.name, &caller);
             return Some((caller, String::new(), lo, hi));
         }
+        // §13.5.1: a fixed outer dimension with variable-size rows
+        // copies each row by declaration position, not as a scalar slot.
+        if matches!(dims.as_slice(), [_, UD::Queue { .. } | UD::Unsized(_)])
+            && matches!(port.direction, PortDirection::Input)
+            && let Some((first, last, reverse)) = self.fixed_array_top_bounds(&caller)
+            && last.abs_diff(first) == hi.abs_diff(lo)
+        {
+            let width = self.array_bounds_opt(&caller)?.2;
+            let param = self.array_formal_key(port);
+            self.register_formal_shape(&param, &dims);
+            self.note_formal_direction(&param, descending);
+            class_metadata!(self.module.arrays, insert(param.clone(), (lo, hi, width)));
+            for i in lo..=hi {
+                let pos = if descending { hi - i } else { i - lo };
+                let idx = if reverse { last - pos } else { first + pos };
+                let src = Self::name_with_index(&caller, idx);
+                let dst = Self::name_with_index(&param, i);
+                self.register_dyn_row_like(&dst, &src);
+                self.copy_whole_queue(&dst, &src);
+            }
+            return Some((param, String::new(), lo, hi));
+        }
         // §13.5.2 multi-dimensional formal (`int a[R][C]`, `a[X][Y][Z]`): copy
         // every element of the caller's array in under the formal's name and
         // register the same shape, so element, `foreach`, `%p`, `$size` and
