@@ -989,7 +989,12 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         let qualified = format!("{pkg}{suffix}");
-        f.contains_key(&qualified).then_some(qualified)
+        if f.contains_key(&qualified) {
+            return Some(qualified);
+        }
+        // §26.3: a name the package does not declare binds to the one it
+        // imports, as in the body of an inlined package subroutine.
+        self.pkg_body_callee(pkg, bare)
     }
 
     /// §26.3: the table key of a function or task that the inlined body of a
@@ -3054,6 +3059,15 @@ impl<'a> BytecodeCompiler<'a> {
         lifetime: &Option<crate::ast::types::Lifetime>,
         decl: &crate::ast::stmt::VarDeclarator,
     ) -> bool {
+        // §6.21: a declaration hiding a frame array of an enclosing scope
+        // keeps the body on the interpreter.
+        if self.frame_array_vars.contains_key(decl.name.name.as_str()) {
+            self.bail("frame_array_shadowed");
+            return false;
+        }
+        if let Some(done) = self.compile_frame_array_decl(data_type, lifetime, decl) {
+            return done;
+        }
         if self.method_mode
             && let crate::ast::types::DataType::Interface { name, .. } = data_type
             && decl.dimensions.is_empty()

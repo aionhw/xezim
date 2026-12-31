@@ -149,6 +149,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// disagree.
     pub(crate) fn insn_read_regs(insn: &Insn, f: &mut impl FnMut(RegId)) -> bool {
         match insn {
+            // §7.4, §7.5: a frame-array operation reads its index, size and
+            // value registers.
+            Insn::FrameArray(op) => op.read_regs(f),
             Insn::WaitDelayReg(d) => f(*d),
             Insn::WaitEdge(..) => {}, Insn::CovHit(..) => {}
             // #1920: reads exactly the predicate register.
@@ -829,6 +832,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::ShallowCopy(..)
                 | Insn::ForeachNext(..)
                 | Insn::Cast(..)
+                | Insn::FrameArray(..)
         )
     }
 
@@ -4182,6 +4186,14 @@ impl<'a> BytecodeCompiler<'a> {
                 // A dynamic element store writes a collection element, not
                 // a register.
                 Insn::StoreDynElem(..) => {}
+                // A frame-array load or size defines its destination with a
+                // width this pass does not track; the other operations write
+                // the array, not a register.
+                Insn::FrameArray(op) => {
+                    if let Some(d) = op.dest() {
+                        store(&mut rw, d, None);
+                    }
+                }
                 // Collection-return hand-off defines no SSA value (the
                 // result leaves via the side-channel snapshot store).
                 Insn::RetCollection(..) => {}

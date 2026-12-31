@@ -304,6 +304,14 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some(why) = scan.bad {
             return Err(why);
         }
+        // §7.4, §7.5: a frame array has no by-name storage the interpreter
+        // could read or write.
+        if !self.frame_array_vars.is_empty()
+            && (scan.names.iter().any(|(n, _)| self.frame_array_vars.contains_key(n.as_str()))
+                || scan.decls.iter().any(|d| self.frame_array_vars.contains_key(d.as_str())))
+        {
+            return Err("fb_frame_array");
+        }
         // A process-frame import already lives in the interpreter's frame; a
         // carried frame on top would hide it.
         if !self.process_local_names.is_empty() {

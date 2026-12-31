@@ -8,6 +8,20 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+#### Performance
+
+- An automatic function whose arguments or locals are unpacked arrays now
+  runs as compiled code. Its dynamic, fixed and two-dimensional array
+  formals (input, output, inout and ref) and its dynamic or
+  two-dimensional array locals live in per-activation frame arrays, so an
+  element access, `new[n]` or `size()` costs a vector access instead of a
+  lookup in the interpreter's name-keyed storage. A formal is copied in at
+  entry and copied back at return as §13.5 specifies, and only elements the
+  body changed are written back. An input dynamic-array formal that the
+  body never assigns binds to the actual without a copy. A package routine
+  that diagonalizes a small matrix per call (`bench/calls/c2_array_args.sv`)
+  runs about 30 times faster.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

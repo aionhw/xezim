@@ -997,6 +997,7 @@ impl Simulator {
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
+                | Insn::FrameArray(..)
                 | Insn::BlockingAssign(..)
                 | Insn::BlockingAssignDelayed(..)
                 | Insn::BlockingAssignDelayedReg(..)
@@ -1654,6 +1655,7 @@ impl Simulator {
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
+                | Insn::FrameArray(..)
                 | Insn::CovHit(..)
                 | Insn::AssertImm(..)
                 | Insn::QualViolation(..)
@@ -4901,6 +4903,7 @@ impl Simulator {
                     let v = self.load_dyn_elem(op, *idx_reg);
                     self.vm_regs[*dest as usize] = v;
                 }
+                Insn::FrameArray(op) => self.exec_frame_array(op),
                 Insn::QueuePop(dest, queue, front) => {
                     let method = if *front { "pop_front" } else { "pop_back" };
                     self.vm_regs[*dest as usize] = self

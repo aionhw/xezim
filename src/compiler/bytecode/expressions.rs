@@ -281,6 +281,17 @@ impl<'a> BytecodeCompiler<'a> {
         ctx_width: u32,
         unsigned_context: bool,
     ) -> Option<RegId> {
+        // §7.4, §7.5: an element of a frame array (see `frame_arrays.rs`);
+        // any other use of one fails the compile.
+        if !self.frame_array_vars.is_empty()
+            && matches!(
+                expr.kind,
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::Ident(_)
+            )
+            && self.names_frame_array(expr)
+        {
+            return self.compile_frame_array_read(expr);
+        }
         // §7.4.2: a two-dimensional local bank (an inlined task's scratch
         // matrix) is read element by element; a row, a select inside an
         // element or any other shape keeps the interpreter.
@@ -4212,6 +4223,10 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 if let Some(reg) = self.compile_module_queue_pop(func, args) {
                     return Some(reg);
+                }
+                // §7.5.2: `size()` of a frame array.
+                if let Some(r) = self.compile_frame_array_size(func, args) {
+                    return r;
                 }
                 // §7.5.1, §7.12: `a.size()` of a register-bound array (an
                 // inlined open-array formal or a fixed local) is its element

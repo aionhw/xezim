@@ -394,7 +394,8 @@ thread_local! {}
 // 5f91: a variable is not folded to the value of a parameter that it hides (§23.9).
 // 5f92: unpacked struct arguments keep their member bindings across calls (§13.5.1).
 // 5f93: scoped packed selects retain their element width in methods (§7.4.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f93;
+// 5f94: free functions keep array locals and array formals in frame arrays (§7.4, §7.5, §13.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f94;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -1076,6 +1077,7 @@ mod expressions;
 mod file_io;
 mod formatting;
 mod functions;
+mod frame_arrays;
 mod initialization;
 mod inline_constraints;
 mod inspection;
@@ -3921,6 +3923,17 @@ pub struct Simulator {
     /// The cursor is a `u32` (never `usize::MAX`-sentinel — the executor
     /// compares against `keys.len()`).
     foreach_arena: Vec<(Vec<Value>, u32)>,
+    /// §6.21, §7.4, §7.5: the frame arrays of the running compiled function
+    /// activation (`frame_arrays.rs`), swapped per activation like
+    /// `foreach_arena`.
+    #[serde(skip)]
+    frame_arrays: Vec<frame_arrays::FrameArr>,
+    /// §13.5.1: per function name, (declaration offset, input array
+    /// formals) a compiled run with frame arrays has proven it copies in at
+    /// entry and never writes; their binding needs no copy of its own
+    /// (`frame_array_alias_ports`).
+    #[serde(skip)]
+    frame_array_input_alias: HashMap<String, Vec<(usize, std::rc::Rc<[usize]>)>>,
     /// Spare register files for the combinational and continuous-assignment
     /// bytecode a settle evaluates (`enter_private_regs`). A compiled method
     /// or process loop waiting in an interpreted call keeps its live

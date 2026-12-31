@@ -18,6 +18,8 @@ fn needs_method_frame(insn: &super::bytecode::Insn) -> bool {
         | Insn::ConcatMemberQueues(..)
         | Insn::StoreDynElem(..)
         | Insn::LoadProcessLocal(..)
+        // §6.21: frame arrays belong to the full activation route.
+        | Insn::FrameArray(..)
         | Insn::Cast(..) => true,
         Insn::Format(_, fmt) => fmt.segs.iter().any(|seg| matches!(seg, FmtSeg::Scope)),
         _ => false,
@@ -2702,8 +2704,21 @@ impl Simulator {
             // declining: their alias semantics cannot be mirrored by a
             // register.
             let mut writeback_formals: Vec<String> = Vec::new();
-            for port in ports {
-                if port.direction == PortDirection::Input {
+            // §13.5: a free function's unpacked array formals of a shape
+            // frame arrays take run in the activation's frame arrays.
+            // §6.21: only an automatic function's formals are per call.
+            let automatic_fn = matches!(kind, CompiledBodyKind::Function(f)
+                if matches!(f.lifetime, Some(crate::ast::types::Lifetime::Automatic)));
+            let frame_array_formals: Vec<(usize, PortDirection)> = ports
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| automatic_fn && self.frame_array_formal_ok(cname, p))
+                .map(|(i, p)| (i, p.direction))
+                .collect();
+            let is_frame_array_formal =
+                |i: usize| frame_array_formals.iter().any(|&(k, _)| k == i);
+            for (pi, port) in ports.iter().enumerate() {
+                if port.direction == PortDirection::Input || is_frame_array_formal(pi) {
                     continue;
                 }
                 let shape_ok = port.dimensions.is_empty()
@@ -2822,7 +2837,12 @@ impl Simulator {
             let mut string_formals: HashSet<String> = Default::default();
             let mut frame_formals: HashSet<String> = Default::default();
             let mut frame_leaves: Vec<(String, super::bytecode::LocalKind)> = Vec::new();
-            for port in ports {
+            for (pi, port) in ports.iter().enumerate() {
+                // §13.5: a frame-array formal has a placeholder register.
+                if is_frame_array_formal(pi) {
+                    formals.push((port.name.name.clone(), 0));
+                    continue;
+                }
                 // An unpacked formal (`input bit [7:0] data[]`) is a whole
                 // array; its packed type alone passed the scalar gate below,
                 // so the register held no elements and `data[0]` read 0. So is
@@ -2936,8 +2956,11 @@ impl Simulator {
                     // §7.2, §13.5.2: a formal DECLARED as an unpacked struct
                     // is bound member-wise too; it lives in the frame on the
                     // same terms (`admit_struct_frame_formal`).
+                    // A free function takes them alongside frame-array
+                        // formals (§13.5), the shape of a numeric routine
+                        // over arrays and a parameter record.
                     if !is_type_param_formal
-                        && !cname.starts_with("__free_fn__")
+                        && (!cname.starts_with("__free_fn__") || !frame_array_formals.is_empty())
                         && let Some(su) =
                             self.method_struct_formal_type(&port.data_type, Some(handle))
                     {
@@ -3047,6 +3070,7 @@ impl Simulator {
                 )
                 && !Self::packed_dims_are_literal(&_f.return_type);
             let pre = std::rc::Rc::new(super::bytecode::PreboundCompiledMethod {
+                frame_array_formals: std::rc::Rc::new(frame_array_formals),
                 formal_widths: std::rc::Rc::new(formals.iter().map(|f| f.1).collect()),
                 class_formals: std::rc::Rc::new(class_formals),
                 return_type: std::rc::Rc::new(_f.return_type.clone()),
@@ -3188,11 +3212,13 @@ impl Simulator {
                             result_reg,
                         }) => {
                             let needs_decl_meta = Self::method_needs_decl_meta(&block, body);
+                            let frame_arrays = super::bytecode::frame_array_shapes(&block);
                             let entry = super::bytecode::CompiledMethodEntry {
                                 block: std::rc::Rc::new(block),
                                 this_reg,
                                 result_reg,
                                 needs_decl_meta,
+                                frame_arrays,
                             };
                             let rc = std::rc::Rc::new(entry);
                             self.compiled_method_block_cache.insert(
@@ -4456,6 +4482,19 @@ impl Simulator {
                         }
                     });
                     compiler.set_method_formal_types(ports);
+                    // §6.21, §13.5: a free function keeps its array locals and
+                    // the plan's array formals in frame arrays.
+                    if cname.starts_with("__free_fn__")
+                        && matches!(kind, CompiledBodyKind::Function(f)
+                            if matches!(f.lifetime, Some(crate::ast::types::Lifetime::Automatic)))
+                    {
+                        compiler.allow_frame_arrays = true;
+                        compiler.frame_array_formals = pre
+                            .frame_array_formals
+                            .iter()
+                            .map(|&(i, _)| ports[i].name.name.clone())
+                            .collect();
+                    }
                     if let CompiledBodyKind::Function(function) = kind {
                         compiler.set_method_return_type(&function.return_type);
                         let pkg = cname.strip_prefix("__free_fn__");
@@ -4775,6 +4814,13 @@ impl Simulator {
                         pre.is_collection_result,
                         &body_refs,
                     );
+                    // §13.5.2: see `frame_array_block_ok`.
+                    let ref_frame_formal = pre
+                        .frame_array_formals
+                        .iter()
+                        .any(|&(_, d)| d == PortDirection::Ref);
+                    let compiler_outcome = compiler_outcome
+                        .filter(|(block, ..)| compiler.frame_array_block_ok(block, ref_frame_formal));
                     // Interface tokens have no AST-local alias table. Decline
                     // the whole activation if any statement still requires it.
                     compiler_outcome.filter(|(block, ..)| compiler.vif_registers.is_empty()
@@ -4884,11 +4930,13 @@ impl Simulator {
                     return None;
                 };
                 let needs_decl_meta = Self::method_needs_decl_meta(&block, body);
+                let frame_arrays = super::bytecode::frame_array_shapes(&block);
                 let entry = super::bytecode::CompiledMethodEntry {
                     block: std::rc::Rc::new(block),
                     this_reg,
                     result_reg,
                     needs_decl_meta,
+                    frame_arrays,
                 };
                 let rc = std::rc::Rc::new(entry);
                 self.compiled_method_block_cache.insert(
@@ -4936,6 +4984,19 @@ impl Simulator {
                 .insert(key.clone())
                 .then(|| eprintln!("[FALLBACK] runs-compiled scope={key}"));
         }
+        // §6.21, §13.5: the activation's frame arrays, the array formals
+        // copied in from the storage the binder filled. A call whose
+        // formals cannot be read that way runs on the interpreter.
+        let frame_arrays = if entry.frame_arrays.is_empty() {
+            None
+        } else {
+            match self.frame_arrays_enter(&entry.frame_arrays, &pre.frame_array_formals, ports) {
+                Some(fa) => Some(fa),
+                None => return None,
+            }
+        };
+        let saved_frame_arrays = frame_arrays
+            .map(|(fa, entry)| (std::mem::replace(&mut self.frame_arrays, fa), entry));
         // Swap OUT whatever registers the CALLER's VM is using so this
         // method's execution gets a fresh file and a nested compiled method
         // (a `CallMethod` re-entering exec_method_call above) can never
@@ -5118,6 +5179,23 @@ impl Simulator {
         let saved_return_value = self.return_value.take();
         self.return_flag = false;
         self.exec_insns(&block.instructions);
+        // §13.5.2: copy output, inout and ref frame-array formals back to
+        // the binder's storage, which the epilogue writes to the actuals.
+        if let Some((saved, entry_values)) = saved_frame_arrays {
+            let fa = std::mem::replace(&mut self.frame_arrays, saved);
+            self.frame_arrays_exit(
+                fa,
+                entry_values,
+                &entry.frame_arrays,
+                &pre.frame_array_formals,
+                ports,
+            );
+        }
+        if !pre.frame_array_formals.is_empty()
+            && let CompiledBodyKind::Function(f) = kind
+        {
+            self.record_frame_array_aliases(f, &pre.frame_array_formals);
+        }
         if let Some(f) = string_frame {
             self.method_string_frame_end(f);
         }
@@ -5297,6 +5375,7 @@ impl Simulator {
         if pre.param_able_result
             || (spec_id == 0 && pre.returns_type_param)
             || !pre.frame_formals.is_empty()
+            || !pre.frame_array_formals.is_empty()
             || self.is_static_method(dclass, method)
         {
             never(self);
@@ -5664,7 +5743,10 @@ impl Simulator {
         let Some(pre) = self.compiled_method_plans.get(&(cid, mid, 0)).cloned() else {
             return None; // no plan yet: this call goes the interpreter route
         };
-        if !pre.writeback_formals.is_empty() || !pre.frame_formals.is_empty() {
+        if !pre.writeback_formals.is_empty()
+            || !pre.frame_formals.is_empty()
+            || !pre.frame_array_formals.is_empty()
+        {
             never(self);
             return None;
         }
@@ -5949,7 +6031,11 @@ impl Simulator {
         let Some(pre) = self.compiled_method_plans.get(&(cid, mid, 0)).cloned() else {
             return None; // no plan yet: this call goes the interpreter route
         };
-        if pre.param_able_result || pre.is_collection_result || !pre.frame_formals.is_empty() {
+        if pre.param_able_result
+            || pre.is_collection_result
+            || !pre.frame_formals.is_empty()
+            || !pre.frame_array_formals.is_empty()
+        {
             never(self);
             return None;
         }

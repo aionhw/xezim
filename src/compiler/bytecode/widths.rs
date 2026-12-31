@@ -57,6 +57,10 @@ impl<'a> BytecodeCompiler<'a> {
         {
             return bank.width;
         }
+        // §7.4, §7.5: an element of a frame array.
+        if let Some(var) = self.frame_array_elem(lhs) {
+            return var.width;
+        }
         // §7.2.1: a member of a register-backed packed-struct local, formal
         // or return variable (`r.data = v`) is as wide as the member. It is
         // no signal, so the lookups below fell to the 32-bit default and the
@@ -504,6 +508,9 @@ impl<'a> BytecodeCompiler<'a> {
             && let Some((bank, _, _)) = self.local_bank2_elem(e)
         {
             return bank.signed;
+        }
+        if let Some(var) = self.frame_array_elem(e) {
+            return var.signed;
         }
         if let Some((_, m)) = self.formal_struct_member(e) {
             return Some(m.signed);
@@ -1158,6 +1165,10 @@ impl<'a> BytecodeCompiler<'a> {
             && let Some((bank, _, _)) = self.local_bank2_elem(expr)
         {
             return bank.width;
+        }
+        // §7.4, §7.5: an element of a frame array.
+        if let Some(var) = self.frame_array_elem(expr) {
+            return var.width;
         }
         if let Some((_, m)) = self.formal_struct_member(expr) {
             return m.width;
