@@ -1704,7 +1704,11 @@ fn simulate_multi_inner(
             let dv: Vec<&SourceDefinition> = definitions.values().collect();
             let lint = should_fail_lint::lint_should_fail(&dv, &elab);
             if !lint.is_empty() {
-                return Err(lint.join("; "));
+                // Keep each message on its own line: `report_fatal_error`
+                // judges located-ness per line, so a message that already
+                // carries a `file:line:col:` prefix keeps it instead of the
+                // whole batch being wrapped as one `Simulation error:`.
+                return Err(lint.join("\n"));
             }
         }
 
