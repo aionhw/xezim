@@ -1829,6 +1829,10 @@ pub struct Simulator {
     /// assertions (see `pure_code`).
     #[serde(skip)]
     pure_stats: pure_code::PureStats,
+    /// `[PROF] pure_exprs sampled_operand`: the compiled operands and gates
+    /// of sampled-value functions (see `pure_code`).
+    #[serde(skip)]
+    pure_stats_op: pure_code::PureStats,
     /// §16.9.5 (#1717): for each sequence-monitor site (`kind == 3`), the
     /// canonical event name its match fires (`fire_named_event`), keyed by
     /// the site's `stat_key`. Not saved: monitors re-register on restore.

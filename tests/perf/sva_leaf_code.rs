@@ -13,8 +13,8 @@
 //! programs again. A boolean the audit sends back to the interpreter would
 //! show as `[PURE-DIVERGE]` and in `audit_off` of `[PROF] pure_exprs`
 //! (`XEZIM_PROFILE_TIMING=1`); both must stay empty. The booleans the
-//! compiler leaves to the interpreter (a local variable, a sampled-value
-//! function, another system function, a rooted name) are counted by reason,
+//! compiler leaves to the interpreter (a local variable, a system function
+//! other than a sampled-value one, a rooted name) are counted by reason,
 //! with their evaluations. The copies of the booleans that a property with a
 //! future sampled-value function makes at every tick (§16.9.3) are not
 //! compiled, and a boolean over an array of the packed memory arena is
@@ -102,8 +102,9 @@ module top;
   a7: assert property (@(posedge clk) a ##1 @(posedge ck2) (v != 0 && xa !== 1'bx)) pc[7]++; else fc[7]++;
   // disable iff (§16.12) next to x and z.
   a8: assert property (@(posedge clk) disable iff (b) (a && v[0]) |=> (xv !== v)) pc[8]++; else fc[8]++;
-  // Left to the interpreter: a sampled-value function (§16.9.3), another
-  // system function and a rooted name.
+  // A sampled-value function (§16.9.3), whose value the program reads off
+  // its history; left to the interpreter: another system function and a
+  // rooted name.
   a9: assert property (@(posedge clk) $rose(a) |-> (v != 0)) pc[9]++; else fc[9]++;
   a10: assert property (@(posedge clk) $onehot0(s) || a) pc[10]++; else fc[10]++;
   a11: assert property (@(posedge clk) $root.top.cnt != 4'd0) pc[11]++; else fc[11]++;
@@ -162,10 +163,9 @@ const EXPECTED: [&str; 15] = [
 
 /// Booleans of `LEAVES` compiled, and those left to the interpreter by
 /// reason with their evaluations.
-const COMPILED: u64 = 17;
-const REFUSED: [(&str, u64, u64); 4] = [
+const COMPILED: u64 = 18;
+const REFUSED: [(&str, u64, u64); 3] = [
     ("BinaryOp_other", 1, 19),
-    ("sampled_value", 1, 19),
     ("sequence_local", 1, 8),
     ("system_call", 1, 19),
 ];
