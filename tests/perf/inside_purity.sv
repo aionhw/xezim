@@ -2,7 +2,7 @@
 // are all constants (literals, parameters, enum labels, and in a `case` also
 // ranges of them) compiles inline. One with a range in an `inside`, a
 // variable, a formal that hides a parameter, an array or a wildcard member
-// stays on the interpreter. Its expected lines are Verilator 5.046's.
+// stays on the interpreter.
 package pm;
   typedef enum logic [3:0] {MuT = 4'h6, MuF = 4'h9} mu_t;
   function automatic logic mu_invalid(mu_t val);

@@ -2,8 +2,7 @@
 //! variable of its name. A compiled method took the packed ranges of the
 //! hidden variable for its own: `a[1]` on its `logic [31:0] a` read a byte
 //! where the module declares a `logic [3:0][7:0] a`. The design lists the
-//! forms with a wrong result, so none may appear. Verilator 5.046 prints the
-//! same.
+//! forms with a wrong result, so none may appear.
 
 use super::check_output::check;
 

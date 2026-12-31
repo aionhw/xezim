@@ -1,7 +1,6 @@
 //! §11.5.1, §7.4.6: bits of a member of a packed struct formal by an index
 //! that lies outside the member's range or is x: 0 from a 2-state member, x
-//! from a 4-state one. The rows are worked out by hand; Verilator has no x and
-//! folds an index into the range.
+//! from a 4-state one. The rows are worked out by hand.
 
 use super::hidden_parameter_names::rows;
 

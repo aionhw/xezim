@@ -2,7 +2,7 @@
 //! packed array of packed structs of its name. The width of an element and
 //! the place of its members (§7.2.1, §7.4.1) must then come from the method's
 //! own declaration. The design lists the forms with a wrong result, so none
-//! may appear. Verilator 5.046 prints the same.
+//! may appear.
 
 use super::check_output::check;
 

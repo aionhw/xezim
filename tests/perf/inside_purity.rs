@@ -2,8 +2,7 @@
 //! constants is pure, so it compiles inline; a range, a variable, a formal named
 //! like a parameter, an array or a wildcard member keeps it on the interpreter.
 //! An item of a `case ... inside` can also be a range of constants.
-//! The first test's lines are Verilator's; the 4-state test's are the
-//! interpreter's, which follow the LRM (Verilator keeps no x or z).
+//! Check both two-state and four-state operands.
 
 use std::path::PathBuf;
 use std::process::Command;

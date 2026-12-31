@@ -9,8 +9,7 @@
 //! `packed_elem_member_assigns.sv` has one-element, descending, ascending and
 //! offset arrays, members of members, unpacked arrays of structs, constant
 //! and variable indices, and ports that drive members of elements of an
-//! array inside a struct. The values are Verilator 5.046's where every index
-//! is in range and known; an out-of-range or x index reads x from a 4-state
+//! array inside a struct. An out-of-range or x index reads x from a 4-state
 //! element (§7.4.6) and 0 from a 2-state one.
 //!
 //! `packed_elem_array_members.sv` selects from an array member of such an

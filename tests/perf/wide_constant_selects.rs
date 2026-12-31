@@ -1,7 +1,6 @@
 //! §11.5.1, §6.20.2: selects of constants wider than 64 bits, which a function
 //! gets as an argument. Native code (`XEZIM_JIT=1` in a `jit` build) holds a
-//! constant in a 64-bit register and read the wrong bits. The rows are
-//! Verilator 5.046's.
+//! constant in a 64-bit register and read the wrong bits.
 
 use std::path::PathBuf;
 use std::process::Command;

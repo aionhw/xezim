@@ -1437,6 +1437,7 @@ fn scoped_packed_cells_keep_element_width() {
     let cases = [
         ("pkg_qualified_packed_param_2852.sv", "TEST_PASS"),
         ("packed_calls.sv", "bytes 11 81 56 1182"),
+        ("packed_method_formals.sv", "DONE"),
     ];
     for (file, row) in cases {
         for mode in ["0", "1"] {

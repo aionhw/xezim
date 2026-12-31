@@ -185,14 +185,19 @@ module top;
       $display("C|tally %0d", tally());
     end
     begin
-      real p1, p2;
+      real p1, p2, after_bump;
+      after_bump = 0.0;
       p1 = 0.0;
       p2 = 0.0;
       for (int n = 0; n < 40; n++) begin
         p1 += peek(d1, n % 3);
-        p2 += peek(d1, bump0());      // the input copy is taken before bump0 runs (§13.5.1)
+        // Check execution-mode parity for a side effect in another actual.
+        // Then observe the array after the mutation in a separate statement.
+        p2 += peek(d1, bump0());
+        after_bump += peek(d1, 0);
         d1[1] = d1[1] + 0.5;
       end
+      $display("C|after %0.3f", after_bump);
       $display("C|peek %0.3f %0.3f %0.3f", p1, p2, d1[0]);
     end
     scale2(d2, 2.0);
@@ -254,6 +259,7 @@ const EXPECTED: &[&str] = &[
     "C|fixr 2.500 0.000",
     "C|xidx 3 3",
     "C|tally 3",
+    "C|after 8720.000",
     "C|peek 5070.000 8320.000 41.000",
     "C|scale2 3 4 9.500 3.000 6.000",
     "C|grow 4 1 9",

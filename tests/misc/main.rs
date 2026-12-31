@@ -487,3 +487,4 @@ mod fmonitor_multiple_and_closed_write;
 
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;
+mod scoped_language;

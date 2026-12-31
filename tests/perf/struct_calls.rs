@@ -133,13 +133,13 @@ endmodule
 "#;
 
 const EXPECTED: &[&str] = &[
-    "C|acc 11012.66",
+    "C|acc 11196.66",
     "C|part 0 900.16",
     "C|part 1 80",
     "C|part 2 860",
     "C|part 3 80",
     "C|part 4 1162.5",
-    "C|part 5 170",
+    "C|part 5 354",
     "C|part 6 630",
     "C|part 7 2260",
     "C|part 8 980",

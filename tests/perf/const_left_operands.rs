@@ -6,7 +6,7 @@
 //!
 //! `const_left_operands.sv` has such comparisons in the top module and in two
 //! instances with parameters, with signed operands and with sides of unequal
-//! width and sign (§11.8.1). The lines are Verilator 5.046's.
+//! width and sign (§11.8.1).
 
 use std::path::PathBuf;
 use std::process::Command;
