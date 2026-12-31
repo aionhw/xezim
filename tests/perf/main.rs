@@ -16,6 +16,7 @@ mod packed_matrix_workload;
 mod design_shape_regression;
 mod front_end_levers;
 mod comb_fixed_bit;
+mod late_default_disable;
 mod loop_block_counters;
 mod packed_record_edge_loop;
 mod packed_member_path_store;
