@@ -591,6 +591,7 @@ mod block_local_param_dims;
 mod self_determined_ternary_mixed_signed_width;
 mod narrow_signed_index_negative_lsb;
 mod packed_struct_local_member_store;
+mod two_state_static_locals;
 
 mod nested_string_concat_param;
 mod submodule_struct_array_member_writes;

@@ -8,6 +8,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A static local of a task or function that has a 2-state
+  type and an initializer (`static bit [31:0] r = 0;`) drops x and z when it
+  is written, as other 2-state variables do (§6.3.1, §6.11.2). It kept them,
+  so `r = x; r === 0` was false. The same goes for a member of a 2-state
+  packed struct (`s.a = x`) in such a local and in the locals of an `initial`
+  block. A select or member of a class property keeps its x and z bits when a
+  2-state module variable has the property's name (§23.9).
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
