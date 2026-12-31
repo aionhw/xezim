@@ -2433,6 +2433,40 @@ impl Simulator {
         })
     }
 
+    /// #2852: whether the head of a select chain names a scope-qualified packed
+    /// object (`C::CP`, `pkg::C::CP`, `p::WX`) whose element geometry
+    /// elaboration registered under the qualified key. The class-static query
+    /// answers `Other` for a packed PARAMETER — the generic declared-packed path
+    /// can still read it, but only where this registration exists, so it gates
+    /// the fall-through instead of every qualified name.
+    fn scope_qualified_packed_registered(&self, expr: &Expression) -> bool {
+        fn head_ident(e: &Expression) -> Option<&crate::ast::expr::HierarchicalIdentifier> {
+            match &e.kind {
+                ExprKind::Index { expr, .. } => head_ident(expr),
+                ExprKind::RangeSelect(bx) => head_ident(&bx.expr),
+                ExprKind::MemberAccess(bx) => head_ident(&bx.expr),
+                ExprKind::Paren(bx) => head_ident(bx),
+                ExprKind::Ident(h) => Some(h),
+                _ => None,
+            }
+        }
+        let Some(h) = head_ident(expr) else {
+            return false;
+        };
+        if h.path.len() < 2 {
+            return false;
+        }
+        let joined = h
+            .path
+            .iter()
+            .map(|s| s.name.name.as_str())
+            .collect::<Vec<_>>()
+            .join("::");
+        self.module.packed_full_dims.contains_key(&joined)
+            || self.module.packed_struct_fields.contains_key(&joined)
+            || self.module.packed_signal_elem_widths.contains_key(&joined)
+    }
+
     pub(super) fn declared_packed_access(
         &mut self,
         expr: &Expression,
@@ -2451,10 +2485,24 @@ impl Simulator {
                 if !self.class_member_names().statics.is_empty()
                     && let Some(access) = self.declared_static_packed_root(expr, below)
                 {
-                    return match access {
-                        DeclaredStaticAccess::Packed(value) => Some(value),
-                        DeclaredStaticAccess::Other => None,
-                    };
+                    match access {
+                        DeclaredStaticAccess::Packed(value) => return Some(value),
+                        // #2852: a class-scope packed PARAMETER (`C::CP[1]`,
+                        // `C::CLP[1].f`) is a static member but not a static
+                        // PROPERTY, so the query answers `Other`. Bailing here
+                        // abandoned the whole declared-packed path and left the
+                        // select to a plain bit-select, while the whole-vector
+                        // read (`C::CP`) was already right. Elaboration
+                        // registers the element geometry, the declared type, and
+                        // the element field layout under the qualified key; when
+                        // that registration exists, fall through to the generic
+                        // path, which reads it.
+                        DeclaredStaticAccess::Other => {
+                            if !self.scope_qualified_packed_registered(expr) {
+                                return None;
+                            }
+                        }
+                    }
                 }
                 if !self.no_class_objects()
                     && let Some(access) = self.class_coll_packed_access(expr, below)
@@ -2604,12 +2652,52 @@ impl Simulator {
                             || self.bare_name_is_class_channel(&h.path[0].name.name)
                             || self.hier_parent_handle(h).is_some()))
                 {
-                    return self.class_coll_packed_access(expr, below);
+                    if let Some(access) = self.class_coll_packed_access(expr, below) {
+                        return Some(access);
+                    }
+                    // #2852: a class-scope packed PARAMETER is not a class
+                    // collection, so the probe above answers nothing; it used to
+                    // end the search here and the select degraded to a bit
+                    // select. With the qualified registration on file, keep
+                    // walking: the generic path below reads the element geometry.
+                    if !self.scope_qualified_packed_registered(expr) {
+                        return None;
+                    }
                 }
-                let (name, frame_bound) = match self.frame_bound_bare_name(h) {
+                let (mut name, frame_bound) = match self.frame_bound_bare_name(h) {
                     Some(local) => (local.to_owned(), true),
                     None => (self.resolve_hier_name(h).into_owned(), false),
                 };
+                // #2852: the scope search reduces a scope-qualified constant
+                // (`C::CP`, `p::WX`) to its bare member name, which names no
+                // declaration of this scope — so the walk gave up and the select
+                // degraded to a bit select. Elaboration registers the declared
+                // type and the element geometry under the QUALIFIED key; read the
+                // declaration there, but only where that key ALSO has storage of
+                // its own (a cell, a collection, or a class constant) — else the
+                // resolved bare name is the right object and must be kept.
+                if h.path.len() > 1 && !frame_bound && !name.contains("::") {
+                    let joined = h
+                        .path
+                        .iter()
+                        .map(|s| s.name.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("::");
+                    let registered = self.module.packed_full_dims.contains_key(&joined)
+                        || self.module.packed_struct_fields.contains_key(&joined)
+                        || self.module.packed_signal_elem_widths.contains_key(&joined);
+                    let own_storage = self.signal_name_to_id.contains_key(&joined)
+                        || self.has_array_entry(&joined)
+                        || self.has_array_2d_or_nd(&joined)
+                        || self.has_dynamic_array(&joined)
+                        || self.has_assoc_entry(&joined)
+                        || joined
+                            .split_once("::")
+                            .is_some_and(|(c, _)| self.module.classes.contains_key(c));
+                    if registered && own_storage {
+                        name = joined;
+                    }
+                }
                 let is_assoc = self.is_associative_array(&name);
                 // §7.2.1, §7.4.3: a packed struct member spelled as one
                 // hierarchical name (`s.m`) has no declaration of its own;
@@ -3055,13 +3143,47 @@ impl Simulator {
                 {
                     return Some(access);
                 }
+                // #2852: inside a class method the parser's `scope::name`
+                // spelling arrives as a member access whose receiver is the
+                // package or class NAME, so the walk below resolved the receiver
+                // alone (`p`, `C`) and matched no declaration — the select
+                // degraded to a bit select. The qualified registration IS this
+                // object's own shape, so rebuild the qualified name and walk it.
+                if let ExprKind::Ident(h) = &base.kind
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                {
+                    let root = h.path[0].name.name.as_str();
+                    let qualified = self.module.packages.contains(&h.path[0].name.name)
+                        || self.module.classes.contains_key(root);
+                    if qualified {
+                        let q = format!("{}::{}", root, member.name);
+                        if self.module.packed_full_dims.contains_key(&q)
+                            || self.module.packed_struct_fields.contains_key(&q)
+                            || self.module.packed_signal_elem_widths.contains_key(&q)
+                        {
+                            return self.declared_packed_access_at(
+                                &Self::flat_name_ident(q, expr.span),
+                                below,
+                            );
+                        }
+                    }
+                }
                 if !self.class_member_names().statics.is_empty()
                     && let Some(access) = self.declared_static_packed_root(expr, below)
                 {
-                    return match access {
-                        DeclaredStaticAccess::Packed(value) => Some(value),
-                        DeclaredStaticAccess::Other => None,
-                    };
+                    match access {
+                        DeclaredStaticAccess::Packed(value) => return Some(value),
+                        // #2852: as in the identifier arm above — a class-scope
+                        // packed parameter answers `Other` here, and the member
+                        // select (`C::CLP[1].f`) must still reach the generic
+                        // path that reads the qualified registration.
+                        DeclaredStaticAccess::Other => {
+                            if !self.scope_qualified_packed_registered(expr) {
+                                return None;
+                            }
+                        }
+                    }
                 }
                 // A packed value of an instance's variable is no object, so it
                 // is found first: the class probe evaluates the whole receiver,
@@ -3432,9 +3554,19 @@ impl Simulator {
         self.static_local_keys.contains(&key).then_some(key)
     }
 
-    pub(super) fn packed_local_value(&self, name: &str) -> Option<Value> {
+    pub(super) fn packed_local_value(&mut self, name: &str) -> Option<Value> {
         if let Some(key) = self.packed_local_static_key(name) {
             return self.static_local_vars.get(&key).cloned();
+        }
+        // #2852: a class-scope packed parameter (`C::CP[1]`, `C::CLP[1].f`) has
+        // no storage cell of its own: the elaborated parameter table holds a
+        // placeholder for it (its initializer is evaluated on demand), so the
+        // slice of a packed element read zero. Ask the class's own constant.
+        if let Some((cls, member)) = name.split_once("::")
+            && self.module.classes.contains_key(cls)
+            && let Some(v) = self.class_scoped_const(cls, member)
+        {
+            return Some(v);
         }
         // §13.5.2: a selected read can take this path before the
         // ordinary alias redirect. Read the actual, not the copy-in slot.

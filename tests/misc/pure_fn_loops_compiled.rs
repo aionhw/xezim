@@ -4,16 +4,7 @@
 //! arms at all, so fixing purity alone would only have moved the bail.
 //! Both landed together; every value below is reference-simulator verified.
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn while_and_do_while_helpers_inline_and_compute() {

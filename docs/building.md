@@ -164,3 +164,19 @@ single command when `../xezim-core` exists.
 
 `cargo tree -p xezim-core` shows which copy is in use (a path in parentheses
 means your local checkout is active).
+
+When testing a version bump, check both dependencies before starting a long
+regression. An existing lockfile can keep the previous version even with the
+local patch enabled. If Cargo says the patch was unused, update only the
+paired packages and check again.
+
+```bash
+cargo update -p xezim-core -p sv-parser
+cargo tree --depth 1
+```
+
+Both packages should show the local paths and the intended version. Before
+tagging a release, push the tested core revision to `main`, set both
+`rev` entries in the simulator manifest to that commit, remove the local
+override and run `cargo fetch`. Check the dependency tree again to confirm
+both packages resolve to the published revision.

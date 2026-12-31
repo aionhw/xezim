@@ -17,16 +17,7 @@
 //! specifically — an unpacked struct stores members as separate `base.member`
 //! frame keys, so the flattened name happens to match.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 /// The distilled case: a packed-struct formal of a task in a NON-root module.
 #[test]

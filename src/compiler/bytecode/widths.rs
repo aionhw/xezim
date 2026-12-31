@@ -1137,6 +1137,16 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn expr_max_width(&self, expr: &Expression) -> u32 {
+        if matches!(expr.kind, ExprKind::Index { .. })
+            && let Some(dims) = self.scoped_cell_dims(expr)
+        {
+            return dims
+                .iter()
+                .try_fold(1u32, |w, &(l, r)| {
+                    w.checked_mul(u32::try_from(l.abs_diff(r)).ok()?.checked_add(1)?)
+                })
+                .unwrap_or(1);
+        }
         if let Some((width, _)) = self.fixed_element(expr) {
             return width;
         }

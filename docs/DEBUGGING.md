@@ -187,6 +187,26 @@ tracing with a diagnostic and preserves the design's result.
   builds without `UVM_NO_DPI` — xezim provides the UVM DPI-C helpers
   natively, no shared library needed).
 
+## Comparing method execution
+
+If a method gives a different answer after repeated calls, run the same input
+in separate processes. From the repository root, try the scoped packed array
+regression with `xezim` on your path.
+
+```bash
+case_file=tests/issue_cases/packed_calls.sv
+xezim --no-cache -s top "$case_file"
+XEZIM_COMPILE_METHODS=0 xezim --no-cache -s top "$case_file"
+XEZIM_METHOD_TIER=0 xezim --no-cache -s top "$case_file"
+```
+
+All three runs should print `bytes 11 81 56 1182` with no `FAIL` lines.
+The first uses the default threshold of 32 calls. The second disables method
+compilation. The third attempts compilation on the first call. Unsupported
+operations can still run in the interpreter. Leave the threshold unset to
+reproduce default behavior, since an explicit threshold also enables loop
+iteration tracking.
+
 ## Scheduler A/B switches
 
 Same-edge process ordering is reference-verified (always blocks first, then

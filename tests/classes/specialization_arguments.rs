@@ -2,14 +2,7 @@
 //! specialization are read in the scope that writes them, also in a typedef,
 //! an `extends` clause and a module that is instantiated with other types.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// A package class as a type argument of a typedef and of a base class.
 #[test]

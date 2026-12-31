@@ -14,10 +14,7 @@
 //! Validated byte-for-byte against the reference simulator.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 fn assert_pass(sim: &xezim::compiler::Simulator, tag: &str) {
     let msgs = messages(sim);

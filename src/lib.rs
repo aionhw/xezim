@@ -233,7 +233,7 @@ fn design_cache_key_for(
     let mut hash = CacheHash::new();
     hash.bytes(XEZIM_BYTECODE_MAGIC);
     // Re-elaborate cached port defaults, switch terminals and timed expect statements.
-    hash.text("port-defaults-switch-slices-expect-ranges-v1");
+    hash.text("port-defaults-switch-slices-expect-ranges-v2");
     // §23.9, §27.4: generated continuous assignments retain the bound delay operands.
     hash.text("class-scope-member-marker-v1");
     hash.text("generate-continuous-delay-binding-v1");

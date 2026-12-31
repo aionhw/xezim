@@ -44,9 +44,7 @@ fn u(sim: &xezim::compiler::Simulator, n: &str) -> u64 {
         .unwrap_or_else(|| panic!("{} not u64-able (x/z?)", n))
 }
 
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 fn line(sim: &xezim::compiler::Simulator, tag: &str) -> String {
     let o = outs(sim);

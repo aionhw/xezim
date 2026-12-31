@@ -5,10 +5,7 @@
 //! Reference-validated.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 #[test]
 fn real_member_survives_whole_struct_assignment() {

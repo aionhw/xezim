@@ -4,12 +4,7 @@
 //! dimension the executor used to iterate one packed dimension and leave the
 //! other variables x: `u7_t [4:0][1:0]` gave 5 iterations instead of 10 and a
 //! `bit [6:0][4:0][1:0]` gave 7 instead of 35. Reference-verified counts.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn foreach_two_vars_over_packed_only_array_iterates_both_dimensions() {

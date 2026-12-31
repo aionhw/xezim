@@ -11,12 +11,7 @@
 //! A multi-dimensional source (`dst[1] = src` with `src [2][2]` into
 //! `dst [2][2][2]`) is covered in `unpacked_row_nd_array_store.rs`.
 
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn assert_line(msgs: &[String], want: &str) {
     assert!(

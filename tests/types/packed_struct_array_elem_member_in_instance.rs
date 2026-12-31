@@ -6,12 +6,7 @@
 //! where the child's `N` is keyed `u.N`; the shape collapsed to a 1-bit
 //! element and `par[i].a` read and wrote bit `i` of the whole array (#816).
 //! Expected values agree with the reference simulator.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn assert_line(msgs: &[String], want: &str) {
     assert!(

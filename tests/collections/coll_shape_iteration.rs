@@ -8,18 +8,7 @@
 //! The `%p` layout of an associative array is implementation-defined; the
 //! expected values use the house style (`'{key:value}`, see
 //! assoc_coll_rows.rs).
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 /// Every shape, module scope: `%p`, `num`/`size`, `exists`, `first`/`next`,
 /// and a full-depth and partial `foreach`.

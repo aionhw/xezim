@@ -115,7 +115,7 @@ pub(crate) struct MethodAdmission {
     /// class's `get(output ...)` vs another's input-only `get`) from
     /// spuriously declining the other call's compile.
     pub writeback_positions: HashMap<(String, String), HashSet<usize>>,
-    /// Formal positions with unpacked dimensions (directly or through a
+    /// Formal positions with unpacked structs or dimensions (directly or through a
     /// typedef), keyed like `writeback_positions` by the class that declares
     /// the method; free functions and tasks under the class `""` and their
     /// unqualified name.
@@ -1067,6 +1067,9 @@ pub struct BytecodeCompiler<'a> {
     pub(crate) class_foreach_bounds: HashMap<String, Vec<(i64, i64)>>,
     pub(crate) vif_registers: HashMap<String, String>,
     pub(crate) vif_functions: Option<&'a HashMap<String, FunctionDeclaration>>,
+    /// Struct-valued type arguments belong to this receiver specialization,
+    /// never to the design-wide admission cache (§8.25).
+    pub(crate) bound_struct_formals: HashMap<(String, String), HashSet<usize>>,
     pub(crate) method_admission: Option<std::rc::Rc<MethodAdmission>>,
     /// Per-specialization instance field widths and signedness for `this` when
     /// the class chain has value parameters (where `MethodAdmission` cannot
@@ -1661,6 +1664,7 @@ impl<'a> BytecodeCompiler<'a> {
             class_foreach_bounds: HashMap::default(),
             vif_registers: Default::default(),
             vif_functions: None,
+            bound_struct_formals: HashMap::default(),
             method_admission: None,
             this_field_widths: HashMap::default(),
             this_field_signed: HashSet::default(),

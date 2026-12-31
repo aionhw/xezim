@@ -12,10 +12,7 @@
 //!    unrelated ancestor property and printed members of the wrong enum.
 
 use xezim::simulate;
-
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 /// Reference: SEV_INFO=5 and SEV_ERR=9 (member names of the KEY enum).
 #[test]

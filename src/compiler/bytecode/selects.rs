@@ -1516,6 +1516,49 @@ impl<'a> BytecodeCompiler<'a> {
             .find(|n| self.signal_name_to_id.contains_key(n.as_str()))
     }
 
+    /// §7.4.1, §8.9, §26.3. A scope-qualified cell in a method is
+    /// parsed as a member access. Use the geometry of the cell that
+    /// LoadStatic or LoadSignal reads, including after an outer index.
+    pub(super) fn scoped_cell_dims(&self, e: &Expression) -> Option<&[(i64, i64)]> {
+        if !self.method_mode || !self.inlining_stack.is_empty() {
+            return None;
+        }
+        let mut base = e;
+        let mut depth = 0;
+        while let ExprKind::Index { expr, .. } = &base.kind {
+            depth += 1;
+            base = expr;
+        }
+        let ExprKind::MemberAccess(access) = &base.kind else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &access.expr.kind else {
+            return None;
+        };
+        let [owner] = h.path.as_slice() else {
+            return None;
+        };
+        if !access.scoped || h.root.is_some() || !owner.selects.is_empty() {
+            return None;
+        }
+        let scope = &owner.name.name;
+        let field = &access.member.name;
+        let dims = if self.method_class.as_ref() == Some(scope)
+            && self.static_member_names.contains(field)
+            && !self.static_coll_member_names.contains(field)
+        {
+            self.coll_elem_packed_dims.get(field)?.as_slice()
+        } else {
+            let key = self
+                .method_admission
+                .as_ref()?
+                .package_cells
+                .get(&format!("{scope}::{field}"))?;
+            self.packed_full_dims?.get(key.as_str())?.as_slice()
+        };
+        dims.get(depth..).filter(|d| !d.is_empty())
+    }
+
     /// §7.2.1, §7.4.1: the packed dimensions, outermost first, left on the
     /// value that the member-select chain `e` names (`a.R[1].m` on a member
     /// `logic [3:0][7:0] m` of an element of `R` has `[3:0][7:0]`), when that

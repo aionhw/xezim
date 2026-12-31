@@ -6,17 +6,7 @@
 //! a packed union's first member, `%0p` as `%p`, and no space before an
 //! associative array's closing brace.
 
-use xezim::simulate;
-
-fn t_lines(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .filter(|m| m.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged as t_lines;
 
 const SGN: &str = r#"
 // top: t8_5

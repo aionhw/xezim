@@ -1,14 +1,7 @@
 //! Results of functions that return members of an interface or a virtual
 //! interface (§13.4.1, §25.9).
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// `return i.d` through a virtual interface, an instance and a modport gives
 /// the value, not the handle.

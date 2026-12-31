@@ -366,3 +366,6 @@ mod config_declarations;
 
 mod upward_path_heads;
 mod ordered_and_named_defaults;
+
+#[path = "../fixtures/sim_output.rs"]
+mod sim_output;

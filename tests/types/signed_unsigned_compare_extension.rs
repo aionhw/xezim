@@ -15,16 +15,7 @@
 //! lives twice — `Value::is_equal` and the VM fast path `vm_is_equal` — and
 //! `vm_fastpath_tests::binary_ops_match_value_methods` pins them together.
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn narrow_signed_vs_wider_unsigned_zero_extends() {

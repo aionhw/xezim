@@ -20,16 +20,7 @@
 //! same way: refuse the per-statement fallback so the block rolls back to one
 //! AST-interpreted unit.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 /// The distilled case: a block-local scalar written by a compiled statement and
 /// read by a fallback statement in the same block.

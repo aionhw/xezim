@@ -13,10 +13,7 @@
 //! `do_write` returned without storing.
 
 use xezim::simulate;
-
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 #[test]
 fn vif_through_nested_inout_formals_and_type_param_property() {

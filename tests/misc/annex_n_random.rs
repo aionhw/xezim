@@ -2,18 +2,7 @@
 //! functions run the standard's generators, so a seed gives the sequence
 //! every conforming simulator gives (iverilog
 //! agrees on `$random`). xezim used a generator of its own.
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 /// No-seed `$random` starts at seed 0; a seeded call advances its seed in place.
 #[test]

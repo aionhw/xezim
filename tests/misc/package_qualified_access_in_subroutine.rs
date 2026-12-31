@@ -6,10 +6,7 @@
 //! easy to miss. Package variables live in the table under their bare name;
 //! both sides now strip the prefix and re-enter.
 use xezim::simulate;
-
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 #[test]
 fn package_writes_inside_task_and_function_land() {

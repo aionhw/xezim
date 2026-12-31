@@ -29,10 +29,7 @@
 //!    `resolve_class_member_typedef_spec` to the dispatcher.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 // ── 1. implicit-return `funcname = new(args)` keeps the handle ────────
 // A package-scoped class `C` and two class-returning functions: `mk_direct`

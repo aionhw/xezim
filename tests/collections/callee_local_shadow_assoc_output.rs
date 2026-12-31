@@ -17,10 +17,7 @@
 //! Verified byte-for-byte against reference simulators.
 
 use xezim::simulate;
-
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 #[test]
 fn output_assoc_survives_callee_local_same_name() {
