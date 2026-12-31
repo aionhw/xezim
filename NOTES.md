@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Signed members of a struct returned by a call keep their
+  sign when the call is itself an argument (`f(make())`) (§6.11.3, §13.4.1).
+
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).

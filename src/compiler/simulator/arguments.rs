@@ -2028,7 +2028,45 @@ impl Simulator {
         // Only this call's `return` may leave dynamic members staged.
         self.pending_ret_struct = None;
         let v = self.eval_expr(e);
-        Some(self.split_packed_struct(base, su, &v).into_iter().collect())
+        let mut leaves = self.split_packed_struct(base, su, &v);
+        // §6.11.3, §13.4.1: the packed value has no sign per member.
+        for (key, leaf) in &mut leaves {
+            if !leaf.is_real
+                && self
+                    .struct_leaf_type(su, &key[base.len()..])
+                    .is_some_and(|dt| self.type_is_signed_concrete(dt))
+            {
+                leaf.is_signed = true;
+            }
+        }
+        Some(leaves.into_iter().collect())
+    }
+
+    /// The type of the member that leaf `tail` (`.a`, `.inner.x`,
+    /// `.arr[2].y`, as `struct_leaf_layout` spells a key after its base)
+    /// names in `su`.
+    fn struct_leaf_type<'a>(
+        &'a self,
+        mut su: &'a crate::ast::types::StructUnionType,
+        tail: &str,
+    ) -> Option<&'a DataType> {
+        let mut segs = tail.strip_prefix('.')?.split('.').peekable();
+        loop {
+            let seg = segs.next()?;
+            let name = seg.split('[').next().unwrap_or(seg);
+            let dt = &su
+                .members
+                .iter()
+                .find(|m| m.declarators.iter().any(|d| d.name.name == name))?
+                .data_type;
+            if segs.peek().is_none() {
+                return Some(dt);
+            }
+            match self.resolve_dt_ref(dt) {
+                DataType::Struct(inner) => su = inner,
+                _ => return None,
+            }
+        }
     }
 
     /// The lvalue naming leaf `tail` (`.a`, `.inner.x`, `.arr[2].y`, as
