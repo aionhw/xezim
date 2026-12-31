@@ -45,6 +45,12 @@ impl Simulator {
         self.decl_param_rows.get()
     }
 
+    /// Deterministic §10.3 work: the reads visited to defer the continuous
+    /// assignments a process's blocking writes trigger.
+    pub fn deferred_read_visits(&self) -> u64 {
+        self.deferred_read_visits
+    }
+
     /// Deterministic §23.9 work: the design-wide signals compared to find a
     /// bare name by its last segment.
     pub fn leaf_name_candidates(&self) -> u64 {
