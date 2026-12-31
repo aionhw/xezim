@@ -134,7 +134,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.7: SuspendedProc carries the event waiter it re-arms on resume.
 // §8.25: the widths of properties per specialization are no longer saved.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc0";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc1";
 
 #[derive(Default)]
 struct Session {

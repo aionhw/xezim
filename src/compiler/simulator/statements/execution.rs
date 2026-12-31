@@ -2238,7 +2238,15 @@ impl Simulator {
                     // silently drops a temporal property.
                     let mut clocked: Option<(Vec<EventExpr>, Expression)> = None;
                     if !matches!(resolved_expr.kind, ExprKind::SvaClocked(_)) {
-                        clocked = self.sva_lift_embedded_clock(&resolved_expr);
+                        clocked = self.sva_lift_embedded_clock(&resolved_expr).or_else(|| {
+                            // §16.13.2: `(@(posedge c0) a) and
+                            // (@(posedge c1) b)` — distinct operand clocks
+                            // are a multiclocked property, not an unclocked
+                            // one to drop; attempts start at the first
+                            // operand's clock.
+                            self.sva_leading_embedded_clock(&resolved_expr)
+                                .map(|events| (events, resolved_expr.clone()))
+                        });
                     }
                     if clocked.is_none() {
                         clocked = match &resolved_expr.kind {

@@ -8,6 +8,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- Multiclocked properties (§16.13.2) run each part on its own clock:
+  `(@(posedge c0) a) and (@(posedge c1) b)`, a clocked implication or
+  `if`/`if-else` consequent, `always` over a multiclocked property, and
+  an `intersect` operand naming the leading clock again. A procedural
+  concurrent assertion with a multiclocked property (§16.14.6) starts
+  its attempt at the leading clock's next tick. Checkpoint files from
+  older builds must be regenerated.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

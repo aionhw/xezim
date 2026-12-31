@@ -81,6 +81,41 @@ impl Simulator {
         Some((site_events, e.clone()))
     }
 
+    /// §16.13.2: the leading clock of a multiclocked `and`/`or` whose
+    /// operands carry their own clocks — `(@(posedge c0) a) and
+    /// (@(posedge c1) b)` has no clock of its own, so an attempt starts
+    /// at the first operand's clock and each operand then runs on its
+    /// own. `None` for any other shape, whose clock is inferred as
+    /// usual.
+    pub(super) fn sva_leading_embedded_clock(
+        &self,
+        e: &Expression,
+    ) -> Option<Vec<crate::ast::stmt::EventExpr>> {
+        use crate::ast::expr::BinaryOp;
+        let mut e = e;
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        let ExprKind::Binary { op, left, right } = &e.kind else {
+            return None;
+        };
+        if !matches!(op, BinaryOp::SvaAnd | BinaryOp::SeqOr) {
+            return None;
+        }
+        let mut lists: Vec<(String, Vec<crate::ast::stmt::EventExpr>)> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = Default::default();
+        Self::collect_sva_clocks(left, self, &mut lists, &mut seen);
+        if lists.is_empty() {
+            return None;
+        }
+        let mut right_lists: Vec<(String, Vec<crate::ast::stmt::EventExpr>)> = Vec::new();
+        Self::collect_sva_clocks(right, self, &mut right_lists, &mut seen);
+        if right_lists.is_empty() {
+            return None;
+        }
+        Some(lists.into_iter().next().unwrap().1)
+    }
+
     /// Collect every clock event vector reachable from `e` as a
     /// canonical-keyed entry in `lists`: literal `SvaClocked` subtrees and
     /// the top-level clock of each referenced named sequence/property. The
@@ -1678,6 +1713,15 @@ impl Simulator {
                 })),
                 e.span,
             ) },
+            // §16.13: a named sequence under its own clocking event
+            // (`s1 intersect @(posedge c1) s2`) expands under that clock.
+            ExprKind::SvaClocked(bx) => Expression::new(
+                ExprKind::SvaClocked(Box::new(crate::ast::expr::SvaClockedData {
+                    events: bx.events.clone(),
+                    body: Box::new(self.sva_expand_named(&bx.body, depth)),
+                })),
+                e.span,
+            ),
             ExprKind::Binary { op, left, right } => Expression::new(
                 ExprKind::Binary {
                     op: op.clone(),
@@ -1746,9 +1790,22 @@ impl Simulator {
             // §16.13.1: the rest of a multiclocked sequence, on its own clock
             // (`sva_mc_clocks` collects the site's clocks, 0 the leading one).
             ExprKind::SvaClocked(bx_sva_clocked7) if self.sva_mc_clocks.is_some() => {let (events, body) = (&bx_sva_clocked7.events, &bx_sva_clocked7.body);
+                // The same clocking event named again is the same clock
+                // (§16.13.1: identical clocks do not change the clock), so
+                // `s1 intersect @(posedge c1) s2` under `@(posedge c1)`
+                // stays on clock 0.
+                let key: Vec<String> = events.iter().map(Self::sva_event_key).collect();
                 let clocks = self.sva_mc_clocks.as_mut().unwrap();
-                clocks.push(events.clone());
-                let k = u8::try_from(clocks.len() - 1).unwrap_or(u8::MAX);
+                let k = match clocks.iter().position(|c| {
+                    c.iter().map(Self::sva_event_key).collect::<Vec<_>>() == key
+                }) {
+                    Some(k) => k,
+                    None => {
+                        clocks.push(events.clone());
+                        clocks.len() - 1
+                    }
+                };
+                let k = u8::try_from(k).unwrap_or(u8::MAX);
                 SvaSeq::Clocked(k, Box::new(self.sva_seq_from_expr(body)))
             }
             // Outside a multiclocked site an inner clock is not modelled: its
@@ -2053,6 +2110,7 @@ impl Simulator {
             // Not modelled: initialisers ahead of `s_eventually` /
             // `s_always` of a boolean.
             SvaNode::Eventually(_) | SvaNode::Always(_) => {}
+            SvaNode::AlwaysProp(inner) | SvaNode::EventuallyProp(inner) => Self::sva_inject_init(inner, init),
         }
     }
 
@@ -2096,7 +2154,12 @@ impl Simulator {
             }
             ExprKind::Binary { op, left, right }
                 if matches!(op, BinaryOp::SvaAnd)
-                    && (Self::sva_has_property_op(left) || Self::sva_has_property_op(right)) =>
+                    && (Self::sva_has_property_op(left)
+                        || Self::sva_has_property_op(right)
+                        // §16.13.2: `(@(posedge c0) a) and (@(posedge c1) b)`
+                        // joins two properties on their own clocks, not one
+                        // sequence compound stepped on the leading clock.
+                        || self.sva_mc_clocks.is_some()) =>
             {
                 SvaNode::And(
                     Box::new(self.sva_compile_node(left)),
@@ -2105,7 +2168,9 @@ impl Simulator {
             }
             ExprKind::Binary { op, left, right }
                 if matches!(op, BinaryOp::SeqOr)
-                    && (Self::sva_has_property_op(left) || Self::sva_has_property_op(right)) =>
+                    && (Self::sva_has_property_op(left)
+                        || Self::sva_has_property_op(right)
+                        || self.sva_mc_clocks.is_some()) =>
             {
                 SvaNode::Or(
                     Box::new(self.sva_compile_node(left)),
@@ -2121,10 +2186,20 @@ impl Simulator {
                 SvaNode::Not(Box::new(self.sva_compile_node(operand)))
             }
             ExprKind::Unary { op, operand } if matches!(op, UnaryOp::SEventually) => {
-                SvaNode::Eventually((**operand).clone())
+                if Self::sva_has_inner_clock(operand) {
+                    // §16.13.2: the operand is a multiclocked property,
+                    // started afresh at every leading tick.
+                    SvaNode::EventuallyProp(Box::new(self.sva_compile_node(operand)))
+                } else {
+                    SvaNode::Eventually((**operand).clone())
+                }
             }
             ExprKind::Unary { op, operand } if matches!(op, UnaryOp::SAlways) => {
-                SvaNode::Always((**operand).clone())
+                if Self::sva_has_inner_clock(operand) {
+                    SvaNode::AlwaysProp(Box::new(self.sva_compile_node(operand)))
+                } else {
+                    SvaNode::Always((**operand).clone())
+                }
             }
             ExprKind::Binary { op, left, right }
                 if matches!(op, BinaryOp::Until | BinaryOp::SUntil) =>
@@ -2266,6 +2341,10 @@ impl Simulator {
             (SvaNode::Until { .. }, SvaState::Until { nonvacuous, .. }) => *nonvacuous,
             (SvaNode::Eventually(_), SvaState::Leaf(_))
             | (SvaNode::Always(_), SvaState::Leaf(_)) => true,
+            (SvaNode::AlwaysProp(inner), SvaState::PropRuns { runs, .. })
+            | (SvaNode::EventuallyProp(inner), SvaState::PropRuns { runs, .. }) => {
+                runs.iter().any(|st| Self::sva_attempt_nonvacuous(inner, st))
+            }
             // §16.14.8: an aborted attempt is vacuous; otherwise the body's
             // attempt decides.
             (
@@ -2286,6 +2365,10 @@ impl Simulator {
             (SvaNode::Seq(_, strong), SvaState::Seq(_)) => *strong,
             (SvaNode::Not(inner), SvaState::Not(ist)) => !Self::sva_fails_at_end(inner, ist),
             (SvaNode::Eventually(_), SvaState::Leaf(_)) => true,
+            (SvaNode::EventuallyProp(_), SvaState::PropRuns { .. }) => true,
+            (SvaNode::AlwaysProp(inner), SvaState::PropRuns { runs, .. }) => {
+                runs.iter().any(|st| Self::sva_fails_at_end(inner, st))
+            }
             (SvaNode::Impl { cons: cn, .. }, SvaState::Impl { cons, .. })
             | (SvaNode::Followed { cons: cn, .. }, SvaState::Followed { cons, .. }) => {
                 // A nonoverlapped consequent still waiting for its first
@@ -2597,6 +2680,9 @@ impl Simulator {
                 left: a, right: b, ..
             } => Self::sva_has_async_abort(a) || Self::sva_has_async_abort(b),
             SvaNode::Seq(..) | SvaNode::Eventually(_) | SvaNode::Always(_) => false,
+            SvaNode::AlwaysProp(inner) | SvaNode::EventuallyProp(inner) => {
+                Self::sva_has_async_abort(inner)
+            }
         }
     }
 
@@ -2650,6 +2736,10 @@ impl Simulator {
                 closed: false,
             },
             SvaNode::Eventually(_) | SvaNode::Always(_) => SvaState::Leaf(env.clone()),
+            SvaNode::AlwaysProp(_) | SvaNode::EventuallyProp(_) => SvaState::PropRuns {
+                env: env.clone(),
+                runs: Vec::new(),
+            },
             SvaNode::Abort { body, .. } => SvaState::Abort {
                 body: Box::new(Self::sva_new_state(body, env)),
                 env: env.clone(),
@@ -2792,6 +2882,15 @@ impl Simulator {
         let mut subs: Vec<SvaSubRun> = Vec::new();
         let mut carried: Vec<(usize, SvaEnv)> = Vec::new();
         if !run.started {
+            // §16.13.2: a subproperty clocked by another clock starts at
+            // that clock's nearest tick at or after the point its
+            // evaluation began (an `and` operand, an overlapping
+            // implication's consequent), not at the leading tick that
+            // happened to advance the attempt first.
+            let mask = self.sva_clk_mask;
+            if mask != u64::MAX && mask & (1u64 << nfa.clock_of(nfa.start)) == 0 {
+                return (Vec::new(), true);
+            }
             run.started = true;
             work.push((nfa.start, std::mem::take(&mut run.init_env), nonempty));
         } else {
@@ -3167,6 +3266,15 @@ impl Simulator {
         }
     }
 
+    /// The clock a consequent evaluation starts on (§16.13.2): a sequence
+    /// consequent's starting clock, else the leading clock.
+    fn sva_cons_clock(node: &SvaNode) -> u8 {
+        match node {
+            SvaNode::Seq(nfa, _) => nfa.clock_of(nfa.start),
+            _ => 0,
+        }
+    }
+
     /// Advance one attempt by one clock tick; `Some` when it is decided.
     pub(super) fn sva_advance(&mut self, node: &SvaNode, st: &mut SvaState) -> Option<SvaOutcome> {
         // §16.12.14: between ticks (`sva_abort_step`) only an asynchronous
@@ -3224,8 +3332,14 @@ impl Simulator {
                 let mut keep: Vec<(u32, SvaState)> = Vec::new();
                 for (mut delay, mut cst) in cons.drain(..) {
                     // A consequent waiting for its first tick has not
-                    // started: an abort step leaves it alone.
-                    if delay > 0 && !abort_step {
+                    // started: an abort step leaves it alone. §16.13.2: a
+                    // nonoverlapping consequent clocked by another clock
+                    // waits for that clock's strictly subsequent tick, so
+                    // only a tick of its own clock counts the delay down.
+                    if delay > 0
+                        && !abort_step
+                        && self.sva_clk_mask & (1u64 << Self::sva_cons_clock(cons_node)) != 0
+                    {
                         delay -= 1;
                     }
                     if delay > 0 {
@@ -3310,7 +3424,9 @@ impl Simulator {
                 let mut vacuous = false;
                 let mut keep = Vec::new();
                 for (mut delay, mut cst) in cons.drain(..) {
-                    if !abort_step {
+                    if !abort_step
+                        && self.sva_clk_mask & (1u64 << Self::sva_cons_clock(cons_node)) != 0
+                    {
                         delay = delay.saturating_sub(1);
                     }
                     if delay > 0 {
@@ -3495,6 +3611,52 @@ impl Simulator {
                     Some(SvaOutcome::Fail)
                 }
             }
+            // §16.13.2 `always p` / `s_eventually p` with `p`
+            // multiclocked: an evaluation of `p` starts at every leading
+            // tick. `always` fails when one fails and otherwise never
+            // resolves; `s_eventually` holds when one holds.
+            (
+                SvaNode::AlwaysProp(inner),
+                SvaState::PropRuns { env, runs },
+            ) => {
+                if abort_step {
+                    return None;
+                }
+                if self.sva_clk_mask & 1 != 0 {
+                    runs.push(Self::sva_new_state(inner, env));
+                }
+                let mut keep = Vec::new();
+                for mut st in runs.drain(..) {
+                    match self.sva_advance(inner, &mut st) {
+                        Some(SvaOutcome::Fail) => return Some(SvaOutcome::Fail),
+                        Some(_) => {}
+                        None => keep.push(st),
+                    }
+                }
+                *runs = keep;
+                None
+            }
+            (
+                SvaNode::EventuallyProp(inner),
+                SvaState::PropRuns { env, runs },
+            ) => {
+                if abort_step {
+                    return None;
+                }
+                if self.sva_clk_mask & 1 != 0 {
+                    runs.push(Self::sva_new_state(inner, env));
+                }
+                let mut keep = Vec::new();
+                for mut st in runs.drain(..) {
+                    match self.sva_advance(inner, &mut st) {
+                        Some(SvaOutcome::Pass) => return Some(SvaOutcome::Pass),
+                        Some(_) => {}
+                        None => keep.push(st),
+                    }
+                }
+                *runs = keep;
+                None
+            }
             // §16.12.14: the condition's sampled value, at a tick or (for
             // `accept_on` / `reject_on`) in a time step between ticks,
             // settles the evaluation without advancing the body in that
@@ -3556,6 +3718,9 @@ impl Simulator {
     pub(super) fn sva_holds_on(node: &SvaNode, top: bool) -> bool {
         match node {
             SvaNode::Seq(..) | SvaNode::Eventually(_) | SvaNode::Always(_) => top,
+            SvaNode::AlwaysProp(inner) | SvaNode::EventuallyProp(inner) => {
+                Self::sva_holds_on(inner, top)
+            }
             SvaNode::Impl { cons, .. } | SvaNode::Followed { cons, .. } => {
                 let follows = matches!(node, SvaNode::Followed { .. });
                 if top {
@@ -3737,23 +3902,40 @@ impl Simulator {
         hit
     }
 
-    /// §16.13.1: `e` is a sequence whose clock changes only where an
-    /// operand of a `##1` or `##0` starts with a clocking event
-    /// (`a ##1 @(posedge c2) b`), behind an optional `disable iff`.
+    /// §16.13: `e` is a sequence or property whose inner clocking events
+    /// the multiclock evaluation models: a clock change at a `##1`/`##0`
+    /// concatenation (§16.13.1), a clocked subproperty of `and`/`or`/
+    /// `iff`/`implies`/`until`, of an implication or followed-by
+    /// consequent, of `not`, `always` or `s_eventually`, and a clocked
+    /// operand of a sequence `intersect` (§16.13.2). An inner clock
+    /// anywhere else (a repetition, `throughout`, a match item, a
+    /// boolean operand) keeps the leading clock.
     pub(super) fn sva_multiclock_shape(e: &Expression) -> bool {
-        use crate::ast::expr::BinaryOp;
+        use crate::ast::expr::{BinaryOp, UnaryOp};
         match &e.kind {
             ExprKind::Paren(x) => Self::sva_multiclock_shape(x),
+            ExprKind::SvaClocked(bx) => Self::sva_multiclock_shape(&bx.body),
             ExprKind::Binary {
                 op: BinaryOp::SvaDisableIff,
                 left,
                 right,
             } => !Self::sva_has_inner_clock(left) && Self::sva_multiclock_shape(right),
-            ExprKind::Binary {
-                op: BinaryOp::SeqAnd,
-                left,
-                right,
-            } => Self::sva_multiclock_shape(left) && Self::sva_multiclock_shape(right),
+            ExprKind::Binary { op, left, right }
+                if matches!(
+                    op,
+                    BinaryOp::SeqAnd
+                        | BinaryOp::SvaAnd
+                        | BinaryOp::SeqOr
+                        | BinaryOp::Intersect
+                        | BinaryOp::Iff
+                        | BinaryOp::OrMinusArrow
+                        | BinaryOp::OrFatArrow
+                        | BinaryOp::Until
+                        | BinaryOp::SUntil
+                ) =>
+            {
+                Self::sva_multiclock_shape(left) && Self::sva_multiclock_shape(right)
+            }
             ExprKind::Binary {
                 op: BinaryOp::HashHash,
                 left,
@@ -3770,6 +3952,50 @@ impl Simulator {
                     }
                     _ => !Self::sva_has_inner_clock(left) && Self::sva_multiclock_shape(r),
                 }
+            }
+            ExprKind::Unary { op, operand }
+                if matches!(op, UnaryOp::SAlways | UnaryOp::SEventually)
+                    || (matches!(op, UnaryOp::LogNot) && Self::sva_is_temporal(operand)) =>
+            {
+                Self::sva_multiclock_shape(operand)
+            }
+            ExprKind::SystemCall(bx)
+                if matches!(
+                    bx.name.as_str(),
+                    "$sva_not" | "$sva_strong" | "$sva_weak"
+                ) && bx.args.len() == 1 =>
+            {
+                Self::sva_multiclock_shape(&bx.args[0])
+            }
+            ExprKind::SystemCall(bx)
+                if matches!(
+                    bx.name.as_str(),
+                    "$sva_implies" | "$sva_follow_overlap" | "$sva_follow_nonoverlap"
+                ) && bx.args.len() == 2 =>
+            {
+                Self::sva_multiclock_shape(&bx.args[0])
+                    && Self::sva_multiclock_shape(&bx.args[1])
+            }
+            ExprKind::SystemCall(bx)
+                if Self::sva_abort_marker(&bx.name) && bx.args.len() == 2 =>
+            {
+                !Self::sva_has_inner_clock(&bx.args[0])
+                    && Self::sva_multiclock_shape(&bx.args[1])
+            }
+            ExprKind::SystemCall(bx) if bx.name == "$sva_locals" && !bx.args.is_empty() => {
+                bx.args[..bx.args.len() - 1]
+                    .iter()
+                    .all(|a| !Self::sva_has_inner_clock(a))
+                    && Self::sva_multiclock_shape(bx.args.last().unwrap())
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                !Self::sva_has_inner_clock(condition)
+                    && Self::sva_multiclock_shape(then_expr)
+                    && Self::sva_multiclock_shape(else_expr)
             }
             _ => !Self::sva_has_inner_clock(e),
         }
@@ -4274,24 +4500,27 @@ impl Simulator {
         past_names.sort_unstable();
         past_names.dedup();
         let future = self.sva_future_clock(&body_expanded);
-        // §16.13: a sequence that changes clock part way runs each part on
-        // its own clock. Other uses of an inner clock keep the leading one.
-        let multiclock = !procedural
-            && Self::sva_has_inner_clock(&body_expanded)
+        // §16.13: a sequence or property that changes clock part way runs
+        // each part on its own clock, a procedural concurrent assertion
+        // included (§16.14.6: its attempt starts at the leading clock's
+        // next tick). Other uses of an inner clock keep the leading one.
+        let multiclock = Self::sva_has_inner_clock(&body_expanded)
             && Self::sva_multiclock_shape(&body_expanded);
         if !multiclock {
             Self::sva_strip_inner_clocks(&mut body_expanded);
         }
         self.sva_resolve_signals(&mut body_expanded);
         self.sva_lv_types = lv_types.clone();
-        self.sva_mc_clocks = multiclock.then(|| vec![Vec::new()]);
+        // Clock 0 is the leading clock, so an inner clocking event naming
+        // it again stays clock 0.
+        self.sva_mc_clocks = multiclock.then(|| vec![events.clone()]);
         let (mut disable, mut node) = self.sva_compile_site(&body_expanded);
         let mut sub_events: Vec<Vec<EventExpr>> = self
             .sva_mc_clocks
             .take()
             .map(|c| c.into_iter().skip(1).collect())
             .unwrap_or_default();
-        if multiclock && (!matches!(node, SvaNode::Seq(..)) || sub_events.len() > 63) {
+        if multiclock && sub_events.len() > 63 {
             Self::sva_strip_inner_clocks(&mut body_expanded);
             self.sva_lv_types = lv_types;
             (disable, node) = self.sva_compile_site(&body_expanded);
@@ -6582,15 +6811,19 @@ impl Simulator {
             let fired = std::mem::take(&mut self.sva_sites[i].fired);
             // §16.13: a tick of only a later clock of a multiclocked
             // sequence moves the attempts in flight and starts none.
-            let clk_mask = std::mem::take(&mut self.sva_sites[i].clk_mask);
+            let mut clk_mask = std::mem::take(&mut self.sva_sites[i].clk_mask);
             let multiclock = !self.sva_sites[i].sub_clocks.is_empty();
-            let lead = !multiclock || clk_mask & 1 != 0;
             // §16.14.6: an instance maturing in a time step whose tick has
             // passed (one queued after a `#0`) starts its attempt at that
             // tick; the attempts in flight have taken it already.
             let late = !fired
                 && !self.sva_sites[i].matured.is_empty()
                 && self.sva_sites[i].tick_time == Some(self.time);
+            if late {
+                // That tick was the leading clock's.
+                clk_mask |= 1;
+            }
+            let lead = !multiclock || clk_mask & 1 != 0;
             if !fired && !late {
                 if self.sva_sites[i].async_abort
                     && !self.sva_sites[i].attempts.is_empty()
@@ -6667,8 +6900,12 @@ impl Simulator {
             let is_monitor = self.sva_sites[i].kind == 3;
             let starts = is_monitor || !self.assert_ctl_on || self.sva_site_ctl(i).enabled();
             let mut started = 0usize;
-            if self.sva_sites[i].procedural {
-                // §16.14.6: one attempt per matured instance, none otherwise.
+            if self.sva_sites[i].procedural && lead {
+                // §16.14.6: one attempt per matured instance, none
+                // otherwise, starting at the leading clock's tick — a
+                // tick of only a later clock of a multiclocked property
+                // (§16.13) moves attempts in flight and starts none, so
+                // the matured instances wait for the leading tick.
                 for env in std::mem::take(&mut self.sva_sites[i].matured) {
                     if starts {
                         let st = Self::sva_new_state(&node, &env);
