@@ -1,14 +1,7 @@
 //! IEEE 1800-2023 §8.10: a static method needs no object, so it runs when its
 //! receiver is null, whatever expression gives the receiver.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// An array element, a queue element, a function result and a property.
 #[test]

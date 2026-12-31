@@ -4,12 +4,7 @@
 //! toggle later: `##2; -> ev;` was seen by a waiter parked on the event at
 //! the NEXT toggle, so a test comparing `$realtime` on both sides failed.
 //! Expected times are those of the reference simulator.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn trigger_from_a_clocking_resumed_process_wakes_waiters_in_the_same_step() {

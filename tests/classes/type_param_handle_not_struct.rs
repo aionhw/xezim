@@ -8,17 +8,7 @@
 //!
 //! Expected values are the reference simulator's.
 
-use xezim::simulate;
-
-fn t_lines(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .filter(|m| m.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged as t_lines;
 
 const SRC_SEQ: &str = r#"
 typedef struct { bit [7:0] a; bit [7:0] b; } pkt_s;

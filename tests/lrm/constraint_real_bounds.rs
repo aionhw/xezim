@@ -8,10 +8,7 @@
 //! `randomize()` trial was rejected.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 #[test]
 fn time_literal_range_bound_is_satisfiable() {

@@ -67,9 +67,7 @@ module top;
 endmodule
 "#;
 
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 #[test]
 fn forked_producer_put_wakes_parked_get_and_loop_advances() {

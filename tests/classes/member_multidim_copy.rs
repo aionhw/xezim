@@ -2,18 +2,7 @@
 //! assigned whole (`c.m = a`, `m = x` in a method, `back = c.m`, `d.m =
 //! c.m`), by assignment pattern, and by row (`c.m[1] = '{..}`). Every one of
 //! those writes was dropped, so the member stayed 0.
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 /// Copies to and from a member, through a method, and patterns.
 #[test]

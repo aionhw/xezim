@@ -10,10 +10,7 @@
 //!    value-compare term.
 
 use xezim::simulate;
-
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 /// Reference: sorted '{1,2,4,5}; after delete(1): '{1,4,5} sum=10.
 #[test]

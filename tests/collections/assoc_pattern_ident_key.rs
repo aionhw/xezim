@@ -9,10 +9,7 @@
 //! CMD_DB [pmbus_cmd_e] = '{ PM_PAGE : ... }` ended up with `num() == 0`.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 #[test]
 fn assoc_pattern_accepts_bare_enum_and_const_ident_keys() {

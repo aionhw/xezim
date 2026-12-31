@@ -5,10 +5,7 @@
 //! than remaining null (`X`), allowing methods on the object to be invoked.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 const BARE_NEW_INIT_SRC: &str = r#"
 module top;

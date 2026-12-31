@@ -4,10 +4,7 @@
 //! overflowed into a bogus slice (CVA6 PMP `conf_addr_i[i-1]`).
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn negative_and_past_end_constant_element_index_read_x() {

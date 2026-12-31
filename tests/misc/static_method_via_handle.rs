@@ -26,10 +26,7 @@
 //! (`REQ req` inside `uvm_sequence #(REQ)`).
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 fn tag(sim: &xezim::compiler::Simulator) -> String {
     let msgs = messages(sim);

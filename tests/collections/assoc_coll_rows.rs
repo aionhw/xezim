@@ -5,18 +5,7 @@
 //! `m[k]["x"] = "hi"` as an element write (it was a character write and was
 //! dropped). Expected values use the house `%p` spacing (no
 //! space before an associative array's `}`).
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 /// Queue, associative and string-keyed rows.
 #[test]

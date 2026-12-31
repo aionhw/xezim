@@ -7,12 +7,7 @@
 //! run-time row indices; blocking stores and continuous assignments (§10.3).
 //! Expected values are from the reference simulator.
 
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn assert_line(msgs: &[String], want: &str) {
     assert!(

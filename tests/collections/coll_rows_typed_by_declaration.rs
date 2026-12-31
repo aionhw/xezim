@@ -2,18 +2,7 @@
 //! the collection its declaration names at that depth, created on a write
 //! as its parent's kind allows and keyed by its own level's index type —
 //! never guessed from the cells stored under it.
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn whole_rows_assign_and_read() {

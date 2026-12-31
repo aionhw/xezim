@@ -9,10 +9,7 @@
 //! Checks cover both direct and typedef-based forms.
 
 use xezim::simulate;
-
-fn msgs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as msgs;
 
 /// The issue's reproducer: queue / dynamic-array / fixed-array typedef
 /// formals in a module function, a package function and a static class

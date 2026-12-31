@@ -8,16 +8,7 @@
 //! against the reference simulator; the whole module compiles with
 //! fallbacks=0.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 const METHODS: &str = r#"
 module top;

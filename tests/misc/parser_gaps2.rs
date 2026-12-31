@@ -11,10 +11,7 @@
 //!                                inherits the type from the previous port.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 // ── disable iff without a preceding @(...) clocking event ──────────────
 // UVM interface files use `assert property (disable iff(g) body)` with a

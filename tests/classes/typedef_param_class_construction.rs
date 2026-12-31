@@ -8,16 +8,7 @@
 //! handed out plain objects whose `wait_trigger()` returned at once. The
 //! expected lines are the reference simulator's output.
 
-use xezim::simulate;
-
-fn lines(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as lines;
 
 #[test]
 fn typedef_alias_of_specialization_constructs_it() {

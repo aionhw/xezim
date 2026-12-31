@@ -7,12 +7,7 @@
 //! (a `$display` in the body) had a second defect of the same shape: the loop
 //! variable was written by name through the process scope hint, which for a
 //! foreach re-triggered the block on its own write. Reference-verified.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 const SUB: &str = "
 module sub(input [4:0] rptr, input reset, output reg [4:0] a, output reg [4:0] b,

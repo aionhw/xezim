@@ -152,3 +152,6 @@ mod string_method_default_display;
 mod class_struct_string_member_length;
 mod library_binding_info;
 mod string_literal_byte_array;
+
+#[path = "../fixtures/sim_output.rs"]
+mod sim_output;

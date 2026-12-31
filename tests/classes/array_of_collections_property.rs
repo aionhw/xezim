@@ -5,12 +5,7 @@
 //! shape. Core PR #41 records the shape; the simulator now keys each element
 //! collection as `<handle>#q[i][j]`. Expected values from the reference
 //! simulator.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn queue_dyn_and_assoc_elements_of_class_arrays() {

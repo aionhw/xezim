@@ -11,11 +11,7 @@
 //! scope off must leave the module's `N` again. Expected values agree with
 //! Verilator 5.046.
 use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 const SRC: &str = "localparam int N = 3;
 typedef struct packed { logic a; logic [3:0] d; logic u; } s_t;

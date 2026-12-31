@@ -8,16 +8,7 @@
 //! the struct changes. A block-local typedef between the two checks moves the
 //! run-time type tables, after which the layouts must come out the same.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 #[test]
 fn same_named_package_struct_formals_keep_their_own_layouts() {

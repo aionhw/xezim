@@ -3,18 +3,7 @@
 //! a write outside a fixed parent's bounds or past a queue or dynamic row's
 //! size is ignored, a re-created row starts empty, and a copied object or a
 //! by-value formal keeps every row of the collection it was given.
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn writes_outside_a_fixed_parent_are_ignored() {

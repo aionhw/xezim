@@ -8,12 +8,7 @@
 //! the draw ran after the repair pass, clobbering element pins (`a[0] == 5`)
 //! and foreach bodies that read another drawn array
 //! (`$countones(m[i][j]) == e[i][j]`). Reference-verified expectations.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn expect(msgs: &[String], wants: &[&str]) {
     for want in wants {

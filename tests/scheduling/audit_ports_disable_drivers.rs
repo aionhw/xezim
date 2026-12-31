@@ -11,10 +11,7 @@
 //!   LHS was scope-hinted INTO one instance — the net read z forever.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 #[test]
 fn output_port_default_is_initializer() {

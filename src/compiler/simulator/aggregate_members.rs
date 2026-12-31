@@ -6540,6 +6540,41 @@ impl Simulator {
             .collect()
     }
 
+    /// §8.25: the TYPE parameters visible on `handle`'s class chain, each
+    /// bound to a value whose width is the concrete type the specialization
+    /// selects — `$bits(TD)` in a range then folds against the binding, the
+    /// same overlay `resolve_prop_packed_width` applies. Bindings that name
+    /// no integral width (string, real, class handle) are skipped.
+    pub(super) fn instance_type_param_widths(&self, handle: usize) -> Vec<(String, u32)> {
+        let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, u32)> = Vec::new();
+        let mut cur: Option<&str> = Some(inst.class_name.as_str());
+        let mut guard = 0usize;
+        while let Some(cn) = cur {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            let Some(c) = self.module.classes.get(cn) else {
+                break;
+            };
+            for tp in &c.type_param_names {
+                if out.iter().any(|(n, _)| n == tp) {
+                    continue;
+                }
+                if let Some(concrete) = self.obj_type_param(handle, cn, tp)
+                    && let Some(w) = self.concrete_type_width(&concrete)
+                {
+                    out.push((tp.clone(), w));
+                }
+            }
+            cur = c.extends.as_deref();
+        }
+        out
+    }
+
     /// Allocation-free equality check against `instance_value_params(handle)`.
     pub(super) fn instance_value_params_are(
         &self,

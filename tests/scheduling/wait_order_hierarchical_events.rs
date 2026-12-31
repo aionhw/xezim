@@ -1,14 +1,7 @@
 //! IEEE 1800-2023 §15.5.4: `wait_order` takes hierarchical event names, in
 //! the top module and in an instance, and follows the order of the triggers.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// In an instance, in an interface and by a hierarchical name; both outcomes.
 #[test]
