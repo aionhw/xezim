@@ -3564,25 +3564,64 @@ impl Simulator {
     /// design that no name in `shadowed` (the enclosing class's own
     /// parameters and typedefs) hides. None for anything else.
     fn spec_bits_of_type(&self, a: &Expression, shadowed: &[&str]) -> Option<i64> {
+        // The name of the type, as the typedef tables spell it. A
+        // package-qualified argument (`$bits(pk::s7_t)`) is keyed by its
+        // `::`-joined segments.
+        let mut qualified: Option<(String, Option<String>)> = None;
         let dt = match &a.kind {
-            ExprKind::TypeLiteral(dt) => (**dt).clone(),
+            ExprKind::TypeLiteral(dt) => Some((**dt).clone()),
             ExprKind::Ident(h)
-                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                if h.root.is_none() && h.path.iter().all(|p| p.selects.is_empty()) =>
             {
                 let nm = h.path[0].name.name.as_str();
                 if shadowed.contains(&nm) {
                     return None;
                 }
-                self.module.typedef_types.get(nm)?.clone()
+                let q = h
+                    .path
+                    .iter()
+                    .map(|p| p.name.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                qualified = Some((q, if h.path.len() == 1 { None } else { Some(nm.to_string()) }));
+                None
+            }
+            ExprKind::MemberAccess(m) => {
+                let crate::ast::expr::ExprKind::Ident(pkg) = &m.expr.kind else {
+                    return None;
+                };
+                if pkg.path.len() != 1 {
+                    return None;
+                }
+                let q = format!("{}::{}", pkg.path[0].name.name, m.member.name);
+                qualified = Some((q, None));
+                None
             }
             _ => return None,
         };
-        let w = super::elaborate::resolve_type_width(
-            &dt,
-            Some(&self.module.parameters),
-            Some(&self.module.typedefs),
-        );
-        (w > 0).then_some(i64::from(w))
+        if let Some(dt) = dt {
+            let w = super::elaborate::resolve_type_width(
+                &dt,
+                Some(&self.module.parameters),
+                Some(&self.module.typedefs),
+            );
+            return (w > 0).then_some(i64::from(w));
+        }
+        let (q, bare) = qualified?;
+        let table = |nm: &str| -> Option<i64> {
+            if let Some(dt) = self.module.typedef_types.get(nm) {
+                let w = super::elaborate::resolve_type_width(
+                    dt,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                );
+                if w > 0 {
+                    return Some(i64::from(w));
+                }
+            }
+            self.module.typedefs.get(nm).map(|w| i64::from(*w))
+        };
+        table(&q).or_else(|| bare.as_deref().and_then(table))
     }
 
     /// `e` with each `$bits(type)` that `spec_bits_of_type` sizes replaced
