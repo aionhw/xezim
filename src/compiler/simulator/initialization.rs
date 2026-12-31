@@ -6175,6 +6175,7 @@ impl Simulator {
             class_gc_released: 0,
             class_gc_runs: 0,
             class_metadata_keys: Default::default(),
+            module_var_decl_types_elab: Default::default(),
             has_extra_class_colls: false,
             virtual_iface_bindings: Default::default(),
             static_vif_bindings: HashMap::default(),

@@ -2523,6 +2523,9 @@ impl Simulator {
         // `scope_parents_by_leaf` is only consulted while compiling comb/process
         // sensitivity; release the full-namespace index once compilation ends.
         self.scope_parents_by_leaf = HashMap::default();
+        // Freeze the elaboration-time declared types (see the field): the
+        // first procedural local is declared only after this point.
+        self.module_var_decl_types_elab = self.module.var_decl_types.clone();
         self.compiled = true;
     }
 

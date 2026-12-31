@@ -4024,6 +4024,7 @@ impl Simulator {
                 }
                 _ => base,
             };
+        let r = (|| {
         match &dest.kind {
             ExprKind::Ident(hh) if hh.path.len() == 1 => {
                 let n = &hh.path[0].name.name;
@@ -4042,6 +4043,33 @@ impl Simulator {
                     return Some(spelled(self, b, spec, explicit));
                 }
                 let resolved = self.resolve_hier_name(hh);
+                // §8.25.1: the declaration spelled a class-scope typedef of a
+                // specialization (`Cn #(Leaf, 2)::self2_t v;`, `Fixed3::self_t
+                // v;`). The elaborator's rewrite resolves the typedef but the
+                // recorded class/arguments can lose the LEVEL the qualifier
+                // named — a typedef of a typedef, a named-argument spelling,
+                // or one inherited from the class a subclass extends — and
+                // the destination then fell back to the origin's declared
+                // DEFAULTS, rejecting a cast of exactly that specialization
+                // (C-143, C-144, C-148). The declared type keeps the level
+                // when the rewrite declines; recover it from the
+                // ELABORATION-time copy, which no procedural local's
+                // same-named recording can have overwritten. A local in any
+                // open frame still wins first: its own declared type is the
+                // destination then, and the flat recordings cover it.
+                if self.local_stack.iter().all(|f| !f.contains_key(n.as_str())) {
+                    let decl_dt = self
+                        .module_var_decl_types_elab
+                        .get(resolved.as_ref())
+                        .or_else(|| self.module_var_decl_types_elab.get(n.as_str()));
+                    if let Some((b, sig)) = decl_dt.and_then(|d| {
+                        self.decl_type_qualifier_spec(d)
+                            .or_else(|| self.decl_type_substituted_spec(d))
+                    }) {
+                        let sig = self.canonicalize_spec_sig(&b, &sig);
+                        return Some(format!("{b}#({sig})"));
+                    }
+                }
                 // A typedef of a specialization names its arguments too.
                 let through_typedef = self
                     .module_var_type_name(n, n)
@@ -4109,7 +4137,86 @@ impl Simulator {
                     .map(|(b, spec, explicit)| spelled(self, b, spec, explicit))
             }
             _ => None,
+        }})();
+        r
+    }
+
+    /// §8.25.1: the specialization LEVEL a variable's declared type names, as
+    /// `(origin, sig)`. Two spellings:
+    ///
+    /// * a class-scope qualifier (`Cn #(Leaf, 2)::self2_t`, `Fixed3::self_t`):
+    ///   the qualifier's own `#(...)` arguments name the level directly, and
+    ///   a plain class qualifier names the level its `extends` clause binds
+    ///   (a subclass inherits the typedefs of the specialization it
+    ///   extends), which `typedef_qualifier_spec` walks;
+    /// * the elaborator's rewritten form (`Cn #(Leaf, 2)` with the
+    ///   qualifier's arguments substituted into the class reference): the
+    ///   arguments resolve directly.
+    ///
+    /// None for a type without either shape.
+    fn decl_type_qualifier_spec(
+        &self,
+        dt: &crate::ast::types::DataType,
+    ) -> Option<(String, String)> {
+        let crate::ast::types::DataType::TypeReference { name, .. } = dt else {
+            return None;
+        };
+        if !name.scopes.is_empty() {
+            let mut qualified = String::new();
+            for scope in &name.scopes {
+                if !qualified.is_empty() {
+                    qualified.push_str("::");
+                }
+                qualified.push_str(&scope.name.name);
+                if !scope.type_args.is_empty() {
+                    let frags: Vec<String> = scope
+                        .type_args
+                        .iter()
+                        .map(|a| self.expr_to_spec_fragment(a))
+                        .collect::<Option<Vec<_>>>()?;
+                    qualified.push_str(&format!("#({})", frags.join(",")));
+                }
+            }
+            let spelled = format!("{qualified}::{}", name.name.name);
+            return self.typedef_qualifier_spec(&spelled);
         }
+        None
+    }
+
+    /// §8.25: the specialization a variable's declared type names in the
+    /// elaborator's REWRITTEN form — the class reference with the
+    /// specialization's arguments substituted in (`Cn #(Leaf, 2)` after
+    /// resolving `Cn #(Leaf, 2)::self2_t`). The flat argument recordings can
+    /// miss the rewrite (a typedef of a typedef, a named-argument spelling),
+    /// so read the level off the declared type itself. None for any other
+    /// shape. Only sound on the elaboration-time copy of the declared types:
+    /// a procedural local's recording has this shape too.
+    fn decl_type_substituted_spec(
+        &self,
+        dt: &crate::ast::types::DataType,
+    ) -> Option<(String, String)> {
+        let crate::ast::types::DataType::TypeReference {
+            name, type_args, ..
+        } = dt
+        else {
+            return None;
+        };
+        if !name.scopes.is_empty() || type_args.is_empty() {
+            return None;
+        }
+        let base = name.name.name.rsplit("::").next()?.to_string();
+        if !self.module.classes.contains_key(&base) {
+            return None;
+        }
+        let raw = type_args
+            .iter()
+            .map(|a| self.expr_to_spec_fragment(a))
+            .collect::<Option<Vec<_>>>()?
+            .join(",");
+        let sig = self
+            .concrete_spec_sig(&raw)
+            .map(|s| self.canonicalize_spec_sig(&base, &s))?;
+        (!sig.is_empty()).then_some((base, sig))
     }
 
     /// The declared class, specialization and whether it was spelled out,
