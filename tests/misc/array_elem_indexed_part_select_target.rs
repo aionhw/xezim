@@ -23,16 +23,7 @@
 //! dead-clock watchdog. All expectations below are reference-simulator
 //! verified.
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn indexed_part_select_target_on_array_element() {

@@ -5,12 +5,7 @@
 //! context resolves another instance's fields — instance 1 fires
 //! spuriously (`GRANTED id=1 gnt=0`) — the ubus arbitration shape.
 //! Reference-verified: only `GRANTED t=15 id=0 gnt=1` fires, TAG_PASS.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 const SRC: &str = r#"
 interface tb_if(input logic clk);

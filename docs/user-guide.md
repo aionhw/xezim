@@ -7,6 +7,8 @@ of options and environment variables is in the
 [coverage](coverage-guide.md), [power intent (UPF)](upf-guide.md) and
 [debugging](DEBUGGING.md).
 
+* [Upgrading to 0.12.0](#upgrading-to-0120)
+* [Input port defaults](#input-port-defaults)
 * [Running a simulation](#running-a-simulation)
   * [Checking and reusing a design](#checking-and-reusing-a-design)
 * [VHDL designs](#vhdl-designs)
@@ -16,6 +18,7 @@ of options and environment variables is in the
 * [Random seeds and weighted distributions](#random-seeds-and-weighted-distributions)
 * [Parameterized class collections](#parameterized-class-collections)
 * [Associative arrays of structs](#associative-arrays-of-structs)
+* [Scoped packed reads](#scoped-packed-reads)
 * [Selects and procedural timing](#selects-and-procedural-timing)
 * [Memory files](#memory-files)
 * [Waveforms](#waveforms)
@@ -27,6 +30,45 @@ of options and environment variables is in the
 * [Module-timescale extension](#module-timescale-extension)
 * [Sources written for other simulators](#sources-written-for-other-simulators)
 * [Non-standard extensions](#non-standard-extensions)
+
+## Upgrading to 0.12.0
+
+1. Check the installed version and revision with `xezim -V`. If building from
+   source, use the matching core and parser revisions pinned in `Cargo.toml`.
+2. Recompile saved designs from their sources. The automatic design cache
+   includes the version, so the first run rebuilds it.
+3. Regenerate [checkpoints](#checkpoints) with the new executable. Save and
+   restore with the same build. Older snapshots lack some of the state needed
+   to resume suspended processes and pending aggregate assignments.
+4. Existing Verilog and SystemVerilog commands work without a language flag.
+   Add `--ena-vhd` for [VHDL and mixed designs](#vhdl-designs), including
+   when loading a compiled design that contains VHDL.
+
+## Input port defaults
+
+An omitted connection and an explicitly open named connection have different
+meanings. For example, save this as `ports.sv` and run `xezim ports.sv`.
+
+```systemverilog
+module leaf(input wire rst = 1'b1);
+endmodule
+
+module top;
+  leaf omitted();
+  leaf fallback(.*);
+  leaf disconnected(.*, .rst());
+  initial #1 $display("%b %b %b", omitted.rst, fallback.rst, disconnected.rst);
+endmodule
+```
+
+The output is `1 1 z`. The omitted input uses its default. The wildcard finds
+no `rst` in the parent, so it also uses the default. The explicit `.rst()`
+leaves the wire undriven. If you declare `wire rst = 0;` in `top`, the
+wildcard connects that wire and the output becomes `1 0 z`.
+
+A blank ordered argument uses the input default when one exists. The shorthand
+`.rst` requires a same-named signal even when the input has a default.
+See IEEE 1800-2023 §§23.2.2.4 and 23.3.2.1–4.
 
 ## Running a simulation
 
@@ -263,6 +305,12 @@ sequence or solver strategy remaining unchanged across releases.
 
 ## Parameterized class collections
 
+A module can select a base class through a type parameter. For example,
+with `module wrapper #(type T = base);` and a nested `class child extends T;`,
+each instance inherits the members of its chosen base. Within a parameterized
+class, `logic [$bits(T)-1:0]` uses the specialized type for properties,
+function results and local variables (§6.20.3, §8.13, §8.25).
+
 Fixed unpacked bounds on a class property use that object's specialization
 (IEEE 1800-2023 §7.4.2, §8.25). This also applies when each element of a
 fixed outer array is a queue. The array query functions and `foreach` use
@@ -314,8 +362,34 @@ The example prints `exists=1 count=1` and `id=7 lane=2 data=42`.
 These rules also apply to associative properties of classes, including
 static properties and nested associative dimensions.
 
+## Scoped packed reads
+
+A scope qualifier selects both the variable and its declared dimensions.
+For example, a package and a class can each declare a packed array named
+`bytes`. In a class method, `pk::bytes[1]` reads the package element and
+`C::bytes[1]` reads the class static. For a declaration of
+`logic [1:0][7:0] bytes`, each read returns eight bits (§7.4.1, §8.9, §26.3).
+
+Run the [complete example](../tests/issue_cases/packed_calls.sv) from the
+repository root.
+
+```bash
+xezim -s top tests/issue_cases/packed_calls.sv
+```
+
+The line `bytes 11 81 56 1182` shows the package byte, the class byte,
+element 3 of an ascending `[2:3]` array and the concatenation of the package
+high byte with the class low byte. The example checks all 40 iterations.
+See [comparing method execution](DEBUGGING.md#comparing-method-execution)
+to repeat it with different compilation settings.
+
 ## Selects and procedural timing
 
+- A fixed part-select needs constant bounds (§11.2.1, §11.5.1). Inside
+  a block, `localparam int N = int'(1.5 * 2.0);` makes `v[N:0]` a four-bit
+  select. Casting `$time`, `$stime` or `$realtime` to an integer still
+  reads simulation time, so it cannot supply a parameter value. For a
+  variable starting position and a fixed width, use `v[pos +: 4]`.
 - A signed select uses its signed value. For a vector with a declared
   range of `[1:-1]`, `v[2'sb11]` selects bit `-1`. An out-of-range read
   from a four-state vector produces `x`, and an out-of-range write leaves

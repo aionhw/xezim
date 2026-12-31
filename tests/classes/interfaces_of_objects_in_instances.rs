@@ -1,14 +1,7 @@
 //! Virtual interfaces of objects that an instance holds, named from outside
 //! (§23.6, §25.9).
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// `u.c.v.d`, an element of an array of objects and a chain of handles reach
 /// the interface.

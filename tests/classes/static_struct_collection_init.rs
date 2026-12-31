@@ -2,12 +2,7 @@
 //! structs takes its initializer's member values, and so does a pattern
 //! assigned to it later. The structs were stored as single packed values,
 //! which no member read looks at: an `int` member read 0.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 const TYPES: &str = r#"
   typedef struct { int a; string s; } st_t;

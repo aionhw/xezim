@@ -1,18 +1,7 @@
 //! §7.12.1: a locator method returns a queue, so queue methods (§7.10.2)
 //! and reductions (§7.12.3) apply to its result. A method called directly
 //! on a locator call (`q.find with (..).size()`) returned 0 (#779).
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn methods_on_locator_results() {

@@ -1,14 +1,7 @@
 //! IEEE 1800-2023 §16.5.1, §16.9.3: a static class property is sampled in the
 //! Preponed region like any variable.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// `$sampled` in always and initial blocks and in a method, for scalars,
 /// structs, elements and a specialization.

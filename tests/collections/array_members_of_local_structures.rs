@@ -1,14 +1,7 @@
 //! Fixed arrays in structures that a block, a subroutine or an object holds,
 //! copied whole (§7.2, §7.4.2, §7.6).
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// Descending and ascending members pair with the source from the left.
 #[test]

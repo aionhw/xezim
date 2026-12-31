@@ -14,7 +14,7 @@ Open an issue on [GitHub](https://github.com/aionhw/xezim/issues) with:
   or another simulator's result. When you checked against a commercial
   simulator, say "the reference simulator" rather than naming a product.
 * **The xezim version or commit.** `--verbose` prints the version banner
-  (`=== xezim 0.11.8 ===`).
+  (`=== xezim 0.12.0 ===`).
 
 ## Pull requests
 
@@ -66,6 +66,13 @@ cargo test --features vhdl-tests --test vhdl
 | `upf` | Power intent (`--upf`) |
 | `vhdl` | VHDL and mixed-language designs, enabled by `vhdl-tests` |
 
+For short simulations, reuse [the output helpers](tests/fixtures/sim_output.rs)
+through `crate::sim_output` in suites that register the module. Use
+`run_messages` for ordered output up to 1,000 ticks, `tagged` for lines
+beginning with `T|`, and `tagged_payloads` to strip that prefix from a
+100,000-tick run. Use `messages(&sim)` with a custom time limit. Reserve
+`sorted_tagged` for checks where output order is unspecified.
+
 The former `coverage_db_path` and `coverage_system_tasks` targets now share
 the `coverage` binary. Each test holds the `COVERAGE` lock while using the
 process-wide settings. Other suites run in separate processes.
@@ -88,6 +95,28 @@ reference until it is fixed.
 
 The `pr*.v` tests come from the **Icarus Verilog test suite**.
 
+### Release regression
+
+Run the combined simulator suite from the Xezim root. The `vhdl-tests`
+feature adds the VHDL test binary to the default suites. It does not change
+the CLI requirement to pass `--ena-vhd` for VHDL inputs.
+
+```bash
+cargo test --release --features vhdl-tests --no-fail-fast
+```
+
+Run the library suites from an xezim-core checkout at the revision in
+Xezim's `Cargo.toml`.
+
+```bash
+cargo test --release --no-fail-fast
+cargo test --release --manifest-path xezim-parser/Cargo.toml --no-fail-fast
+```
+
+Use the [UVM guide](docs/uvm-guide.md) to run the separate Accellera
+2020.3.2 source test. Report ignored tests separately. The combined run
+already includes the default simulator tests, so count them once.
+
 ### UVM tests
 
 The UVM integration tests (`tests/classes/uvm_integration_tests.rs`) run against
@@ -98,18 +127,20 @@ when no checkout is found (and the tests clone on demand as a fallback). To use
 an existing checkout instead, set `XEZIM_UVM_DIR` to its root or clone it as a
 `../UVM` sibling of this repository.
 
-The `classes` target registers the 67 UVM cases as eight grouped tests. Each
+The `classes` target registers the 68 UVM cases as eight grouped tests. Each
 case runs on a fresh thread, preserving isolation of thread-local simulator state;
 the group continues after a panic and reports every failed case by its
 original module/function name. The case bodies and their assertions remain
 in the original `tests/classes/uvm*.rs` files. The complete case-to-group
-mapping is in [`uvm_groups.rs`](tests/classes/uvm_groups.rs).
+mapping is in [`uvm_groups.rs`](tests/classes/uvm_groups.rs). Register each
+case once in the `groups!` list. It generates the group tests, subprocess
+selectors and valid names for `XEZIM_UVM_CASE`.
 
 | Group selector (`uvm_groups::` prefix) | Cases | Coverage |
 | --- | ---: | --- |
 | `uvm_foundation_config_factory` | 11 | Configuration/resource databases, factory overrides and linkage |
 | `uvm_phasing_versions` | 10 | Library versions, phase completion, objections and timeout |
-| `uvm_sequences_traffic` | 8 | Sequencers, responses, locks, traffic and method policies |
+| `uvm_sequences_traffic` | 9 | Sequencers, responses, locks, traffic and method policies |
 | `uvm_tlm` | 8 | TLM-1/TLM-2 ports, channels, sockets and connection errors |
 | `uvm_ral` | 10 | Register/memory policies, prediction and frontdoor/backdoor access |
 | `uvm_dpi` | 6 | Regex, command line, HDL backdoor and assertion sampling |

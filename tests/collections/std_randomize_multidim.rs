@@ -6,12 +6,7 @@
 //! vacuously; and the repair loop had no element-wise solver for more than
 //! one dimension. Reference-verified: per-element random values that satisfy
 //! the bounds, pins, and a `$countones(mask[i][j]) == count[i][j]` coupling.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 const PRELUDE: &str = "typedef bit [6:0] u7_t;\n";
 

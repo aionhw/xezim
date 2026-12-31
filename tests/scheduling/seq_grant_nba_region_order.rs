@@ -16,10 +16,7 @@
 //! Reference simulator prints TAG_PASS / TAG_PASS2 for both checks.
 
 use xezim::simulate;
-
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 const SV_SRC: &str = r#"
 module top;

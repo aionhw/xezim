@@ -5,12 +5,7 @@
 //! map onto a rand target and `randomize()` returned 0 — the ubus
 //! `write_byte_seq` shape (`req.data[0] == data0` next to scalar pins).
 //! Reference-verified: randomize succeeds and every pin holds.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 const SRC: &str = r#"
 module top;

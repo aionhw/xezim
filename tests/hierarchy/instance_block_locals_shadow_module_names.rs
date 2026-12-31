@@ -6,12 +6,7 @@
 //! and a block-local handle named like the enclosing instance read null.
 //! (The `u = new(...)` form of that last shape is still open: the constructor
 //! path looks the target's type up through instance-path name resolution.)
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn instance_block_and_subroutine_locals_shadow_module_names() {

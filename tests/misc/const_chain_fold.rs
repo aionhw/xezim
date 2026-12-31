@@ -4,16 +4,7 @@
 //! the interpreter's own arithmetic (signed 32-bit integer steps, a step
 //! past the bus width dropped, an X index dropped).
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn unrolled_index_chain_folds_to_static_bit_writes() {

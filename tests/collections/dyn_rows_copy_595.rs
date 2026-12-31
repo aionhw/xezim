@@ -5,17 +5,7 @@
 //! (#595, reported by akashlevy); a by-value `int o[][]` argument arrived
 //! with every row empty, and a whole assignment into a class member copied
 //! no rows.
-use xezim::simulate;
-
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn reported_testbench() {

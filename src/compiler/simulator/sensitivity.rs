@@ -1437,12 +1437,27 @@ impl Simulator {
         expr: &Expression,
         module: &ElaboratedModule,
     ) -> Option<i64> {
+        // §23.9, §26.3: whether a name of several segments is itself a constant:
+        // `u.P`, `pkg::P` or a package's enum label. False for a member `s.P` of
+        // a variable, also when some parameter is called `P`.
+        fn names_constant(hier: &HierarchicalIdentifier, module: &ElaboratedModule) -> bool {
+            let name = Simulator::resolve_hier_name_static(hier, module);
+            module.parameters.contains_key(&name)
+                || name.split_once('.').is_some_and(|(pkg, label)| {
+                    module.parameters.contains_key(&format!("{pkg}::{label}"))
+                        || module
+                            .package_enum_members
+                            .get(pkg)
+                            .is_some_and(|labels| labels.contains_key(label))
+                })
+        }
         fn is_constant(expr: &Expression, module: &ElaboratedModule) -> bool {
             match &expr.kind {
                 ExprKind::Number(_) => true,
                 ExprKind::Ident(hier) => hier.path.last().is_some_and(|seg| {
                     let n = seg.name.name.as_str();
                     module.parameters.contains_key(n)
+                        && (hier.path.len() == 1 || names_constant(hier, module))
                         && !(hier.path.len() == 1
                             && FRAME_SHADOW
                                 .with(|c| c.borrow().as_ref().is_some_and(|f| f.contains(n))))

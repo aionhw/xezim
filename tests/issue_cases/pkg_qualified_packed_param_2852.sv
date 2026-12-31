@@ -38,11 +38,11 @@ package p;
   typedef struct packed { t_t s; logic [3:0] k; } v_t;
   typedef struct packed { logic [7:0] a; logic [7:0] b; } qf_t;
   typedef struct packed { e_t e; logic [7:0] f; } es_t;
-  typedef enum int { EA = 0, EB = 1, EC = 2 } e1_t;
-  typedef enum { MA = 3, MB = 5 } e3_t;
-  typedef enum { NA = 1, NB = 2 } e4_t;
-  typedef enum { OA = 4, OB = 6 } e5_t;
-  typedef enum { PA6 = 7, PB6 = 9 } e6_t;
+  typedef enum bit signed [31:0] { EA = 0, EB = 1, EC = 2 } e1_t;
+  typedef enum bit signed [31:0] { MA = 3, MB = 5 } e3_t;
+  typedef enum bit signed [31:0] { NA = 1, NB = 2 } e4_t;
+  typedef enum bit signed [31:0] { OA = 4, OB = 6 } e5_t;
+  typedef enum bit signed [31:0] { PA6 = 7, PB6 = 9 } e6_t;
 
   parameter t_t [1:0] P = {12'h0bb, 12'h0cc};
   parameter t_t [1:0] PL = {12'h1b0, 12'h2c1};
@@ -126,7 +126,7 @@ endpackage
 typedef struct packed { logic [3:0] lo; logic [7:0] f; } ut_t;
 parameter ut_t [1:0] UP = {12'h0bb, 12'h0cc};
 parameter logic [1:0][7:0] UW = {8'h11, 8'h22};
-typedef enum { UA = 1, UB = 2 } uen_t;
+typedef enum bit signed [31:0] { UA = 1, UB = 2 } uen_t;
 parameter uen_t [1:0] UE = {UB, UA};
 int prg_fail = 0; // written by the program block, read by top
 
@@ -947,4 +947,3 @@ module top;
     $finish;
   end
 endmodule
-

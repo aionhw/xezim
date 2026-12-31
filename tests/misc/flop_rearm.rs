@@ -4,14 +4,7 @@
 //! some of its bits, a release of part of a forced output. Its own stores
 //! and NBAs leave it asleep, so an idle bank of flops stays skipped.
 use xezim::simulate;
-
-fn t_lines(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output
-        .iter()
-        .map(|o| o.message.trim_end().to_string())
-        .filter(|l| l.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged_messages as t_lines;
 
 fn check(src: &str, expected: &[&str]) {
     let sim = simulate(src, 1_000_000).expect("sim");

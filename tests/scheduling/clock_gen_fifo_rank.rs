@@ -15,16 +15,7 @@
 //! Every expectation below was cross-checked against the reference
 //! simulator, for both the `initial ... forever` and the `always` clock.
 
-use xezim::simulate;
-
-fn lines(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as lines;
 
 fn reset_tb(clock_first: bool) -> String {
     let clk = "  initial begin aclk = 1'b0; forever #10 aclk = ~aclk; end\n";

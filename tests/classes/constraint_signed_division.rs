@@ -1,14 +1,7 @@
 //! IEEE 1800-2023 §11.4.3, §18.5: a constraint on a quotient or a remainder
 //! of a signed variable has solutions with the signs that the operators give.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// Every solution of the set is right, and both signs are reached.
 #[test]

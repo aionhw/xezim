@@ -630,9 +630,24 @@ impl<'a> BytecodeCompiler<'a> {
         let Some(admission) = self.method_admission.as_ref() else {
             return false;
         };
+        // §7.2, §13.5.1. A different receiver can bind its own T to a
+        // struct. Even without its specialization we know the return
+        // type of a free function supplied as the actual.
+        let struct_result = |arg: &Expression| {
+            if self.method_mode
+                && let ExprKind::Call(call) = &arg.kind
+                && let ExprKind::Ident(h) = &call.func.kind
+                && let [head] = h.path.as_slice()
+                && let Some(f) = self.vif_functions.and_then(|fs| fs.get(&head.name.name))
+            {
+                return matches!(self.resolved_decl_type(&f.return_type, None),
+                    crate::ast::types::DataType::Struct(su) if !su.packed);
+            }
+            false
+        };
         let table = &admission.coll_formal_positions;
-        if table.is_empty() {
-            return false;
+        if table.is_empty() && self.bound_struct_formals.is_empty() {
+            return args.into_iter().any(struct_result);
         }
         let mut positions: HashSet<usize> = HashSet::default();
         match class
@@ -645,7 +660,11 @@ impl<'a> BytecodeCompiler<'a> {
                 while let Some(c) = cur
                     && guard < 128
                 {
-                    if let Some(pos) = table.get(&(c.to_string(), method.to_string())) {
+                    let key = (c.to_string(), method.to_string());
+                    if let Some(pos) = self.bound_struct_formals.get(&key) {
+                        positions.extend(pos.iter().copied());
+                    }
+                    if let Some(pos) = table.get(&key) {
                         positions.extend(pos.iter().copied());
                     }
                     cur = admission.class_parents.get(c).map(|s| s.as_str());
@@ -653,7 +672,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             None => {
-                for ((_, m), pos) in table.iter() {
+                for ((_, m), pos) in table.iter().chain(&self.bound_struct_formals) {
                     if m == method {
                         positions.extend(pos.iter().copied());
                     }
@@ -661,12 +680,13 @@ impl<'a> BytecodeCompiler<'a> {
             }
         }
         if positions.is_empty() {
-            return false;
+            return args.into_iter().any(struct_result);
         }
         args.enumerate().any(|(i, arg)| match &arg.kind {
             ExprKind::Empty => false,
             ExprKind::NamedArg(_bx_named_arg) => { true },
-            _ => positions.contains(&i),
+            // A forwarded frame argument retains its member bindings.
+            _ => struct_result(arg) || (positions.contains(&i) && self.frame_formal_actual(arg).is_none()),
         })
     }
 

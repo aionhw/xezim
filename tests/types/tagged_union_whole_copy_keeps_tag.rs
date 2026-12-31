@@ -13,10 +13,7 @@
 //! §11.9 error.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn whole_union_copy_carries_the_active_tag() {

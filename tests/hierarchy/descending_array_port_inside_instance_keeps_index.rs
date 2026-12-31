@@ -8,10 +8,7 @@
 //! Companion to xezim-core #89 (issue #88).
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn descending_array_port_inside_instance_keeps_index() {

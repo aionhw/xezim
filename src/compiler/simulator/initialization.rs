@@ -1276,8 +1276,11 @@ impl Simulator {
             })
             .collect();
         // A scoped store from an instance must bypass its same-named signal.
+        // §8.9, §26.3: a class static can also hide a package cell
+        // inside a method. Keep the qualified storage distinct.
         let instance_leaves: HashSet<_> = module.signals.keys()
             .filter_map(|key| key.rsplit_once('.').map(|(_, leaf)| leaf))
+            .chain(module.classes.values().flat_map(|cd| cd.static_properties.iter().map(String::as_str)))
             .filter(|leaf| owners.contains_key(leaf)).collect();
         let contested: HashSet<String> = owners
             .into_iter()

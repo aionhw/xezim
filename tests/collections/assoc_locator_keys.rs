@@ -2,18 +2,7 @@
 //! the `_index` forms return keys of the index type. Only arrays whose keys
 //! were all non-negative integers were searched; string and signed keys
 //! returned an empty queue.
-use xezim::simulate;
-
-/// The `$display` lines of `src` that start with one of `prefixes`.
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn string_keyed_locators() {

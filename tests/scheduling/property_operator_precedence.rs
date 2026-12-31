@@ -2,14 +2,7 @@
 //! `nexttime`, `not` and the abort operators take the operand that their
 //! precedence gives them.
 
-fn lines(src: &str) -> Vec<String> {
-    let sim = xezim::simulate(src, 100_000).expect("simulate");
-    sim.output
-        .iter()
-        .filter_map(|line| line.message.strip_prefix("T|"))
-        .map(str::to_string)
-        .collect()
-}
+use crate::sim_output::tagged_payloads as lines;
 
 /// `|->` belongs to the property under `if` and `always`, and not to the one
 /// under `not`.

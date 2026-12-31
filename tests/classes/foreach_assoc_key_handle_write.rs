@@ -18,10 +18,7 @@
 //! T| lines).
 
 use xezim::simulate;
-
-fn outs(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages as outs;
 
 /// Plain (non-blocking-body) foreach: each successor write commits.
 #[test]

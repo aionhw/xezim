@@ -3,12 +3,7 @@
 //! in constants and at run time: `$left(T)` of `logic [7:2]` is 7. They
 //! answered from the width alone in constants (`[5:0]`, no dimension) and
 //! read 0 at run time. Expected values from the reference simulator.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn assert_line(msgs: &[String], want: &str) {
     assert!(

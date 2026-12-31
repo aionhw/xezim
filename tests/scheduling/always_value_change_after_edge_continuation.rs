@@ -5,12 +5,7 @@
 //! and the wrapper overwrote that list with the emptied one while the
 //! position's "seen" flag stayed set. Every later write to `sig`, from any
 //! process, was then dropped.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 #[test]
 fn always_at_signal_survives_a_write_inside_an_edge_continuation() {

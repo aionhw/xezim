@@ -6,17 +6,7 @@
 //! methods (§8.10), so `a[0][1] = 20` there wrote the module's array; and
 //! `push_back('{1, 2, 3})` fills a `[3:1]` row from its left bound.
 //!
-use xezim::simulate;
-
-fn shown(src: &str, prefixes: &[&str]) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate")
-        .output
-        .iter()
-        .map(|l| l.message.clone())
-        .filter(|m| prefixes.iter().any(|p| m.starts_with(p)))
-        .collect()
-}
+use crate::sim_output::shown;
 
 #[test]
 fn reported_testbench() {

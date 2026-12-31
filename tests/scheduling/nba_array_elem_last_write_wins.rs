@@ -18,16 +18,7 @@
 //! keep the block off the two-state path, whose stores were already correct.
 //! Verilator 5.050 and a Yosys formal proof agree on the expectations.
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn conditional_override_equal_to_current_wins() {

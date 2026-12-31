@@ -3,19 +3,7 @@
 //! hands its elements to the caller, and `f().size()` / `f().num()` work on the
 //! result (#312). Expected values are the reference simulator's.
 
-use xezim::simulate;
-
-fn t_lines(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    let mut v: Vec<String> = sim
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .filter(|m| m.starts_with("T|"))
-        .collect();
-    v.sort();
-    v
-}
+use crate::sim_output::sorted_tagged as t_lines;
 
 /// Return variable and `return` forms, int and struct elements.
 #[test]

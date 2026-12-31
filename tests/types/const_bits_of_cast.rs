@@ -2,12 +2,7 @@
 //! of the cast's target, in localparams, declared and port widths, a child's
 //! own typedef and a generate condition. Expected values from the reference
 //! simulator.
-use xezim::simulate;
-
-fn messages(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000).expect("simulate failed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::run_messages as messages;
 
 fn assert_line(msgs: &[String], want: &str) {
     assert!(

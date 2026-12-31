@@ -18,14 +18,7 @@
 //!   slot (`.ck(a & en)`).
 
 use xezim::simulate;
-
-fn t_lines(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output
-        .iter()
-        .map(|o| o.message.trim_end().to_string())
-        .filter(|l| l.starts_with("T|"))
-        .collect()
-}
+use crate::sim_output::tagged_messages as t_lines;
 
 /// Five instances of one checker on five different clocks (a vector bit, an
 /// expression, the clock, an inverted clock through a wrapper), a generate

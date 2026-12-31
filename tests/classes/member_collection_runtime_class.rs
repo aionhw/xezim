@@ -22,16 +22,7 @@
 //! divergences. These cases pin the resolution behaviour so a future change to
 //! the context stack cannot quietly regress subclass member lookup.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 const BARE_CALL_FIXED: &str = r#"
 `timescale 1ns/1ps

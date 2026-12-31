@@ -17,16 +17,7 @@
 //! two-state lowering admitted real arrays and a compiled `T[k] + x` read
 //! raw f64 bits (4.6e18-style garbage) while the AST path was right.
 
-use xezim::simulate;
-
-fn msgs(src: &str) -> Vec<String> {
-    simulate(src, 1000)
-        .expect("simulate failed")
-        .output
-        .iter()
-        .map(|o| o.message.clone())
-        .collect()
-}
+use crate::sim_output::run_messages as msgs;
 
 #[test]
 fn real_array_element_read_compiled() {

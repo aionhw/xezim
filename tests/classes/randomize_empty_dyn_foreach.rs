@@ -6,10 +6,7 @@
 //! `std::randomize` fail.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.trim().to_string()).collect()
-}
+use crate::sim_output::trimmed_messages as messages;
 
 #[test]
 fn foreach_over_an_empty_dynamic_dimension_adds_no_constraint() {

@@ -18,16 +18,7 @@
 //! divider written that way never reaches its threshold, so the clock it drives
 //! never toggles — the failure looks like a dead clock, not a shared variable.
 
-use xezim::simulate;
-
-fn notes(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1_000_000).expect("simulate failed");
-    sim.output
-        .iter()
-        .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("NOTE:"))
-        .collect()
-}
+use crate::sim_output::notes;
 
 /// Each interface instance keeps its own `static` counter, so both dividers
 /// toggle at the same rate.

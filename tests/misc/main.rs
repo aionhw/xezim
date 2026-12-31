@@ -484,3 +484,6 @@ mod return_variable_scope;
 mod scoped_timing_regressions;
 mod readmem_value_checks;
 mod fmonitor_multiple_and_closed_write;
+
+#[path = "../fixtures/sim_output.rs"]
+mod sim_output;

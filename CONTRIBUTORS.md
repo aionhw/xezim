@@ -2,6 +2,35 @@
 
 Thank you to everyone who has improved xezim and xezim-core through pull requests:
 
+## Highlights for 0.12.0
+
+- **Thomas Burg** shared arithmetic operations across the VM and native
+  backends and improved packed member reads and operator sizing.
+- **Dave Keeshan** worked on VHDL record arrays at the SystemVerilog boundary,
+  struct copies and class inheritance through module type parameters.
+- **Akash Levy** improved constant evaluation, switch arrays, compiled loops,
+  signed indices and name resolution when a variable hides a constant.
+- **Shabbar Vejlani** contributed compiled assertion expressions, signed
+  sampling, input port defaults, binary scanning and constructor dispatch.
+- **Vrajesh Prakhya** extended function compilation to handle counters in
+  net resolution functions, open arrays and nested struct results.
+- **Chuanseng Ng** contributed process loop compilation and tests for
+  configurations, retained registers, DPI call sites and path delays.
+- **Dragon-Git** improved UPF isolation, large array parameters, clocking
+  events and coverage restoration.
+- **Ganesh-TNL** contributed package parameter lookup, qualified packed
+  selects, class type parameter widths and defparam checks.
+  Feedback on wildcard input connections led to additional regression cases.
+- **TechYan** preserved external method bodies on imported package classes.
+  **kkkkkkul** fixed child port slices that use array parameters.
+- **ryan** improved combinational dependency ordering. **yan shuai** fixed
+  explicit formal directions. **maxwell** corrected zero-delay scheduling
+  after VPI callbacks.
+- **Josef Čada** contributed waveform viewing and socket ownership tests
+  on the separate viewer development line.
+
+## Contributions across releases
+
 - **Thomas Burg** — class-system and UVM fixes: static-property chains through
   object handles (§8.25), associative-array method dispatch and ref-writeback,
   `ClassName::static_prop` access, parser-gap self-tests, test-harness

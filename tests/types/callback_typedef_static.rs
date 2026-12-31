@@ -17,10 +17,7 @@
 //!    each other.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 // ── typedef-resolved static call (§6.18/§8.25.1) ──────────────────────
 const TYPEDEF_STATIC_SRC: &str = r#"

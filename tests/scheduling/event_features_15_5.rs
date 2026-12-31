@@ -4,10 +4,7 @@
 //! events work as array/queue elements.
 
 use xezim::simulate;
-
-fn messages(sim: &xezim::compiler::Simulator) -> Vec<String> {
-    sim.output.iter().map(|o| o.message.clone()).collect()
-}
+use crate::sim_output::messages;
 
 fn run(src: &str) -> Vec<String> {
     messages(&simulate(src, 10000).expect("sim"))
