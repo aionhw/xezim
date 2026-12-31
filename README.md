@@ -109,7 +109,7 @@
 
 The [feature list](docs/features.md) has the details.
 
-## What's new in 0.12.0 (unreleased)
+## What's new in 0.12.0
 
 - **Mixed-language simulation.** Use `--ena-vhd` to run VHDL or combine it with
   SystemVerilog in the standard build. Idle VHDL processes and unchanged

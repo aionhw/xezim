@@ -6,7 +6,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 # What's new in 0.12
 
-### Unreleased — 0.12.0
+### Unreleased
+
+### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
 
