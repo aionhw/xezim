@@ -95,6 +95,28 @@ reference until it is fixed.
 
 The `pr*.v` tests come from the **Icarus Verilog test suite**.
 
+### Release regression
+
+Run the combined simulator suite from the Xezim root. The `vhdl-tests`
+feature adds the VHDL test binary to the default suites. It does not change
+the CLI requirement to pass `--ena-vhd` for VHDL inputs.
+
+```bash
+cargo test --release --features vhdl-tests --no-fail-fast
+```
+
+Run the library suites from an xezim-core checkout at the revision in
+Xezim's `Cargo.toml`.
+
+```bash
+cargo test --release --no-fail-fast
+cargo test --release --manifest-path xezim-parser/Cargo.toml --no-fail-fast
+```
+
+Use the [UVM guide](docs/uvm-guide.md) to run the separate Accellera
+2020.3.2 source test. Report ignored tests separately. The combined run
+already includes the default simulator tests, so count them once.
+
 ### UVM tests
 
 The UVM integration tests (`tests/classes/uvm_integration_tests.rs`) run against

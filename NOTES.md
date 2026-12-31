@@ -41,6 +41,14 @@ VHDL-2008 is the default. Use `--std=19` for
   width when two parameter values have the same digits but different
   widths or signedness. Struct copies and delayed nonblocking assignments
   preserve collection members. Comparisons account for X and Z values.
+- **Method calls.** Nested calls keep unpacked struct fields when execution
+  switches to bytecode. A method reading a package array and a class static
+  with the same name uses each array's declared element width and direction.
+  [Run the example](docs/user-guide.md#scoped-packed-reads).
+- **Constant expressions.** A variable that hides a constant keeps its live
+  value in compiled code. Block parameters can use constant real and string
+  expressions for part-select bounds. A parameter initializer that reads
+  simulation time now produces an error.
 - **Assertions.** Eligible concurrent assertion expressions compile on
   first use. Signed operands now extend correctly in wider expressions. A blocking
   `expect` can retry across the clock cycles in its final delay range.
@@ -72,12 +80,31 @@ Pass `--ena-vhd` on every invocation involving VHDL, including when loading
 a compiled design. See the [upgrade guide](docs/user-guide.md#upgrading-to-0120)
 for details.
 
+#### 0.12.0 regression results
+
+The optimized [release regression](CONTRIBUTING.md#release-regression)
+passed 13,986 tests with zero failures.
+
+| Suite | Passed | Ignored |
+|---|---:|---:|
+| Simulator | 11,934 | 3 |
+| VHDL and mixed language | 141 | 0 |
+| Core | 1,507 | 2 |
+| Parser | 404 | 0 |
+
+The [Accellera 2020.3.2 source test](docs/uvm-guide.md) passed separately.
+The other four ignored tests cover external VHDL inputs, a clocking event
+guard in a fork and a statement-local dimension query.
+
 Thank you to the [contributors](CONTRIBUTORS.md#highlights-for-0120) who
 implemented these changes, reduced failing designs to small examples,
 reviewed patches and added regression tests.
 
 #### Detailed changes
 
+- **Correctness** — A member such as `status.ready` remains a live read
+  when another scope declares a parameter or enum literal named `ready`.
+  Changes to the member can select a different array element (§23.9, #3134).
 - **Correctness** — Calls that pass an unpacked struct retain its members
   when a function or method becomes hot. This includes nested results and
   class type parameters bound to unpacked structs (§7.2, §13.5.1, #3133).
@@ -92,8 +119,8 @@ reviewed patches and added regression tests.
 - **Correctness** — Part-select bounds may use block parameters derived
   from constant real or string expressions. Reading simulation time in a
   parameter initializer is an error, including inside a cast (§11.2.1,
-  §11.5.1, §20.3).
-
+  §11.5.1, §20.3, [core #831](https://github.com/aionhw/xezim-core/issues/831)
+  and [core #832](https://github.com/aionhw/xezim-core/issues/832)).
 - **Correctness** — An input without a matching `.*` connection takes its
   declared default, evaluated with the instance's parameters. A blank
   positional argument also uses the default. An explicit `.name()` leaves

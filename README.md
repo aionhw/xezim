@@ -114,9 +114,11 @@ The [feature list](docs/features.md) has the details.
 - **Mixed-language simulation.** Use `--ena-vhd` to run VHDL or combine it with
   SystemVerilog in the standard build. Idle VHDL processes and unchanged
   boundary inputs now require less work. [Try the examples](#try-vhdl-and-mixed-language-simulation).
-- **SystemVerilog.** Parameterized classes retain property widths across
-  specializations. Struct copies and delayed assignments preserve collection
-  members. [Input port defaults](docs/user-guide.md#input-port-defaults) now
+- **SystemVerilog.** Parameterized classes use the selected type for base
+  classes and member widths. [Scoped packed reads](docs/user-guide.md#scoped-packed-reads)
+  keep the correct element width even when a package and class share a
+  member name. Nested calls preserve unpacked struct arguments.
+- **Port connections.** [Input port defaults](docs/user-guide.md#input-port-defaults) now
   distinguish omitted connections, empty named connections and wildcard matches.
 - **Assertions and compiled execution.** Eligible concurrent assertion
   expressions compile on first use. Signed operands keep their declared
@@ -280,9 +282,8 @@ a module whose class has 128 constraint expressions at 44 MiB instead of
   and 32 of 35 UVM 1800.2-2017 example testbenches pass.
 - **Regression suite:** the 0.12.0 default suite passes 11,934 tests, with
   three ignored. The opt-in VHDL suite adds 141 tests. CI also runs two
-  JIT smoke tests. Many expected results
-  were checked against a reference simulator. See
-  [CONTRIBUTING.md](CONTRIBUTING.md#test-suites).
+  JIT smoke tests. See the [release test results](NOTES.md#0120-regression-results)
+  and [commands to reproduce them](CONTRIBUTING.md#release-regression).
 
 ## Documentation
 
