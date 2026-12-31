@@ -5511,11 +5511,13 @@ fn check_struct_pattern_coverage(
                       shadowed: &HashSet<String>,
                       is_continuous: bool,
                       errs: &mut Vec<String>| {
-        // IEEE 1800-2023 §10.9: an untyped positional assignment pattern
-        // `'{l1, l2, ...} = rhs` is legal on the LHS of a procedural assignment
-        // (destructuring), except when it is a continuous assignment, carries a
-        // type cast, has non-positional items, or the RHS is also an untyped
-        // assignment pattern.
+        // IEEE 1800-2023 §10.9: a positional assignment pattern on the LHS
+        // of a procedural assignment destructures the RHS, untyped
+        // (`'{l1, l2, ...} = rhs`) or as a typed assignment pattern
+        // expression (`U'{a, b, c} = A; U'{c, a, b} = '{a+1, b+1, c+1};`,
+        // the §10.9 example). Illegal only as a continuous assignment,
+        // with non-positional items, or when neither side has a
+        // self-determined type (untyped pattern on both sides).
         if matches!(
             lhs.peel_typed_pattern().kind,
             ExprKind::AssignmentPattern(..)
@@ -5524,9 +5526,10 @@ fn check_struct_pattern_coverage(
             while let ExprKind::Paren(inner) = &r.kind {
                 r = inner;
             }
+            let lhs_typed = matches!(lhs.kind, ExprKind::TypedPattern { .. });
             let is_legal_destructure = !is_continuous
                 && matches!(
-                    &lhs.kind,
+                    &lhs.peel_typed_pattern().kind,
                     ExprKind::AssignmentPattern(pat)
                         if !pat.is_empty()
                             && pat.iter().all(|item| {
@@ -5537,7 +5540,7 @@ fn check_struct_pattern_coverage(
                                 )
                             })
                 )
-                && !matches!(r.kind, ExprKind::AssignmentPattern(..));
+                && (lhs_typed || !matches!(r.kind, ExprKind::AssignmentPattern(..)));
             if !is_legal_destructure {
                 errs.push(format!(
                     "assignment pattern is not allowed on the left-hand side of an assignment \

@@ -3125,9 +3125,13 @@ impl Simulator {
             self.exec_stmt_blocking_assign_body(stmt, lvalue, pattern);
             return;
         }
-        // IEEE 1800-2023 §10.9: untyped positional LHS assignment pattern
-        // destructuring `'{l1, l2, ...} = rhs`.
-        if matches!(lvalue.kind, ExprKind::AssignmentPattern(_)) {
+        // IEEE 1800-2023 §10.9: positional LHS assignment pattern
+        // destructuring `'{l1, l2, ...} = rhs`, including the typed
+        // assignment pattern expression form `U'{a, b, c} = A`.
+        if matches!(
+            lvalue.peel_typed_pattern().kind,
+            ExprKind::AssignmentPattern(_)
+        ) {
             if self.exec_lhs_assignment_pattern_assign(lvalue, rvalue) {
                 self.settle_after_proc_write();
             }
@@ -6714,8 +6718,9 @@ impl Simulator {
         self.settle_after_proc_write();
     }
 
-    /// IEEE 1800-2023 §10.9: destructure `rvalue` into an untyped positional
-    /// LHS assignment pattern `'{l1, l2, ...} = rvalue`. Captures all RHS
+    /// IEEE 1800-2023 §10.9: destructure `rvalue` into a positional
+    /// LHS assignment pattern `'{l1, l2, ...} = rvalue` (typed form
+    /// `U'{a, b, c} = A` included). Captures all RHS
     /// element/member values before writing any LHS target.
     fn exec_lhs_assignment_pattern_assign(
         &mut self,
@@ -6724,7 +6729,7 @@ impl Simulator {
     ) -> bool {
         use crate::ast::expr::AssignmentPatternItem;
 
-        let ExprKind::AssignmentPattern(lhs_items) = &lvalue.kind else {
+        let ExprKind::AssignmentPattern(lhs_items) = &lvalue.peel_typed_pattern().kind else {
             return false;
         };
         if lhs_items.is_empty()
