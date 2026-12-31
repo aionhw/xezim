@@ -1022,6 +1022,8 @@ impl Simulator {
             .iter()
             .map(|d| name_key(d.name.rsplit("::").next().unwrap_or(&d.name)))
             .collect();
+        let has_type_param_props =
+            !type_param_slots.is_empty() || chain.iter().any(|cd| !cd.type_param_names.is_empty());
         ClassLayout {
             class_id: ClassId(id),
             class_name: ClassName::new(&chain[0].name),
@@ -1031,9 +1033,12 @@ impl Simulator {
             fits,
             handle_slots: handle_slots.into_boxed_slice(),
             type_param_slots: type_param_slots.into_boxed_slice(),
+            has_type_param_props,
             coll_slots,
             coll_write_keys,
             meta_id: std::cell::Cell::new(0),
+            slot_index: std::cell::OnceCell::new(),
+            coll_slot_index: std::cell::OnceCell::new(),
         }
     }
 
@@ -2187,19 +2192,27 @@ impl Simulator {
         // method frame; non-string bindings clear any outer string flag so a
         // `PI#(int)` call nested inside `PI#(string)` stays integral.
         if let Some(h) = self.this_stack.last().copied().flatten() {
-            let owners = self.prop_owners(cname);
-            for (p, (_, cd)) in owners.iter() {
-                if self.class_prop_is_type_param(cd, p).is_some() {
-                    if self.class_prop_param_is_string(h, p) {
-                        if !self.string_signals.contains(p.as_str())
-                            && class_metadata!(self.string_signals, insert(p.to_string()))
+            let skip_type_param_scan = self
+                .heap
+                .get(h)
+                .and_then(|o| o.as_ref())
+                .and_then(|inst| inst.layout.as_deref())
+                .is_some_and(|l| !l.has_type_param_props);
+            if !skip_type_param_scan {
+                let owners = self.prop_owners(cname);
+                for (p, (_, cd)) in owners.iter() {
+                    if self.class_prop_is_type_param(cd, p).is_some() {
+                        if self.class_prop_param_is_string(h, p) {
+                            if !self.string_signals.contains(p.as_str())
+                                && class_metadata!(self.string_signals, insert(p.to_string()))
+                            {
+                                signals.push(p.to_string());
+                            }
+                        } else if self.string_signals.contains(p.as_str())
+                            && !props.iter().any(|sp| sp == p)
                         {
-                            signals.push(p.to_string());
+                            self.forget_string_flag(p);
                         }
-                    } else if self.string_signals.contains(p.as_str())
-                        && !props.iter().any(|sp| sp == p)
-                    {
-                        self.forget_string_flag(p);
                     }
                 }
             }
