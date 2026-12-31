@@ -255,6 +255,14 @@ fn print_usage() {
                    reference toolchains this is a suppressible run-time error
                    rather than a compile rejection; enable to let such
                    designs run. Also enabled by XEZIM_RELAX_TAGGED_MEMBER=1.
+  --relax-class-handle-cast  Accept, with Questa semantics, a bit-stream cast
+                   of a class handle to an integral or chandle type
+                   (`p = bit[31:0]'(h)`), yielding the handle's integer
+                   value. IEEE 1800-2023 §6.22.5/§6.24.3 treats class handles
+                   as type-incompatible with all other types (the strict
+                   rejection, matching Xcelium and Verilator); Questa accepts
+                   the cast as an extension. Off by default. Also enabled by
+                   XEZIM_RELAX_CLASS_HANDLE_CAST=1.
   --compat         Other simulators' defaults in one flag: no time cap (an
                    explicit --max-time or -do run time still sets one),
                    --relax-implicit-static, --relax-driver-conflicts and
@@ -1323,6 +1331,9 @@ fn process_command_file(
                 }
                 "--relax-tagged-member" => {
                     xezim::compiler::simulator::set_relax_tagged_member(true);
+                }
+                "--relax-class-handle-cast" => {
+                    xezim::compiler::simulator::set_relax_class_handle_cast(true);
                 }
                 _ if t.starts_with("+define+") => {
                     push_plus_define(t, defines);
@@ -2945,6 +2956,9 @@ fn run_main() -> i32 {
             }
             "--relax-tagged-member" => {
                 xezim::compiler::simulator::set_relax_tagged_member(true);
+            }
+            "--relax-class-handle-cast" => {
+                xezim::compiler::simulator::set_relax_class_handle_cast(true);
             }
             // The end-of-run [PROF] report (edge-block, settle and timing
             // counters). The CLI flag and environment share the same check.
