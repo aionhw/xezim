@@ -8,6 +8,77 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+#### Class conformance (IEEE 1800-2023 Chapter 8)
+
+**Correctness**
+
+* Bit, part and element selects on an *untyped package localparam* keep the
+  element width inside a class method, including in a concatenation
+  (`{p::N[3], p::N[0]}`) (§7.4.1, #3217). Empty packed dimensions resolve to
+  a `(w-1,0)` range instead of overflowing the width inference (§7.4).
+* A packed-array method formal keeps its declared element width when read and
+  written (`logic [3:0][7:0] bytes; bytes[1] = 22`, §7.4.3, #3172).
+* A method-local 4-state variable is no longer scrubbed to 2 state by a
+  like-named module variable; it keeps its x/z bits (§3.5.5, §6.21, #3202).
+  A 2-state *static* class property and a 2-state struct member inside a class
+  property-*do* scrub x/z on store (§6.24.3, #3201).
+* A class property's operand width and signedness outside method mode — in a
+  free function or an `always` block — now come from the property's declared
+  type, so a comparison against a wider constant is evaluated at the declared
+  width (§11.6.1, #3175). Unsignedness carries into conditional and arithmetic
+  expressions (§11.8.1, §11.8.2, #3176).
+* A signed value written to a part-select of a class property or a struct
+  member is sign-extended to the select width before the store (§11.4.5,
+  #3188), also when the select targets an array element inside a class
+  property's struct (§7.2, #3185).
+* Packed-struct fields inside a class's queue or dynamic array read and write
+  at the field width (§7.2, #3177). A fixed-size-array class property used as
+  a streaming-concatenation target spans its full packed bit width (§11.4.14,
+  #3181).
+* A clocking-block input read through a virtual interface held by another
+  class object (`cfg.vif.cb.a`) returns the clocking-sampled value, matching
+  a read directly on the virtual interface; the bytecode path now reads the
+  same sample the interpreter does (§14.13, §25.9, #2978). It compiles and
+  runs at the speed of a compiled method instead of falling back to the
+  interpreter each iteration.
+* A `typedef` of a package class (`p::B`) keeps the package qualifier when the
+  name is shadowed by a local class, so a static member reached through the
+  typedef dispatches to the package class (§8.24, #3154-alias). `type(this)`
+  resolves to the lexical enclosing class (§8.19), and a typed constructor
+  `Ext#(.K(7))::new(.a(1))` binds both the named parameter and the named
+  constructor argument (§8.24, R-C4).
+* Each object owns an independent random-number stream seeded from its
+  creating thread at `new`; randomizing a sibling no longer perturbs another
+  object (§18.14, #3193). An unassigned `virtual` interface property reads
+  `null` (§25.9, #3155), and reassigning a virtual-interface formal re-binds
+  a waiting clocking-array waiter parked on the old target (§9.4.3, #3154).
+* `$cast` through a *null-valued handle variable* succeeds (setting the
+  destination null) to align with the reference simulators, a documented
+  divergence from the strict LRM reading of §8.16; a cast from a non-null
+  incompatible object still fails (WP-6, C5).
+* A class value argument wider than its parameter is converted to the
+  declared parameter type; `$bits` of a specialization and the widths of class
+  parameters and formals follow the specialization's type arguments (§6.20.2,
+  §8.25, WP-5).
+
+**Performance**
+
+* High-traffic class-metadata caches (`prop_width`, raw-property-type,
+  collection-index, `is_static_method`, method-definition and nonvirtual-
+  target memos) are keyed by a dense `ClassId` / `(ClassId, method-slot)`
+  instead of re-hashing the class-name string on every lookup (WP-9, M2). The
+  memos are derived caches and are rebuilt (not serialized) across a
+  checkpoint restore.
+* A clocking-block read through an object-held virtual interface compiles to
+  a single sample read; on a hot 100k-iteration method loop it runs about
+  40–180× faster than the previous per-iteration interpreter fallback (WP-9,
+  #2978).
+
+**Interface / VPI**
+
+* `vpiClassDefn` iterators report local parameters and virtual methods as
+  children, matching the VPI class-object layout (IEEE 1800 Annex H, WP-1).
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
