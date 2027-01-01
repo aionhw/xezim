@@ -2062,7 +2062,7 @@ impl Simulator {
     }
 
     /// The declared type of member `name` of `su`, unless it is an array.
-    fn struct_member_type<'a>(
+    pub(super) fn struct_member_type<'a>(
         su: &'a crate::ast::types::StructUnionType,
         name: &str,
     ) -> Option<&'a DataType> {

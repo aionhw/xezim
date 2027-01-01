@@ -2571,7 +2571,7 @@ impl Simulator {
             if rest.is_empty() && !is_prop {
                 return None;
             }
-            (dt, udims)
+            (dt.into_owned(), udims)
         };
         for seg in rest {
             if !udims.is_empty() {
@@ -2956,7 +2956,8 @@ impl Simulator {
     pub(super) fn query_root_decl_type(
         &self,
         name: &str,
-    ) -> Option<(DataType, Vec<(i64, i64)>, bool)> {
+    ) -> Option<(std::borrow::Cow<'_, DataType>, Vec<(i64, i64)>, bool)> {
+        use std::borrow::Cow;
         let frames = match self.method_local_base.last() {
             Some(&base) => self.local_stack.get(base..).unwrap_or(&[]),
             None => &self.local_stack[..],
@@ -2967,27 +2968,24 @@ impl Simulator {
             .rev()
             .any(|m| m.contains_key(name) || m.contains_key(marker.as_str()));
         if in_frame {
-            if let Some(t) = self.local_typedef_type_of(name) {
-                return Some((
-                    self.module.typedef_types.get(&t)?.clone(),
-                    Vec::new(),
-                    false,
-                ));
+            if let Some(t) = self.local_typedef_type_of_ref(name) {
+                let dt = self.module.typedef_types.get(t)?;
+                return Some((Cow::Borrowed(dt), Vec::new(), false));
             }
             if let Some(c) = self.local_class_type_of(name) {
-                return Some((Self::class_type_ref(&c), Vec::new(), false));
+                return Some((Cow::Owned(Self::class_type_ref(&c)), Vec::new(), false));
             }
         } else if let Some(Some(ctx)) = self.class_context_stack.last()
             && let Some((dt, udims)) = self.class_property_decl_type(ctx, name)
         {
-            return Some((dt, udims, true));
+            return Some((Cow::Owned(dt), udims, true));
         }
         if let Some(dt) = self.module.var_decl_types.get(name) {
-            return Some((dt.clone(), Vec::new(), false));
+            return Some((Cow::Borrowed(dt), Vec::new(), false));
         }
         self.var_class_types
             .get(name)
-            .map(|c| (Self::class_type_ref(c), Vec::new(), false))
+            .map(|c| (Cow::Owned(Self::class_type_ref(c)), Vec::new(), false))
     }
 
     /// The declared type and unpacked dimensions of member `seg` of a value

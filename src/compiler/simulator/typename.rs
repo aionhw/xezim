@@ -934,6 +934,7 @@ impl Simulator {
                     op
                 } else if owners.is_empty() {
                     let (dt, fixed, is_prop) = self.query_root_decl_type(name)?;
+                    let dt = dt.into_owned();
                     let dims = if is_prop {
                         fixed.iter().map(|&(l, r)| TnDim::Fixed(l, r)).collect()
                     } else {
@@ -956,7 +957,7 @@ impl Simulator {
                 } else {
                     let (first, rest) = owners.split_first()?;
                     let dt = match self.query_root_decl_type(&first.name.name) {
-                        Some((dt, fixed, _)) if fixed.is_empty() => dt,
+                        Some((dt, fixed, _)) if fixed.is_empty() => dt.into_owned(),
                         Some(_) => return None,
                         None => self.tn_class_root(&first.name.name)?,
                     };
