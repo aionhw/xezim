@@ -257,6 +257,7 @@ pub(super) mod c {
     pub const RESOLVED_NET_TYPE: c_int = 61;
     pub const SIGNED: c_int = 65;
     pub const LOCAL_PARAM: c_int = 70;
+    pub const VIRTUAL: c_int = 81;
     pub const MOD_PATH_HAS_IF_NONE: c_int = 71;
     pub const IS_MEMORY: c_int = 73;
     pub const IS_PROTECTED: c_int = 74;
@@ -779,6 +780,13 @@ pub(super) enum OData {
     Assertion(vpi_assert::AssertRef),
     ClassDefn {
         name: Box<str>,
+    },
+    /// A class method enumerated under a `vpiClassDefn` (§8.20). `virtual` is
+    /// the method's effective `vpiVirtual` flag (virtual/pure-virtual
+    /// declarations and `:extends`/`:final :extends`/`:final :initial`
+    /// overrides are virtual; a plain non-virtual `:final` is not).
+    ClassMethod {
+        is_virtual: bool,
     },
 }
 
@@ -6426,6 +6434,45 @@ fn scope_iter(m: &mut VpiModel, sim: &mut Simulator, rel: c_int, s: u32) -> Opti
     })
 }
 
+/// §8.20: whether a class method is *virtual* for VPI's `vpiVirtual` property.
+/// Virtual: a `pure virtual` prototype, any declaration carrying the `virtual`
+/// qualifier, an extern prototype of such, or a `:extends` / `:final :extends`
+/// / `:final :initial` colon-method (all live in a virtual-override chain and
+/// are at least implicitly virtual). A plain non-virtual `:final` method — the
+/// `function :final` the WP-1 MWE inspects — is not virtual.
+fn class_method_is_virtual(
+    kind: &crate::ast::decl::ClassMethodKind,
+    qualifiers: &[crate::ast::decl::ClassQualifier],
+) -> bool {
+    use crate::ast::decl::{ClassMethodKind as K, ClassQualifier as Q};
+    let declared_virtual = qualifiers.contains(&Q::Virtual);
+    let is_override_spec = match kind {
+        K::Function(f) | K::PureVirtual(f) | K::Extern(f) => f
+            .specifier
+            .map(|s| {
+                matches!(
+                    s,
+                    crate::ast::decl::MethodSpecifier::Extends
+                        | crate::ast::decl::MethodSpecifier::FinalExtends
+                        | crate::ast::decl::MethodSpecifier::FinalInitial
+                )
+            })
+            .unwrap_or(false),
+        K::Task(t) => t
+            .specifier
+            .map(|s| {
+                matches!(
+                    s,
+                    crate::ast::decl::MethodSpecifier::Extends
+                        | crate::ast::decl::MethodSpecifier::FinalExtends
+                        | crate::ast::decl::MethodSpecifier::FinalInitial
+                )
+            })
+            .unwrap_or(false),
+    };
+    matches!(kind, K::PureVirtual(_)) || declared_virtual || is_override_spec
+}
+
 fn obj_iter(
     m: &mut VpiModel,
     sim: &mut Simulator,
@@ -6563,7 +6610,9 @@ fn obj_iter(
                                     flat: Box::new(full),
                                     sig: None,
                                     td,
-                                    local: false,
+                                    // §8.25: a class-body parameter is
+                                    // local (`vpiLocalParam == 1`).
+                                    local: true,
                                     const_type: 0,
                                 },
                             });
@@ -6582,6 +6631,7 @@ fn obj_iter(
                                 continue;
                             }
                             let tc = if is_task { c::TASK } else { c::FUNCTION };
+                            let im_virtual = class_method_is_virtual(&cm.kind, &cm.qualifiers);
                             let full = format!("{cname}::{mname}");
                             let x = m.memo_obj((11, o, i as u32), |_| MObj {
                                 type_code: tc,
@@ -6591,7 +6641,7 @@ fn obj_iter(
                                 parent: o,
                                 file: NONE,
                                 line: 0,
-                                d: OData::Stmt(NONE),
+                                d: OData::ClassMethod { is_virtual: im_virtual },
                             });
                             v.push(plain_obj_handle(m, x));
                         }
@@ -7500,6 +7550,10 @@ fn obj_get(
                 _ => c::UNDEFINED,
             },
             OData::Modport { .. } | OData::Stmt(_) | OData::ClassDefn { .. } => c::UNDEFINED,
+            OData::ClassMethod { is_virtual: v } => match prop {
+                c::VIRTUAL => i32::from(*v),
+                _ => c::UNDEFINED,
+            },
             OData::ModportIo { dir, expr } => match prop {
                 c::DIRECTION => *dir,
                 c::SIZE => {
