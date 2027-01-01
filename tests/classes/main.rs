@@ -664,6 +664,8 @@ mod inline_collection_caller_handle;
 
 mod enum_collection_domains;
 
+mod std_randomize_enum_domain;
+
 mod state_array_size_bound;
 
 mod argument_binding_selected_and_output;
