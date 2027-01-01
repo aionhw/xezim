@@ -352,6 +352,9 @@ impl Simulator {
                     self.clocking_edge
                         .insert("__xz_default_clocking0".to_string(), edge);
                     self.default_clocking_cb = Some(cb_name.clone());
+                    let scope = cb_name.rsplit_once('.').map_or("", |(scope, _)| scope);
+                    self.default_clockings
+                        .insert(scope.into(), (clk.clone(), edge));
                 }
                 // §14.3 `clocking_skew ::= edge_identifier [delay_control]`
                 // on outputs. A per-signal skew replaces the block default,

@@ -5994,6 +5994,7 @@ impl Simulator {
             clocking_sig_in_skew: HashMap::default(),
             clocking_last_edge: HashMap::default(),
             default_clocking_cb: None,
+            default_clockings: HashMap::default(),
             clocking_preponed: HashMap::default(),
             clocking_preponed_slot: None,
             clocking_hist: HashMap::default(),

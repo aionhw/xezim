@@ -508,6 +508,7 @@ mod events_on_object_state;
 mod delayed_two_state;
 mod edge_wake_beside_wait;
 mod sampled_static_property;
+mod inferred_clock_scopes;
 mod clocking_input_edges;
 mod clocking_event_forms;
 mod clocking_output_skew_scopes;

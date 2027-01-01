@@ -2249,7 +2249,12 @@ impl Simulator {
                                 );
                                 Some((events, (**body).clone()))
                             }
-                            _ => self.sva_assertion_clock(a.inferred_clock.as_deref(), a.span)
+                            _ => self
+                                .sva_assertion_clock(
+                                    a.inferred_clock.as_deref(),
+                                    a.span,
+                                    self.running_instance_scope(),
+                                )
                                 .map(|event| (vec![event], resolved_expr.clone())),
                         };
                     }

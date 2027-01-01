@@ -2074,6 +2074,10 @@ pub struct Simulator {
     /// The `default clocking` block's real name — `##0` consults its
     /// `clocking_last_edge` entry to decide "already at the clocking event".
     default_clocking_cb: Option<String>,
+    /// §14.12: the clocking event of each scope's own `default clocking`, by
+    /// the scope's path (empty for the top module). `##N` still reads the one
+    /// `__xz_default_clocking` entry.
+    default_clockings: HashMap<Box<str>, (String, EdgeKind)>,
     /// LRM §14.4 `#1step` input skew — Preponed (slot-entry) value of every
     /// clocking-block INPUT signal, keyed by signal name. Captured at the top
     /// of each time slot BEFORE callback writes and active/NBA regions run,
@@ -6247,16 +6251,16 @@ pub struct Simulator {
     /// child module shares the call's span, so the scope tells them apart.
     sampled_watch_site: HashMap<usize, Vec<(Box<str>, usize)>>,
     /// §16.9.3: for a `$rose`/`$fell`/`$stable`/`$changed`/`$past` call with no
-    /// explicit `@(...)` argument and no `default clocking`, the clocking event
-    /// is inferred from the ENCLOSING procedural block's event control. Filled
-    /// in by `register_sampled_watches` (call-site span → (edge code, clock
-    /// signal id)) so the history accumulates from time 0. Keyed per
-    /// activation scope like `sampled_watch_site`.
-    sampled_site_clock: HashMap<usize, Vec<(Box<str>, (u8, usize))>>,
+    /// explicit `@(...)` argument, the clocking event of the ENCLOSING
+    /// procedural block's event control. Filled in by
+    /// `register_sampled_watches` (call-site span → `BlockClock`) so the
+    /// history accumulates from time 0. Keyed per activation scope like
+    /// `sampled_watch_site`.
+    sampled_site_clock: HashMap<usize, Vec<(Box<str>, BlockClock)>>,
     /// Edge-controlled always blocks that run as PROCESSES (blocking body)
-    /// and call a sampled-value function: (body, scope, edge code, clock id),
-    /// consumed by `register_sampled_watches` like the edge blocks.
-    proc_sampled_blocks: Vec<(Statement, String, u8, usize)>,
+    /// and call a sampled-value function: (body, scope, events), consumed by
+    /// `register_sampled_watches` like the edge blocks.
+    proc_sampled_blocks: Vec<(Statement, String, Vec<SensitivityId>)>,
     /// §16.9.3: the operand of each `$sampled` call in an always block,
     /// with the scope it resolves in, taken as the blocks are classified and
     /// consumed by `register_procedural_sampled`.

@@ -8,6 +8,22 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — `$past`, `$rose`, `$fell`, `$stable` and `$changed` without
+  a clock argument in an `always` block take the block's own clock before a
+  default clocking: the one edge whose signal the body names nowhere else, in a
+  body without a further wait (§16.9.3, §16.14.6). `@(negedge rst_n or posedge
+  clk)` samples at `clk`; it sampled at `rst_n`.
+- **Correctness** — A sampled-value call, a concurrent assertion and a sequence
+  without a clock take the default clocking of their own module, interface or
+  program instance (§14.12). One default clocking served the whole design, also
+  modules without any. A design's only clocking block no longer counts as the
+  default for them when nothing names it so. `##N` still has one default
+  clocking for the design.
+- **Correctness** — A sampled-value call in a function, an initial block or an
+  `always_comb`, or inside the operand of another one (`$past($rose(req))`),
+  keeps a history for each instance (§16.9.3). The second instance of a module
+  read the operand and the clock of the first one.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
