@@ -54,6 +54,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Performance** — Skip fork frame lookups for childless processes. Avoid
   rechecking eligible waits until a clocking input or a task-local queue
   changes. VHDL text input reads vector digits together.
+- **Correctness** — A wait on a member of a handle declared through a typedef
+  of its class (`typedef P pe; pe p;` then `@(p.m)`) wakes, and so does one
+  on a static member named through the typedef (`@(pe::s)`) (§6.18, §9.4.2).
 
 Thanks to akashlevy, davekeeshan, Dragon-Git, shabbarvejlani, vrajeshprakhya
 and Weiyet for contributions to the simulator, core and parser.
