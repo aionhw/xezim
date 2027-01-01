@@ -58,6 +58,8 @@ module rules #(parameter string WHO = "") (input logic clk, slow, rst_n, input l
   always @(posedge clk) if (clk) `SEE(9, h_clk)
   always @(posedge clk) begin `SEE(10, h_clk) #0.2 y <= y + 1; end
   always @(negedge rst_n or posedge clk) if (!rst_n) y <= 0; else begin `SEE(11, h_clk) #0.2 y <= y + 1; end
+  // The body names both edges: the one that its leading reset branch doesn't test.
+  always @(negedge rst_n or posedge clk) if (!rst_n) y <= 0; else if (clk) `SEE(12, h_clk)
 `endif
   always @(edge clk) `SEE(15, h_both)
   // The other functions, at the ticks of the block's clock.
@@ -411,7 +413,7 @@ fn a_call_takes_its_blocks_clock_before_the_default_clocking() {
         let with = rows(&dir, env, &["+define+DEFAULTS"]);
         assert_rules(&with, 17, &format!("{env:?}, default clocking"));
         let without = rows(&dir, env, &[]);
-        assert_rules(&without, 13, &format!("{env:?}, no default clocking"));
+        assert_rules(&without, 14, &format!("{env:?}, no default clocking"));
     }
     let _ = std::fs::remove_dir_all(dir);
 }

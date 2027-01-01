@@ -3,6 +3,15 @@
 use super::*;
 
 impl Simulator {
+    // §13.5.2: the pinned element key has no dimensions of its own.
+    // Apply a packed select using the formal's layout, then write through.
+    fn ref_select_uses_frame(&self, name: &str, storage: &str) -> bool {
+        Self::ref_frame_parts(storage).is_some()
+            || (storage.ends_with(']')
+                && self.module.packed_full_dims.contains_key(name)
+                && self.local_stack.last().is_some_and(|f| f.contains_key(name)))
+    }
+
     /// §13.5.2: an element, bit or part-select access on a `ref` formal
     /// (`a[i]`, `a[i][j]`, `a[7:0]`, `a[i].f`) goes THROUGH to the caller's
     /// actual — for a formal aliased to module-visible storage the storage
@@ -60,7 +69,7 @@ impl Simulator {
             // redirect on the rewritten node until the stack overflowed.
             // Plain resolution of the name already reaches that storage.
             if storage == name
-                || Self::ref_frame_parts(storage).is_some()
+                || self.ref_select_uses_frame(name, storage)
                 || member_wise_struct(self)
                 || (hier.path.len() >= 2 && self.ref_elem_handle_formal(name))
             {
@@ -190,7 +199,7 @@ impl Simulator {
                     }
                     let fname = h.path[0].name.name.as_str();
                     let storage = self.ref_alias_stack.last()?.get(fname)?;
-                    if Self::ref_frame_parts(storage).is_none() {
+                    if !self.ref_select_uses_frame(fname, storage) {
                         return None;
                     }
                     if !self
@@ -296,7 +305,7 @@ impl Simulator {
             .ref_alias_stack
             .last()?
             .get_key_value(seg.name.name.as_str())?;
-        Self::ref_frame_parts(storage)?;
+        self.ref_select_uses_frame(name, storage).then_some(())?;
         Some((name.clone(), storage.clone()))
     }
 

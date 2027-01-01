@@ -1170,6 +1170,43 @@ endmodule
 }
 
 #[test]
+fn lhs_typed_assignment_pattern_destructures() {
+    // §10.9 example: a typed assignment pattern expression on the LHS
+    // destructures, including from an untyped pattern RHS (the typed
+    // side supplies the self-determined type).
+    let src = r#"
+module top;
+  typedef byte U[3];
+  U A;
+  byte a, b, c;
+  initial begin
+    A = '{8'd10, 8'd20, 8'd30};
+    U'{a, b, c} = A;
+    $display("R| abc=%0d,%0d,%0d", a, b, c);
+    U'{c, a, b} = '{a + 1, b + 1, c + 1};
+    $display("R| cab=%0d,%0d,%0d", c, a, b);
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("lhs_typed_pat");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success()
+            && stdout.contains("R| abc=10,20,30")
+            && stdout.contains("R| cab=11,21,31"),
+        "expected typed LHS pattern destructure; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn typed_assignment_pattern_type_operator() {
     // §10.9 / §6.23: `type(expr)'{...}` parses as a typed assignment pattern
     // and resolves the type of `expr` (both single-element and multi-element

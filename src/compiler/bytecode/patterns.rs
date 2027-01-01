@@ -121,7 +121,7 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some(ty) = self.declared_pattern_ctx(lv) {
             return Some(ty);
         }
-        let full_dims = self.packed_full_dims;
+        let full_dims = Self::chain_root_ident(lv).and_then(|root| self.packed_full_dims_for(root));
         let member_dims = |root: &str, path: &str| {
             full_dims.and_then(|t| t.get(&format!("{root}.{path}")).map(|d| d.to_vec()))
         };
@@ -171,7 +171,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
         }
-        let dims = self.packed_full_dims?;
+        let dims = self.packed_full_dims_for(h)?;
         names
             .iter()
             .find_map(|n| dims.get(*n))

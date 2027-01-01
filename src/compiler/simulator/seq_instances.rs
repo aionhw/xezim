@@ -254,6 +254,13 @@ fn actual_text(e: &Expression, out: &mut String) -> Option<()> {
                 out.push('&');
             }
         }
+        // §16.8.1: a typed formal wraps its actual in an implicit cast.
+        // The declaration key and port position already identify the type.
+        ExprKind::SystemCall(call) if call.name == "$__xz_type_cast"
+            && matches!(call.args.first().map(|a| &a.kind), Some(ExprKind::TypeLiteral(_))) =>
+        {
+            actual_text(call.args.get(1)?, out)?;
+        }
         ExprKind::SystemCall(call) => {
             out.push_str(&call.name);
             for x in &call.args {

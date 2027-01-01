@@ -34,11 +34,11 @@ fn with_exprs<'a>(sel: &'a crate::ast::decl::CrossSelect, out: &mut Vec<&'a Expr
             with_exprs(a, out);
             with_exprs(b, out);
         }
-        CrossSelect::With(a, e) => {
+        CrossSelect::With(a, e, _) => {
             with_exprs(a, out);
             out.push(e);
         }
-        CrossSelect::Binsof { .. } | CrossSelect::All => {}
+        CrossSelect::Binsof { .. } | CrossSelect::Set { .. } | CrossSelect::Tuples { .. } | CrossSelect::All => {}
     }
 }
 

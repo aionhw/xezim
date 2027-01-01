@@ -243,6 +243,11 @@ impl<'a> BytecodeCompiler<'a> {
         } else {
             result
         };
+        // §7.4.6, §11.5.1: an index outside the range reads 0 from a 2-state
+        // variable, also in a member, which the line above leaves as it is.
+        if self.selects_two_state_member(expr) {
+            self.emit(Insn::DropXz(result));
+        }
         let propagates = matches!(
             expr.kind,
             ExprKind::Binary { .. }
@@ -281,6 +286,17 @@ impl<'a> BytecodeCompiler<'a> {
         ctx_width: u32,
         unsigned_context: bool,
     ) -> Option<RegId> {
+        // §7.4, §7.5: an element of a frame array (see `frame_arrays.rs`);
+        // any other use of one fails the compile.
+        if !self.frame_array_vars.is_empty()
+            && matches!(
+                expr.kind,
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::Ident(_)
+            )
+            && self.names_frame_array(expr)
+        {
+            return self.compile_frame_array_read(expr);
+        }
         // §7.4.2: a two-dimensional local bank (an inlined task's scratch
         // matrix) is read element by element; a row, a select inside an
         // element or any other shape keeps the interpreter.
@@ -306,6 +322,7 @@ impl<'a> BytecodeCompiler<'a> {
             expr.kind,
             ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::MemberAccess(_)
         ) && self.inst_array_multidim_elem(expr)
+            && !self.starts_from_packed_struct_array(expr)
         {
             // #1108: an element of a multidimensional array member of an
             // instance-array element (`lane[0].nest[1][2]`) is resolved by
@@ -690,17 +707,60 @@ impl<'a> BytecodeCompiler<'a> {
                         // §26.3: a parameter of the declaring package is immutable.
                         // Use only its qualified entry. A bare parameter lookup can
                         // take a namesake in the module or another package.
+                        // §26.3: inside an inlined package callee, its own package.
+                        let scope_pkg: Option<String> = if self.inlining_stack.is_empty() {
+                            self.method_pkg.as_ref().map(|(p, _)| p.clone())
+                        } else {
+                            self.inline_pkg_stack.last().cloned().flatten()
+                        };
                         if self.free_function_mode
-                            && self.inlining_stack.is_empty()
+                            && (self.inlining_stack.is_empty()
+                                || !self.local_var_regs.contains_key(bare))
                             && hier.path[0].selects.is_empty()
-                            && !self.method_bound_names.contains(bare)
-                            && let Some((pkg, params)) = &self.method_pkg
+                            && !(self.inlining_stack.is_empty()
+                                && self.method_bound_names.contains(bare))
+                            && let Some(pkg) = scope_pkg.as_deref()
+                            && let Some((_, params)) = &self.method_pkg
                             && let Some(value) = params.get(&format!("{pkg}::{bare}"))
                         {
                             let value = value.clone();
                             let r = self.alloc_reg();
                             self.emit(Insn::LoadConst(r, Box::new(value)));
                             return Some(r);
+                        }
+                        // §26.3: a parameter the declaring package imports, when
+                        // exactly one of its imports supplies the name.
+                        if self.free_function_mode
+                            && (self.inlining_stack.is_empty()
+                                || !self.local_var_regs.contains_key(bare))
+                            && hier.path[0].selects.is_empty()
+                            && !(self.inlining_stack.is_empty()
+                                && self.method_bound_names.contains(bare))
+                            && let Some(pkg) = scope_pkg.as_deref()
+                            && let Some((_, params)) = &self.method_pkg
+                            && let Some(imports) =
+                                self.method_pkg_imports.and_then(|all| all.get(pkg))
+                            && !self.method_admission.as_ref().is_some_and(|facts| {
+                                facts.package_cells.contains_key(&format!("{pkg}::{bare}"))
+                            })
+                        {
+                            let mut found: Option<&Value> = None;
+                            let mut ambiguous = false;
+                            for (ipkg, item) in imports {
+                                if item.as_deref().is_some_and(|i| i != bare) {
+                                    continue;
+                                }
+                                if let Some(v) = params.get(&format!("{ipkg}::{bare}")) {
+                                    ambiguous |= found.is_some();
+                                    found = Some(v);
+                                }
+                            }
+                            if let (Some(value), false) = (found, ambiguous) {
+                                let value = value.clone();
+                                let r = self.alloc_reg();
+                                self.emit(Insn::LoadConst(r, Box::new(value)));
+                                return Some(r);
+                            }
                         }
                         // class-perf free-function tier: a free (package/
                         // module-scope) function frame has NO class scope —
@@ -946,6 +1006,18 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     self.bail("type_op_eq");
                     return None;
+                }
+                // §11.4.7: a constant left operand that decides `&&` or `||` is
+                // the result, and the right operand is not evaluated, so it
+                // need not compile (`Cfg.HasUnit && f(x)`).
+                if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr)
+                    && !self.unresolved_drivers
+                    && self.const_condition(left) == Some(*op == BinaryOp::LogOr)
+                {
+                    let dest = self.alloc_reg();
+                    let bit = u64::from(*op == BinaryOp::LogOr);
+                    self.emit(Insn::LoadConst(dest, Box::new(Value::from_u64(bit, 1))));
+                    return Some(dest);
                 }
                 // §11.4.7: `&&` / `||` / `->` do not evaluate the right operand
                 // once the left decides the result. Matters whenever it has an
@@ -1941,10 +2013,10 @@ impl<'a> BytecodeCompiler<'a> {
                     if let ExprKind::Ident(h) = &rs_base.kind {
                         let nm = Self::hier_raw_name(h);
                         let elemish = self
-                            .packed_elem_widths
+                            .packed_elem_widths_for(h)
                             .is_some_and(|m| m.get(&nm).is_some_and(|&ew| ew > 1))
                             || self
-                                .packed_full_dims
+                                .packed_full_dims_for(h)
                                 .is_some_and(|m| m.get(&nm).is_some_and(|d| d.len() > 1));
                         if elemish {
                             self.bail("Index_of_ranged_packed_array");
@@ -3941,6 +4013,12 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 self.truncate_insns(start);
                 self.next_reg = reg;
+                // `req[i].aw.addr` on a packed array of packed structs.
+                if let Some(r) = self.compile_elem_member_path(expr) {
+                    return Some(r);
+                }
+                self.truncate_insns(start);
+                self.next_reg = reg;
                 if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "Expr_MemberAccess") {
                     return Some(r);
                 }
@@ -4212,6 +4290,10 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 if let Some(reg) = self.compile_module_queue_pop(func, args) {
                     return Some(reg);
+                }
+                // §7.5.2: `size()` of a frame array.
+                if let Some(r) = self.compile_frame_array_size(func, args) {
+                    return r;
                 }
                 // §7.5.1, §7.12: `a.size()` of a register-bound array (an
                 // inlined open-array formal or a fixed local) is its element

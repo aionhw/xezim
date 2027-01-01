@@ -214,6 +214,11 @@ pub(super) struct FastCallEntry {
     /// write-back temps, `\0vmargN` seeding) seeing the same values the
     /// AST path would have bound.
     pub(super) coerce: Vec<(Box<str>, u32, Option<bool>)>,
+    /// §13.5: per formal, whether it is a `real` formal, which converts an
+    /// integral actual to real as the interpreter's binder does. Empty for
+    /// an entry whose formals are all non-real.
+    #[serde(default)]
+    pub(super) real_formals: Box<[bool]>,
     /// Seed for an implicit result cell a body can read before writing (the
     /// interpreter's implicit-return init, computed from the return type).
     pub(super) seed: Value,

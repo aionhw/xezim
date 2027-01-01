@@ -669,7 +669,7 @@ impl Simulator {
         prec_exp - self.tick_exp()
     }
 
-    fn exprs_structurally_eq(a: &Expression, b: &Expression) -> bool {
+    pub(super) fn exprs_structurally_eq(a: &Expression, b: &Expression) -> bool {
         if std::mem::discriminant(&a.kind) != std::mem::discriminant(&b.kind) {
             return false;
         }
@@ -2455,6 +2455,75 @@ impl Simulator {
         ca.set_gate_delay_fall(None);
     }
 
+    /// The bytecode compiler for a continuous assignment whose names are looked
+    /// up in the instance `scope` first.
+    pub(super) fn cont_assign_compiler(
+        &self,
+        scope: Option<String>,
+    ) -> super::bytecode::BytecodeCompiler<'_> {
+        let mut compiler = super::bytecode::BytecodeCompiler::new(
+            &self.signal_name_to_id,
+            &self.signal_signed,
+            &self.signal_widths,
+            &self.module.arrays,
+            &self.widths,
+        );
+        compiler.set_unpacked_structs(&self.unpacked_struct_leaves);
+        compiler.set_scope_hint(scope);
+        compiler.set_pkg_enum_consts(&self.pkg_enum_consts);
+        compiler.set_params(&self.module.parameters);
+        compiler.set_param_leaf_idx(self.param_leaf_index());
+        compiler.set_cast_widths(&self.cast_widths);
+        compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
+        compiler.set_packed_elem_widths(&self.module.packed_signal_elem_widths);
+        compiler.set_signal_two_state(&self.signal_two_state);
+        compiler.set_typedefs(&self.module.typedefs, &self.module.typedef_elem_widths);
+        compiler.set_typedef_types(&self.module.typedef_types);
+        compiler.set_assoc_elem_widths(&self.module.assoc_elem_widths);
+        compiler.set_assoc_arrays(&self.module.associative_arrays);
+        compiler.set_packed_full_dims(&self.module.packed_full_dims);
+        Self::set_pattern_type_tables(&self.module, &mut compiler);
+        compiler.set_multi_dim_arrays(&self.multi_dim_array_names);
+        compiler.set_arrays_2d(&self.module.arrays_2d);
+        compiler.set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
+        compiler.set_array_first_id(&self.array_first_id);
+        compiler.set_array_nd_first_id(&self.array_nd_first_id);
+        compiler.set_string_signals(&self.module.string_signals);
+        // Calls of functions inline only when their bodies are found here
+        // (`compile_pure_call`).
+        compiler.set_functions(&self.module.functions);
+        // §6.12.1: which operands are real decides the conversions
+        // (an integral net driven by a real rounds it).
+        compiler.set_signal_real(&self.signal_real);
+        compiler.set_deferred_callables(
+            &self.module.deferred_function_bodies,
+            &self.module.deferred_task_bodies,
+            &self.module.packages,
+        );
+        compiler.top_module_name = Some(self.module.name.clone());
+        compiler
+    }
+
+    /// Whether the target `lhs` starts from a name without a path that is a
+    /// signal of the top level. Such a name is absolute, for a select too: a
+    /// port hop whose actual shares the submodule port's name (`.t(t[1:0])`,
+    /// with a testbench signal `t`) is built as `t[1:0] = u_t.t` with the scope
+    /// `u_t`, where `t` would be `u_t.t`, and the assignment would write its
+    /// own operand.
+    pub(super) fn names_top_level_signal(&self, lhs: &Expression) -> bool {
+        // Through one select: `t[1:0] = …` starts from `t`, as `t = …` does.
+        let base = match &lhs.kind {
+            ExprKind::Index { expr, .. } => expr,
+            ExprKind::RangeSelect(select) => &select.expr,
+            _ => lhs,
+        };
+        matches!(&base.kind, ExprKind::Ident(h)
+            if h.path.len() == 1
+                && h.path[0].selects.is_empty()
+                && !h.path[0].name.name.contains('.')
+                && self.signal_name_to_id.contains_key(h.path[0].name.name.as_str()))
+    }
+
     pub(super) fn build_comb_entries(&mut self) {
         // Entry indices are about to change — drop stale two-state bodies.
         self.ts_comb.clear();
@@ -2478,6 +2547,8 @@ impl Simulator {
         // 4 GB. Streaming drain releases per-CA allocations as we iterate.
         let cas = std::mem::take(&mut self.module.continuous_assigns);
         let pending_ca = std::mem::take(&mut self.module.pending_cont_assign);
+        // Before the loop, which takes the assignments one by one.
+        let unresolved_drivers = self.count_unresolved_drivers(&cas, &pending_ca);
         // §20.14 (#1839): retain flattened per-net continuous driver ASTs only
         // when the design actually invokes `$countdrivers`.
         let record_net_drivers = self.design_uses_countdrivers();
@@ -3054,38 +3125,7 @@ impl Simulator {
             // otherwise scope a multi-driven net's folded
             // `b = $__wres(u1.b, u2.b)` into one INSTANCE, writing u2.b
             // instead of b and leaving the net z forever).
-            // The base ident of the LHS, looking through ONE select layer —
-            // `t[1:0] = …` and `t[i] = …` anchor on `t` just as `t = …` does.
-            let lhs_base_hier: Option<&crate::ast::expr::HierarchicalIdentifier> =
-                match &ca.lhs.kind {
-                    ExprKind::Ident(h) => Some(h),
-                    ExprKind::Index { expr: b, .. } => {
-                        match &b.kind {
-                            ExprKind::Ident(h) => Some(h),
-                            _ => None,
-                        }
-                     },
-            ExprKind::RangeSelect(bx_range_select4) => {let b = &bx_range_select4.expr;
-                        match &b.kind {
-                            ExprKind::Ident(h) => Some(h),
-                            _ => None,
-                        }
-                     }
-                    _ => None,
-                };
-            // Applies to select-form LHS too: a port hop whose actual shares
-            // the SUBMODULE PORT's name (`.t(t[1:0])` in the testbench, tb
-            // signal also `t`) built `t[1:0] = u_t.t` with scope hint `u_t`,
-            // so the write resolved scope-first to `u_t.t` — a self-assign —
-            // and the testbench signal stayed X forever.
-            let lhs_is_absolute = lhs_base_hier.is_some_and(|h| {
-                h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                    && !h.path[0].name.name.contains('.')
-                    && self
-                        .signal_name_to_id
-                        .contains_key(h.path[0].name.name.as_str())
-            });
+            let lhs_is_absolute = self.names_top_level_signal(&ca.lhs);
             let scope_hint = if lhs_is_absolute || ca.rhs_parent_scoped {
                 // A port-connection assign's RHS names live in the PARENT
                 // scope by construction (§23.3.3) — the child hint turned
@@ -3545,55 +3585,9 @@ impl Simulator {
             } else {
                 None
             };
-            // Shared bytecode-compiler construction for the immediate and
-            // simple-delayed whole-net paths. Captures `&self` immutably;
-            // `scope_hint`/`cov_counter` are cloned/copied into it.
             let new_compiler = || {
-                let mut compiler = super::bytecode::BytecodeCompiler::new(
-                    &self.signal_name_to_id,
-                    &self.signal_signed,
-                    &self.signal_widths,
-                    &self.module.arrays,
-                    &self.widths,
-                );
-                compiler.set_unpacked_structs(&self.unpacked_struct_leaves);
-                compiler.set_scope_hint(scope_hint.clone());
-                compiler.set_pkg_enum_consts(&self.pkg_enum_consts);
-                compiler.set_params(&self.module.parameters);
-                compiler.set_param_leaf_idx(self.param_leaf_index());
-                compiler.set_cast_widths(&self.cast_widths);
-                compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
-                compiler.set_packed_elem_widths(&self.module.packed_signal_elem_widths);
-                compiler.set_signal_two_state(&self.signal_two_state);
-                compiler.set_typedefs(&self.module.typedefs, &self.module.typedef_elem_widths);
-                compiler.set_typedef_types(&self.module.typedef_types);
-                compiler.set_assoc_elem_widths(&self.module.assoc_elem_widths);
-                compiler.set_assoc_arrays(&self.module.associative_arrays);
-                compiler.set_packed_full_dims(&self.module.packed_full_dims);
-                Self::set_pattern_type_tables(&self.module, &mut compiler);
-                compiler.set_multi_dim_arrays(&self.multi_dim_array_names);
-                compiler.set_arrays_2d(&self.module.arrays_2d);
-                compiler
-                    .set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
-                compiler.set_array_first_id(&self.array_first_id);
-                compiler.set_array_nd_first_id(&self.array_nd_first_id);
-                compiler.set_string_signals(&self.module.string_signals);
-                // Without the function table, `compile_pure_call` cannot even
-                // LOOK UP a callee, so any RHS containing a function call
-                // bailed to the AST interpreter (`Expr_Call`) — dragging the
-                // hottest RTL idiom there is (`assign x = f(sel)` decode
-                // helpers) onto the slowest path. Every other compiler
-                // instantiation passes it; this one simply never did.
-                compiler.set_functions(&self.module.functions);
-                // §6.12.1: which operands are real decides the conversions
-                // (an integral net driven by a real rounds it).
-                compiler.set_signal_real(&self.signal_real);
-                compiler.set_deferred_callables(
-                    &self.module.deferred_function_bodies,
-                    &self.module.deferred_task_bodies,
-                    &self.module.packages,
-                );
-                compiler.top_module_name = Some(self.module.name.clone());
+                let mut compiler = self.cont_assign_compiler(scope_hint.clone());
+                compiler.set_unresolved_drivers(unresolved_drivers > 0);
                 if let Some(c) = cov_counter {
                     compiler.emit_cov_hit(c);
                 }
@@ -3759,51 +3753,7 @@ impl Simulator {
                 // at VM speed instead of through the interpreted assign_value.
                 // Packed-struct member LHS (`s.m0`) also routes here — the
                 // compiler splices it into the container's bit range.
-                let mut compiler = super::bytecode::BytecodeCompiler::new(
-                    &self.signal_name_to_id,
-                    &self.signal_signed,
-                    &self.signal_widths,
-                    &self.module.arrays,
-                    &self.widths,
-                );
-                compiler.set_unpacked_structs(&self.unpacked_struct_leaves);
-                compiler.set_scope_hint(scope_hint.clone());
-                compiler.set_pkg_enum_consts(&self.pkg_enum_consts);
-                compiler.set_params(&self.module.parameters);
-                compiler.set_param_leaf_idx(self.param_leaf_index());
-                compiler.set_cast_widths(&self.cast_widths);
-                compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
-                compiler.set_packed_elem_widths(&self.module.packed_signal_elem_widths);
-                compiler.set_signal_two_state(&self.signal_two_state);
-                compiler.set_typedefs(&self.module.typedefs, &self.module.typedef_elem_widths);
-                compiler.set_typedef_types(&self.module.typedef_types);
-                compiler.set_assoc_elem_widths(&self.module.assoc_elem_widths);
-                compiler.set_assoc_arrays(&self.module.associative_arrays);
-                compiler.set_packed_full_dims(&self.module.packed_full_dims);
-                Self::set_pattern_type_tables(&self.module, &mut compiler);
-                compiler.set_multi_dim_arrays(&self.multi_dim_array_names);
-                compiler.set_arrays_2d(&self.module.arrays_2d);
-                compiler
-                    .set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
-                compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
-                compiler.set_array_first_id(&self.array_first_id);
-                compiler.set_array_nd_first_id(&self.array_nd_first_id);
-                compiler.set_string_signals(&self.module.string_signals);
-                // Same omission as the single-dest site above: without the
-                // function table a concat-LHS decode assign
-                // (`assign {a,b} = ({N{hit}} & f(w)) | ...`) could never
-                // inline its calls and stayed on the AST interpreter.
-                compiler.set_functions(&self.module.functions);
-                compiler.set_signal_real(&self.signal_real);
-                compiler.set_deferred_callables(
-                    &self.module.deferred_function_bodies,
-                    &self.module.deferred_task_bodies,
-                    &self.module.packages,
-                );
-                compiler.top_module_name = Some(self.module.name.clone());
-                if let Some(c) = cov_counter {
-                    compiler.emit_cov_hit(c);
-                }
+                let mut compiler = new_compiler();
                 let lhs_w = compiler.infer_lhs_width_pub(&ca.lhs);
                 // §11.5.1: a target select whose bounds did not fold leaves
                 // the assignment's width unknown (`infer_lhs_width_pub` gives
@@ -4773,6 +4723,7 @@ impl Simulator {
                     // signal-ID pre-resolution.
                     compiler.set_ast_fallback(true);
                     compiler.set_comb_block(true);
+                    compiler.set_unresolved_drivers(unresolved_drivers > 0);
                     if compiler.compile_stmt(&ab.stmt) {
                         CombItem::CompiledAlwaysBlock {
                             compiled: compiler.finish(),
@@ -7666,6 +7617,11 @@ impl Simulator {
             eprintln!(
                 "[COMB_STATS] direct_copy={} compiled_ca={} ast_ca={} noop={} always_block={} fused_gate={}",
                 dc_count, cca_count, ca_count, noop_count, ab_count, fg_count
+            );
+        }
+        if unresolved_drivers > 0 && std::env::var_os("XEZIM_COMPILE_FAIL_STATS").is_some() {
+            eprintln!(
+                "[COMPILE_FAIL_STATS] {unresolved_drivers} drivers share bits with another one (§6.6.1)"
             );
         }
         if std::env::var("XEZIM_COMPILE_FAIL_STATS").is_ok() && !ca_compile_fail.is_empty() {
