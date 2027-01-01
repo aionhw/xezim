@@ -339,3 +339,93 @@ endmodule
     );
     assert!(err.contains("does not match its prototype"), "got `{err}`");
 }
+
+#[test]
+fn c9f_override_specifier_outside_class_rejected() {
+    // §8.20.5: `:final` / `:extends` / `:initial` only modify a class method.
+    // The strict parser rejects these outright, and the runtime lint rejects
+    // them on the non-strict path; either rejection satisfies the test.
+    must_fail(
+        "function :final int free_fn(); return 1; endfunction\nmodule t; initial $display(\"ok\"); endmodule\n",
+        "function :final outside class",
+    );
+    must_fail(
+        "task :extends free_t(); endtask\nmodule t; initial $display(\"ok\"); endmodule\n",
+        "task :extends outside class",
+    );
+    must_fail(
+        "function :initial int free_ix(); return 1; endfunction\nmodule t; initial $display(\"ok\"); endmodule\n",
+        "function :initial outside class",
+    );
+}
+
+#[test]
+fn c9g_handle_parameter_packed_dimension_rejected() {
+    // §8.5 / §8.15: a value parameter read through a class handle may not
+    // size a packed dimension.
+    must_fail(
+        r#"
+module t;
+  class DimBase #(int W = 4); endclass
+  DimBase#(4) h;
+  logic [h.W-1:0] bad;
+  initial $display("ok");
+endmodule
+"#,
+        "h.W packed dimension",
+    );
+}
+
+#[test]
+fn c9i_scope_prefix_in_var_decl_rejected() {
+    // §8.23: an interface-class-typedef `::` scope prefix is not allowed in a
+    // variable declaration (only in typedef / type() / type-param assignment).
+    must_fail(
+        r#"
+interface intf; logic [3:0] d; endinterface
+module t;
+  typedef intf a_t;
+  a_t::d x;
+  initial $display("ok");
+endmodule
+"#,
+        "iface typedef:: x",
+    );
+}
+
+#[test]
+fn c9j_extern_method_class_local_range_accepted() {
+    // #3200: an out-of-block extern method's argument/return range may name a
+    // class-local parameter / localparam / typedef in scope (§8.24).
+    let src = r#"
+module t;
+  class c;
+    localparam W = 32;
+    extern function int f(input logic [W-1:0] a);
+  endclass
+  function int c::f(input logic [W-1:0] a); return $bits(a); endfunction
+  c o = new;
+  initial $display("bits %0d", o.f(0));
+endmodule
+"#;
+    match xezim::simulate(src, 100_000) {
+        Ok(_) => {}
+        Err(e) => panic!("#3200 must be accepted, got `{e}`"),
+    }
+}
+
+#[test]
+fn c9k_unit_scope_body_before_class_rejected() {
+    // §8.24: an out-of-block method body at compilation-unit ($unit) scope
+    // written before its class declaration is illegal (MWE 2b, case 1).
+    let err = must_fail(
+        r#"
+typedef class early_c;
+function int early_c::get(); return 1; endfunction
+class early_c; extern function int get(); endclass
+module t; early_c e; initial e = new; endmodule
+"#,
+        "unit-scope body before class",
+    );
+    assert!(err.contains("before class 'early_c' is declared"), "got `{err}`");
+}
