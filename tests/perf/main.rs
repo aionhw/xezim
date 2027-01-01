@@ -51,6 +51,7 @@ mod const_index_array_arming;
 mod class_aggregate_resolution;
 
 mod parked_waiter_index;
+mod cascade_state_hash;
 mod delayed_queue_scans;
 mod timescale_scope_memo;
 mod queue_shift_counters;
