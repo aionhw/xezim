@@ -1353,6 +1353,7 @@ impl Simulator {
         }
         handles!(
             obj_rng,
+            obj_default_rng,
             rand_mode_disabled,
             constraint_mode_disabled,
             semaphores,

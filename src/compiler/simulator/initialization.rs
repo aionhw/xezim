@@ -6439,6 +6439,7 @@ impl Simulator {
             rng: SvRng::from_seed(SvRng::DEFAULT_SEED),
             proc_rng: HashMap::default(),
             obj_rng: HashMap::default(),
+            obj_default_rng: HashMap::default(),
             obj_rng_stack: Vec::new(),
             rand_receiver: None,
             rand_receiver_base: 0,

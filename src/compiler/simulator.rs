@@ -3493,6 +3493,7 @@ pub struct Simulator {
     /// the object's sequence is unaffected by any thread reseeding and vice
     /// versa.
     obj_rng: HashMap<usize, SvRng>,
+    obj_default_rng: HashMap<usize, SvRng>,
     /// Handles of the objects whose `randomize()` is currently executing
     /// (a stack — a constraint/post_randomize may randomize another object).
     /// `cur_rng` consults the top of this stack first.
