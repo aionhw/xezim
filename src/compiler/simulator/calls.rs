@@ -277,12 +277,28 @@ impl Simulator {
                 return value;
             }
         }
-        if let Some((cls, mname)) = scoped_static_call
-            && self.module.classes.contains_key(&cls)
-            && self.is_static_method(&cls, &mname)
-            && let Some(v) = self.exec_static_method(&cls, &mname, args)
-        {
-            return v;
+        if let Some((cls, mname)) = scoped_static_call {
+            let resolved_cls = self
+                .class_context_stack
+                .last()
+                .and_then(|c| c.as_deref())
+                .and_then(|mut prefix| {
+                    while let Some((scope, _)) = prefix.rsplit_once("::") {
+                        let candidate = format!("{scope}::{cls}");
+                        if self.module.classes.contains_key(&candidate) {
+                            return Some(candidate);
+                        }
+                        prefix = scope;
+                    }
+                    None
+                })
+                .or_else(|| self.module.classes.contains_key(&cls).then_some(cls));
+            if let Some(cls) = resolved_cls
+                && self.is_static_method(&cls, &mname)
+                && let Some(v) = self.exec_static_method(&cls, &mname, args)
+            {
+                return v;
+            }
         }
         if let Some(rewritten) = self.qualified_collection_method(func) {
             return self.eval_call_inner(&rewritten, args);
@@ -3827,38 +3843,18 @@ impl Simulator {
                     }
                 }
             }
-            // Handle static/constructor call: class_name::f() or new()
-            let name = &hier.path.last().unwrap().name.name;
-            if let Some(class_def) = self.module.classes.get(name).cloned() {
-                return self.instantiate_class(&class_def, args);
-            }
-            if let Some(cg_def) = self.covergroup_def_for(name) {
-                return self.instantiate_covergroup(&cg_def, args);
-            }
-            // DPI import call — through an instance path (`u_a.c_fn()`), the
-            // call runs in that instance's scope (§35.5.3). The prefix is
-            // looked up in the sorted instance index: every dotted call that
-            // gets this far comes here, a package call `p::f()` among them,
-            // and scanning every instance per call was a measurable part of
-            // a run on a design with thousands.
-            let via: Option<String> = (hier.path.len() > 1)
-                .then(|| {
-                    hier.path[..hier.path.len() - 1]
-                        .iter()
-                        .map(|s| s.name.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".")
-                })
-                .filter(|p| self.instance_by_path(p).is_some());
-            super::dpi_imports::set_dpi_call_span(func.span);
-            if let Some(v) = self.exec_dpi_import_call_in(name, args, via.as_deref()) {
-                return v;
-            }
             // Unqualified call inside a class method — resolve to a method
-            // of the current class context. Dispatches virtually through
-            // `this` when in an instance method, or as a static method
-            // when there is no instance handle.
-            if let Some(Some(ctx)) = self.class_context_stack.last().cloned() {
+            // of the current class context BEFORE class-name construction or
+            // DPI fallback (§8.7: constructor is always `new`, never the class
+            // name, so a method named identically to a class must win here).
+            // Dispatches virtually through `this` when in an instance method,
+            // or as a static method when there is no instance handle.
+            let name = &hier.path.last().unwrap().name.name;
+            if hier.path.len() == 1
+                && hier.root.is_none()
+                && hier.path[0].selects.is_empty()
+                && let Some(Some(ctx)) = self.class_context_stack.last().cloned()
+            {
                 // A bare `randomize()`/`srandom()`/`get_randstate()`/
                 // `set_randstate()` inside a class method is an implicit
                 // built-in, not a declared method — `class_has_method` reports
@@ -3933,6 +3929,32 @@ impl Simulator {
                     }
                     enc = self.module.classes.get(&outer).and_then(|cd| cd.enclosing.clone());
                 }
+            }
+            // Handle static/constructor call: class_name::f() or new()
+            if let Some(class_def) = self.module.classes.get(name).cloned() {
+                return self.instantiate_class(&class_def, args);
+            }
+            if let Some(cg_def) = self.covergroup_def_for(name) {
+                return self.instantiate_covergroup(&cg_def, args);
+            }
+            // DPI import call — through an instance path (`u_a.c_fn()`), the
+            // call runs in that instance's scope (§35.5.3). The prefix is
+            // looked up in the sorted instance index: every dotted call that
+            // gets this far comes here, a package call `p::f()` among them,
+            // and scanning every instance per call was a measurable part of
+            // a run on a design with thousands.
+            let via: Option<String> = (hier.path.len() > 1)
+                .then(|| {
+                    hier.path[..hier.path.len() - 1]
+                        .iter()
+                        .map(|s| s.name.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".")
+                })
+                .filter(|p| self.instance_by_path(p).is_some());
+            super::dpi_imports::set_dpi_call_span(func.span);
+            if let Some(v) = self.exec_dpi_import_call_in(name, args, via.as_deref()) {
+                return v;
             }
             // §26.3: `pkg::f(...)` — the parser flattens the scope chain, so it
             // arrives here as Ident([pkg, f]) and used to be resolved by the

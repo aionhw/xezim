@@ -9749,8 +9749,12 @@ fn check_member_access_roots(items: &[ModuleItem], errs: &mut Vec<String>) {
     let mut subs: HashMap<&str, HashSet<String>> = HashMap::new();
     for it in items {
         let (name, ports, body) = match it {
-            ModuleItem::FunctionDeclaration(f) => (&f.name.name.name, &f.ports, &f.items),
-            ModuleItem::TaskDeclaration(t) => (&t.name.name.name, &t.ports, &t.items),
+            ModuleItem::FunctionDeclaration(f) if f.name.scopes.is_empty() => {
+                (&f.name.name.name, &f.ports, &f.items)
+            }
+            ModuleItem::TaskDeclaration(t) if t.name.scopes.is_empty() => {
+                (&t.name.name.name, &t.ports, &t.items)
+            }
             _ => continue,
         };
         let mut names: HashSet<String> = ports.iter().map(|p| p.name.name.clone()).collect();
@@ -9802,7 +9806,11 @@ fn check_member_access_roots(items: &[ModuleItem], errs: &mut Vec<String>) {
         for_each_expr(e, &mut |x| {
             let ExprKind::MemberAccess(bx_member_access19) = &x.kind else {
                 return;
-            };let (expr, member) = (&bx_member_access19.expr, &bx_member_access19.member);
+            };
+            if bx_member_access19.scoped {
+                return;
+            }
+            let (expr, member) = (&bx_member_access19.expr, &bx_member_access19.member);
             let ExprKind::Ident(h) = &expr.kind else {
                 return;
             };

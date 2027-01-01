@@ -2,6 +2,7 @@
 
 #[path = "../fixtures/check_output.rs"]
 mod check_output;
+mod method_named_like_class;
 mod randomize_super_member;
 mod virtual_call_from_base_constructor;
 
