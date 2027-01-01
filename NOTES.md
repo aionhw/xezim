@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Reading an element of a packed array in a struct formal
+  or local (`r.x.e[i]`) no longer packs the whole struct to look for a class
+  handle in it (§7.2, §8.4).
+
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).

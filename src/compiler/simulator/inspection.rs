@@ -45,6 +45,12 @@ impl Simulator {
         self.decl_param_rows.get()
     }
 
+    /// Deterministic §8.4 work: the receivers of a member select evaluated in
+    /// full to find out whether they hold a class handle.
+    pub fn member_receiver_reads(&self) -> u64 {
+        self.member_receiver_reads
+    }
+
     /// Deterministic §23.9 work: the design-wide signals compared to find a
     /// bare name by its last segment.
     pub fn leaf_name_candidates(&self) -> u64 {

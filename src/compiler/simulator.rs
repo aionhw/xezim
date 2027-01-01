@@ -1394,6 +1394,10 @@ pub struct Simulator {
     /// copied (`Simulator::decl_param_rows`).
     #[serde(skip)]
     decl_param_rows: std::cell::Cell<u64>,
+    /// Receivers of a member select evaluated to look for a class handle
+    /// (`Simulator::member_receiver_reads`).
+    #[serde(skip)]
+    member_receiver_reads: u64,
     /// Signals compared to find a bare name by its last segment
     /// (`Simulator::leaf_name_candidates`).
     #[serde(skip)]
