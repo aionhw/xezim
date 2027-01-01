@@ -349,29 +349,39 @@ impl Simulator {
                     _ => None,
                 };
                 if let Some(key) = key
-                    && let Some((pkg, leaf)) = key.split_once("::")
+                    && let Some((pkg, _leaf)) = key.split_once("::")
                     && self.module.packages.contains(pkg)
                     && let Some(value) = self.module.parameters.get(&key).cloned()
-                    && self.pkg_qual_collection_key(pkg, leaf).is_none()
+                    && !self.has_array_entry(&key)
+                    && !self.has_array_2d_or_nd(&key)
+                    && !self.has_dynamic_array(&key)
+                    && !self.has_assoc_entry(&key)
                 {
-                    let dims = self.module.packed_full_dims.get(&key).map(|d| d.to_vec())
-                        .or_else(|| self.module.param_decl_types.get(&key)
-                            .and_then(|dt| self.packed_select_dims(dt, value.width)))
-                        .unwrap_or_else(|| vec![(i64::from(value.width) - 1, 0)]);
-                    let sel = match &expr.kind {
-                        ExprKind::Index { index, .. } => MemberSel::Index(
-                            self.eval_expr(index).to_i64().unwrap_or(i64::MAX)),
-                        ExprKind::RangeSelect(r) => MemberSel::Range {
-                            kind: r.kind,
-                            l: self.eval_expr(&r.left).to_i64().unwrap_or(i64::MAX),
-                            r: self.eval_expr(&r.right).to_i64().unwrap_or(i64::MAX),
-                        },
-                        _ => unreachable!(),
-                    };
-                    if let Some((off, width)) = Self::packed_dims_slice(&dims, value.width, &[sel]) {
+                    'scoped_pkg_select: {
+                        let dims = self.module.packed_full_dims.get(&key)
+                            .filter(|d| !d.is_empty())
+                            .map(|d| d.to_vec())
+                            .or_else(|| self.module.param_decl_types.get(&key)
+                                .and_then(|dt| self.packed_select_dims(dt, value.width))
+                                .filter(|d| !d.is_empty()))
+                            .unwrap_or_else(|| vec![(i64::from(value.width) - 1, 0)]);
+                        let sel = match &expr.kind {
+                            ExprKind::Index { index, .. } => MemberSel::Index(
+                                self.eval_expr(index).to_i64().unwrap_or(i64::MAX)),
+                            ExprKind::RangeSelect(r) => MemberSel::Range {
+                                kind: r.kind,
+                                l: self.eval_expr(&r.left).to_i64().unwrap_or(i64::MAX),
+                                r: self.eval_expr(&r.right).to_i64().unwrap_or(i64::MAX),
+                            },
+                            _ => unreachable!(),
+                        };
+                        let (off, width) =
+                            match Self::packed_dims_slice(&dims, value.width, &[sel]) {
+                                Some(s) => s,
+                                None => break 'scoped_pkg_select,
+                            };
                         return value.range_select((off + width - 1) as usize, off as usize);
                     }
-                    return Value::new(self.infer_width(expr).max(1));
                 }
             }
         }

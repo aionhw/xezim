@@ -1299,10 +1299,31 @@ impl Simulator {
                                 let total_w = cur_sig.width;
                                 let mut cur = cur_sig.resize(total_w);
                                 let mut piece = val.resize_for_assign(w);
-                                if piece.has_xz()
-                                    && !self.mixed_packed_vars.is_empty()
-                                    && self.packed_member_two_state(obj_name, &sub)
-                                {
+                                let is_local = !self.local_stack.is_empty()
+                                    && self
+                                        .local_stack
+                                        .last()
+                                        .is_some_and(|l| l.contains_key(obj_name));
+                                let two_state = if is_local {
+                                    if !self.mixed_packed_vars.is_empty()
+                                        && self.mixed_packed_vars.contains(obj_name)
+                                    {
+                                        self.packed_member_two_state(obj_name, &sub)
+                                    } else {
+                                        self.module.var_decl_types.get(obj_name).is_some_and(|dt| {
+                                            !self.dt_is_real(dt)
+                                                && super::elaborate::is_type_two_state_resolved(
+                                                    dt,
+                                                    &self.module.typedef_types,
+                                                )
+                                        })
+                                    }
+                                } else {
+                                    self.name_is_two_state(obj_name)
+                                        || (!self.mixed_packed_vars.is_empty()
+                                            && self.packed_member_two_state(obj_name, &sub))
+                                };
+                                if piece.has_xz() && two_state {
                                     let signed = piece.is_signed;
                                     piece = piece.to_two_state();
                                     piece.is_signed = signed;
@@ -1493,7 +1514,9 @@ impl Simulator {
                 // lookups above never matched it.
                 if let Some((base, off, w)) = self.packed_leaf_of_hier(&name) {
                     let mut piece = val.resize_for_assign(w);
-                    if !self.mixed_packed_vars.is_empty() {
+                    if piece.has_xz() && self.name_is_two_state(&base) {
+                        piece = piece.to_two_state();
+                    } else if !self.mixed_packed_vars.is_empty() {
                         piece = self.packed_member_piece(&base, &name, piece);
                     }
                     if let Some(&id) = self.signal_name_to_id.get(base.as_str())
@@ -3329,7 +3352,37 @@ impl Simulator {
                         let total_w = cur_sig.width;
                         let mut cur = cur_sig.resize(total_w);
                         let mut piece = val.resize_for_assign(w);
-                        if self.name_is_two_state(&base) && piece.has_xz() {
+                        let is_local = !self.local_stack.is_empty()
+                            && self
+                                .local_stack
+                                .last()
+                                .is_some_and(|l| l.contains_key(&base));
+                        let two_state = if is_local {
+                            if !self.mixed_packed_vars.is_empty()
+                                && self.mixed_packed_vars.contains(&base)
+                            {
+                                self.flat_member_name(lhs)
+                                    .and_then(|flat| {
+                                        flat.strip_prefix(&base)
+                                            .and_then(|s| s.strip_prefix('.'))
+                                            .map(str::to_string)
+                                    })
+                                    .is_some_and(|field| {
+                                        self.packed_member_two_state(&base, &field)
+                                    })
+                            } else {
+                                self.module.var_decl_types.get(&base).is_some_and(|dt| {
+                                    !self.dt_is_real(dt)
+                                        && super::elaborate::is_type_two_state_resolved(
+                                            dt,
+                                            &self.module.typedef_types,
+                                        )
+                                })
+                            }
+                        } else {
+                            self.name_is_two_state(&base)
+                        };
+                        if two_state && piece.has_xz() {
                             piece = piece.to_two_state();
                         }
                         cur.copy_bits_from(off as usize, &piece, 0, w as usize);
