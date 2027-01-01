@@ -81,6 +81,7 @@ mod implements_typedef_scope;
 mod inherited_local_member;
 mod integral_prop_named_like_struct;
 mod interface_class_inherited_names;
+mod invalid_index_class_array;
 mod memory_tasks_fixed_property;
 mod nested_same_named_ref_assoc_formal;
 mod nested_static_call_named_args;
