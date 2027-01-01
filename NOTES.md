@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — `vpi_iterate(vpiAssertion, NULL)` iterates every
+  assertion in the design, as do the other assertion relations with a
+  NULL reference; they yielded nothing (§39.3.1).
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).
