@@ -20,6 +20,7 @@ mod dpi_semantics;
 mod dpi_unit_scope;
 mod fixed_string_array_dims;
 mod format_lrm_compliance;
+mod nonblocking_string_length;
 mod swrite_byte_array_target;
 mod format_decimal_zero_pad;
 mod format_real_integral_889;
