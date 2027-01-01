@@ -54,6 +54,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - **Performance** — Skip fork frame lookups for childless processes. Avoid
   rechecking eligible waits until a clocking input or a task-local queue
   changes. VHDL text input reads vector digits together.
+- **Correctness** — A nonblocking assignment to a `string` class property,
+  static property or local stores the whole text (§6.16, §10.4.2). The text
+  was cut to the length the target already held.
 
 Thanks to akashlevy, davekeeshan, Dragon-Git, shabbarvejlani, vrajeshprakhya
 and Weiyet for contributions to the simulator, core and parser.
