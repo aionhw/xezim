@@ -14,10 +14,21 @@ fn designs() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vhdl/designs")
 }
 
-fn check(name: &str) {
+/// Compares the run of `<name>.vhd` with its reference; returns its stderr.
+fn check(name: &str) -> String {
+    check_with(name, &[])
+}
+
+/// `check` with the simulator settings `env` beside those of `<name>.env`.
+fn check_with(name: &str, env: &[(&str, &str)]) -> String {
     let dir = designs();
     // Run in a directory of its own: a design may create files.
-    let run_dir = std::env::temp_dir().join(format!("xezim-vhdl-{}-{}", name, std::process::id()));
+    let run_dir = std::env::temp_dir().join(format!(
+        "xezim-vhdl-{}-{}-{}",
+        name,
+        env.len(),
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&run_dir);
     std::fs::create_dir_all(&run_dir).expect("run directory");
     let src = format!("{}.vhd", name);
@@ -25,11 +36,12 @@ fn check(name: &str) {
     // Run options (GHDL's), if the design has any.
     let opts = std::fs::read_to_string(dir.join(format!("{}.args", name))).unwrap_or_default();
     // Simulator settings (`KEY=VALUE` lines), if the design needs any.
-    let env = std::fs::read_to_string(dir.join(format!("{}.env", name))).unwrap_or_default();
+    let settings = std::fs::read_to_string(dir.join(format!("{}.env", name))).unwrap_or_default();
     let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
         .arg("--ena-vhd")
         .current_dir(&run_dir)
-        .envs(env.lines().filter_map(|l| l.split_once('=')))
+        .envs(settings.lines().filter_map(|l| l.split_once('=')))
+        .envs(env.iter().copied())
         .arg("--no-cache")
         .args(opts.split_whitespace())
         .arg(&src)
@@ -60,6 +72,7 @@ fn check(name: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(exit), "{}.vhd exit status", name);
+    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 /// §10.3 report and §10.4 assertion messages at every severity, GHDL's
@@ -265,6 +278,15 @@ fn numeric_div() {
     check("numeric_div");
 }
 
+/// The same with every function compiled on its first call. The division has
+/// parameters and variables of static size only, and calls DIVMOD, which
+/// slices unconstrained arrays; compiled, it stopped the run with a false
+/// "slice direction mismatch".
+#[test]
+fn numeric_div_at_first_call() {
+    check_with("numeric_div", &[("XEZIM_METHOD_TIER", "0")]);
+}
+
 /// A non-static slice inside a scalar function (§8.5), with the function
 /// compiled on its first call (`.env`). The slice is an unpacked struct with
 /// a dynamic array; a compiled call passing it as flat bits gave the callee
@@ -448,6 +470,14 @@ fn driving_values() {
 #[test]
 fn matching_case() {
     check("matching_case");
+}
+
+/// Record fields wider than 32 bits, and narrower ones beside them, of a
+/// variable (§10.6.2) and of a signal (§10.5.2), assigned from a clocked
+/// process and from a procedure.
+#[test]
+fn wide_record_fields() {
+    check("wide_record_fields");
 }
 
 /// Force and release of signals (§10.5.2.1): the forced value holds from
@@ -717,6 +747,54 @@ fn nested_record_drivers() {
 #[test]
 fn nested_record_activity() {
     check("nested_record_activity");
+}
+
+/// Processes and functions on scalars and arrays of static size compile, on
+/// their first call here (`.env`); a function on an array sized at run time
+/// stays in the interpreter.
+#[test]
+fn plain_functions() {
+    let log = check("plain_functions");
+    let has = |what: &str, function: &str| {
+        log.lines().any(|l| {
+            l.contains(what)
+                && l.split_whitespace()
+                    .any(|w| w.starts_with("scope=") && w.ends_with(function))
+        })
+    };
+    assert!(
+        has("runs-compiled", "vh_run0"),
+        "the process did not compile:\n{log}"
+    );
+    assert!(
+        has("runs-compiled", "_ones"),
+        "`ones` did not compile:\n{log}"
+    );
+    assert!(!has("runs-compiled", "_total"), "`total` compiled:\n{log}");
+}
+
+/// §4.2.1, §9.3.5: a process hands the unconstrained array one function
+/// returns to the next one, on its first call (`.env`). The process has no
+/// such array of its own; compiled, it passed an empty one on and the run
+/// stopped with a false bound check failure.
+#[test]
+fn array_between_calls() {
+    check("array_between_calls");
+}
+
+/// §9.2.7: two checks fail in one expression, with every function compiled on
+/// its first call (`.env`). The run ends at the first; compiled, the second
+/// printed its error too.
+#[test]
+fn two_failed_checks() {
+    check("two_failed_checks");
+}
+
+/// §4.2.2: a function without a run-time-sized array of its own reaches one
+/// through a procedure, on its first call (`.env`).
+#[test]
+fn array_in_procedure() {
+    check("array_in_procedure");
 }
 
 /// §14.7.5.3. Clear activity on the next delta, even for idle groups.

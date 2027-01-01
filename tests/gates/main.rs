@@ -83,6 +83,7 @@ mod sdf_output_reg;
 mod path_condition_terms;
 mod specify_shared_cells;
 
+mod sdf_hierarchical_port_aliases;
 mod sdf_net_delay_drivers;
 mod sdf_port_device_netdelay;
 mod sdf_timing_check_instances;

@@ -7,6 +7,8 @@ mod virtual_call_from_base_constructor;
 
 mod chained_call_static_type;
 mod class_new_receiver_rejected;
+mod null_handle_events;
+mod class_event_guards;
 mod struct_member_handle_method;
 mod array_equality_class;
 mod batch20_struct_fixes;
@@ -81,6 +83,7 @@ mod implements_typedef_scope;
 mod inherited_local_member;
 mod integral_prop_named_like_struct;
 mod interface_class_inherited_names;
+mod invalid_index_class_array;
 mod memory_tasks_fixed_property;
 mod nested_same_named_ref_assoc_formal;
 mod nested_static_call_named_args;
@@ -118,6 +121,7 @@ mod type_param_base_typedef_arg;
 mod type_param_default_implicit_extends;
 mod type_param_formal_stale_local;
 mod type_param_property_member_write;
+mod type_parameter_events;
 mod typename_p_subroutine_locals;
 mod typename_type_param_resolves_concrete;
 mod vif_output_actual_property;
@@ -505,6 +509,7 @@ mod soft_constraint_matrix;
 mod sqr_zero_time_loop;
 mod static_assoc_struct_pool;
 mod computed_base_argument;
+mod nested_computed_argument;
 mod static_collection_qualified_access;
 mod class_scoped_static_queue_copy;
 mod static_instance_assoc_object;
@@ -646,6 +651,7 @@ mod nested_class_out_of_block_617;
 mod nba_member_root_613;
 mod relax_static_out_of_block_621;
 mod class_event_array_element;
+mod class_event_lists;
 mod local_event_wait;
 mod static_spec_actual_lexical;
 mod virtual_named_class_param;
@@ -664,6 +670,8 @@ mod default_argument_width;
 mod inline_collection_caller_handle;
 
 mod enum_collection_domains;
+
+mod std_randomize_enum_domain;
 
 mod state_array_size_bound;
 
@@ -879,6 +887,8 @@ mod param_class_required_17a_1713;
 mod param_class_extends_type_17d_1713;
 mod param_class_distinct_spec_17c_1713;
 mod specialization_handle_values;
+mod typedef_argument_handles;
+mod nested_specialization_handles;
 mod spec_width_paths;
 mod class_scope_arg_design_params;
 mod class_scope_typedef_alias;
@@ -1038,3 +1048,4 @@ mod spec_width_by_value;
 
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;
+mod foreach_constraint_oob_index;

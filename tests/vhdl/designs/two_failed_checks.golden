@@ -1,0 +1,3 @@
+two_failed_checks.vhd:14:5:@1ns:(report note): before
+ghdl:error: division by zero
+ghdl:error: simulation failed

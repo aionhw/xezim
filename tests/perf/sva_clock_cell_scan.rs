@@ -111,10 +111,12 @@ module top;
 
 `ifndef VL
   // An `iff` guard that moves another site's clock, read by a site before it
-  // and one after it.
-  cover property (@(posedge ck2) quiet) c_w0++;
+  // and one after it. The guard fires before the NBA region. At the
+  // rising edges of ck2 (7, 35, ...), both sites sample quiet=0 from
+  // the start of the time slot, independent of registration order.
+  cover property (@(posedge ck2) !quiet) c_w0++;
   cover property (@(posedge clk[1] iff flip()) 1) c_w++;
-  cover property (@(posedge ck2) quiet) c_w1++;
+  cover property (@(posedge ck2) !quiet) c_w1++;
 `endif
   // A clock event with an `iff` guard, on one bit of a vector.
   cover property (@(posedge clk[0] iff en) a) c_iff++;
@@ -215,7 +217,7 @@ const MODES: [(&str, &str); 4] = [
 ];
 
 const SHAPES_EXPECTED: [&str; 2] = [
-    "T iff=14 or=27 expr=14 w=22/44/0 bus=22 force=33 gl=3/3",
+    "T iff=14 or=27 expr=14 w=22/44/22 bus=22 force=33 gl=3/3",
     "T ctl=21/0 fn=18 kill=26 mc=18 proc=10 dd=9/9",
 ];
 

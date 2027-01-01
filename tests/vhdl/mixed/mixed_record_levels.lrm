@@ -1,0 +1,3 @@
+No outside simulator has run this design. The golden was worked out by hand
+from the registers' equations: after clock edge i, `short` is the input of
+edge i-1, `long` the input of edge i-3, and `ok` tells whether i-1 is even.

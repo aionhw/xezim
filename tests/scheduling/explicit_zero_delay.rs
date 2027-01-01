@@ -115,7 +115,9 @@ endmodule
         "buf #(0, 0) (c, clk);",
         "bufif1 #(0, 0) (c, clk, 1'b1);",
         "buf #(0, 0) (v[0], clk); assign c = v[0];",
-        "buf #(0, 0) (c, clk); buf #(0, 0) (c, z);",
+        // A disabled driver supplies Z. A buf with a floating input
+        // would supply X (§28.5), masking the clock under test.
+        "buf #(0, 0) (c, clk); bufif1 #(0, 0) (c, clk, 1'b0);",
         "assign #(0, 0) c = clk;",
         "dcell u(clk, c);",
     ] {

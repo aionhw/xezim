@@ -3,6 +3,7 @@
 #[path = "../fixtures/check_output.rs"]
 mod check_output;
 
+mod class_extends_module_type_param;
 mod constant_expression_contexts;
 mod instance_type_resolution;
 mod constant_real_math_1089;
@@ -612,6 +613,7 @@ mod inlined_name_widths;
 mod packed_field_select_range;
 mod member_chain_width;
 mod frame_names_hide_signals;
+mod subroutine_member_store_width;
 mod typedef_struct_array_patterns;
 mod type_operator_equality;
 
@@ -622,3 +624,4 @@ mod packed_struct_array_names_in_methods;
 
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;
+mod struct_net_member_default;

@@ -199,3 +199,23 @@ endmodule
     .expect("unclocked cycle delay");
     assert!(err.to_string().contains("default clocking"));
 }
+
+#[test]
+fn top_generate_cycle_delay_3278() {
+    let got = output(r#"
+`timescale 1ns/1ns
+module top;
+  logic clk = 0;
+  always #5 clk = ~clk;
+  default clocking cb @(posedge clk); endclocking
+  if (1) begin : g
+    initial begin
+      ##2;
+      $display("two cycles end at %0t", $time);
+    end
+  end
+  initial #100 $finish;
+endmodule
+"#);
+    assert_eq!(got, ["two cycles end at 15"]);
+}

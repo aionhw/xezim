@@ -528,3 +528,40 @@ endmodule
     let out = run_sv(sv);
     assert!(out.contains("PASS_1823"), "output:\n{out}");
 }
+
+/// A call that returns a struct, passed directly as an argument, keeps the
+/// signedness of its members (§6.11.3, §7.2, §13.4.1), nested ones too.
+#[test]
+fn struct_call_result_as_argument_keeps_member_signedness() {
+    let sv = r#"
+module top;
+    typedef struct { shortint s; int unsigned u; } in_t;
+    typedef struct { longint l; int i; byte a[2]; in_t n; int d[]; } dyn_t;
+    typedef struct { longint l; int i; logic signed [3:0] p; logic [3:0] q; } plain_t;
+    function automatic dyn_t mk_dyn(longint l);
+        dyn_t r;
+        r.l = l; r.i = l; r.a[0] = 1; r.a[1] = l; r.n.s = l; r.n.u = l;
+        return r;
+    endfunction
+    function automatic plain_t mk_plain(longint l);
+        plain_t r;
+        r.l = l; r.i = l; r.p = -1; r.q = 15;
+        return r;
+    endfunction
+    function automatic string dyn_signs(dyn_t x);
+        return $sformatf("%0d %0d %0d %0d %0d %0d", x.l, x.i, x.a[1], x.n.s, x.n.u, x.l < 0);
+    endfunction
+    function automatic string plain_signs(plain_t x);
+        return $sformatf("%0d %0d %0d %0d %0d", x.l, x.i, x.p, x.q, x.i < 0);
+    endfunction
+    int k = -12;
+    initial begin
+        $display("D %s", dyn_signs(mk_dyn(k)));
+        $display("P %s", plain_signs(mk_plain(k)));
+    end
+endmodule
+"#;
+    let out = run_sv(sv);
+    assert!(out.contains("D -12 -12 -12 -12 4294967284 1"), "output:\n{out}");
+    assert!(out.contains("P -12 -12 -1 15 1"), "output:\n{out}");
+}

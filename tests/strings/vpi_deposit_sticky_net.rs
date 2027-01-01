@@ -83,7 +83,7 @@ module top (inout wire [3:0] pad);
   logic       oe;
   logic [1:0] drive;
 
-  buf b_pad (seen, pad);
+  assign seen = pad; // Observe Z directly, without a primitive buffer converting it to X.
   // One driver for the whole vector: bits 3:2 the design's, bits 1:0 tri-stated.
   assign pad = oe ? {drive, 2'bzz} : 4'bzzzz;
 
@@ -118,7 +118,7 @@ module top (inout wire [3:0] pad);
   import "DPI-C" context function void release_pad(input string path);
 
   logic [3:0] seen;
-  buf b_pad (seen, pad);
+  assign seen = pad; // Observe Z directly, without a primitive buffer converting it to X.
   child c(.pad(pad));
 
   initial begin
