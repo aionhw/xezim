@@ -1038,3 +1038,4 @@ mod spec_width_by_value;
 
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;
+mod foreach_constraint_oob_index;
