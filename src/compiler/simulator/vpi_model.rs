@@ -6213,6 +6213,23 @@ fn is_net_type(ty: c_int) -> bool {
     )
 }
 
+/// Whether assertion object `ob` belongs to the assertion relation
+/// `rel` (IEEE 1800-2023 §39.3): every assertion object, only the
+/// concurrent assertion directives, or only the objects of one
+/// assertion type. `None` when `rel` is no assertion relation.
+fn assertion_rel(rel: c_int, ob: &Obj) -> Option<bool> {
+    Some(match rel {
+        c::ASSERTION => matches!(ob.d, OData::Assertion(_)),
+        c::CONCURRENT_ASSERTION => {
+            matches!(&ob.d, OData::Assertion(r) if r.role == vpi_assert::AssertRole::Directive)
+        }
+        c::ASSERT | c::ASSUME | c::COVER | c::PROPERTY_DECL | c::PROPERTY_INST => {
+            ob.type_code == rel && matches!(ob.d, OData::Assertion(_))
+        }
+        _ => return None,
+    })
+}
+
 /// One-to-many relations. `None` leaves the call to the flat-table code.
 pub(super) fn iterate(
     sim: &mut Simulator,
@@ -6245,6 +6262,27 @@ pub(super) fn iterate(
                         v
                     }
                     c::PACKAGE => m.packages.clone(),
+                    // IEEE 1800-2023 §39.3.1: "Iterate all assertions in
+                    // the design: use a NULL reference handle (ref) to
+                    // vpi_iterate(): itr = vpi_iterate(vpiAssertion,
+                    // NULL);" The other assertion relations with a NULL
+                    // reference likewise span every scope.
+                    c::ASSERTION
+                    | c::CONCURRENT_ASSERTION
+                    | c::ASSERT
+                    | c::ASSUME
+                    | c::COVER
+                    | c::PROPERTY_DECL
+                    | c::PROPERTY_INST => {
+                        let sel: Vec<u32> = (0..m.objs.len() as u32)
+                            .filter(|&o| {
+                                assertion_rel(rel, &m.objs[o as usize]).unwrap_or(false)
+                            })
+                            .collect();
+                        let handles: Vec<VpiHandle> =
+                            sel.into_iter().map(|o| obj_handle(m, sim, o)).collect();
+                        return Some(vpi_make_iterator(handles));
+                    }
                     c::CLASS_DEFN => {
                         let mut names: Vec<String> =
                             sim.module.classes.keys().cloned().collect();
@@ -6411,19 +6449,17 @@ fn scope_iter(m: &mut VpiModel, sim: &mut Simulator, rel: c_int, s: u32) -> Opti
         | c::INITIAL
         | c::FINAL
         | c::MODPORT => objs_where(m, sim, &|_, ob| ob.type_code == rel),
-        // IEEE 1800-2017 Clause 39.3: the assertions of a scope, with the
+        // IEEE 1800-2023 §39.3: the assertions of a scope, with the
         // property instances and declarations; or its concurrent assertions;
         // or the objects of one assertion type.
-        c::ASSERTION => objs_where(m, sim, &|_, ob| matches!(ob.d, OData::Assertion(_))),
-        c::CONCURRENT_ASSERTION => objs_where(
-            m,
-            sim,
-            &|_, ob| matches!(&ob.d, OData::Assertion(r) if r.role == vpi_assert::AssertRole::Directive),
-        ),
-        c::ASSERT | c::ASSUME | c::COVER | c::PROPERTY_DECL | c::PROPERTY_INST => {
-            objs_where(m, sim, &|_, ob| {
-                ob.type_code == rel && matches!(ob.d, OData::Assertion(_))
-            })
+        c::ASSERTION
+        | c::CONCURRENT_ASSERTION
+        | c::ASSERT
+        | c::ASSUME
+        | c::COVER
+        | c::PROPERTY_DECL
+        | c::PROPERTY_INST => {
+            objs_where(m, sim, &|_, ob| assertion_rel(rel, ob).unwrap_or(false))
         }
         // A specific variable or net type (vpiReg, vpiIntVar, vpiNetArray,
         // vpiRegArray/vpiArrayVar, vpiStructVar, ...).
