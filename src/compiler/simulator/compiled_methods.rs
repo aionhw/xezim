@@ -3047,8 +3047,11 @@ impl Simulator {
                     let keep_source = !matches!(port.data_type, DT::TypeReference { .. })
                         && !matches!(port.data_type, DT::IntegerAtom { .. })
                         && !Self::packed_dims_are_constant(&port.data_type);
-                    let param_w =
-                        self.method_formal_param_width(handle, cname, &port.data_type);
+                    let param_w = if is_type_param_formal {
+                        None
+                    } else {
+                        self.method_formal_param_width(handle, cname, &port.data_type)
+                    };
                     if let Some(w) = param_w {
                         w
                     } else if keep_source {

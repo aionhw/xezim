@@ -456,11 +456,19 @@ impl Simulator {
         if !self.no_class_objects() {
             if let Some(nm) = self.class_nd_elem_name(expr, index) {
                 let prev = self.get_signal_value_by_name(&nm);
-                let fitted = match prev.as_ref() {
-                    Some(p) if !p.is_real && !val.is_real && p.width > 0 => val.resize_for_assign(p.width),
-                    // §6.12.2: a real into an integral element rounds.
-                    Some(p) if !p.is_real && val.is_real => Self::real_into_slot(p, val.to_f64()),
-                    _ => val.clone(),
+                let fitted = if let Some(is_sr) = self.coll_elem_real_kind(&nm) {
+                    Value::from_f64(if is_sr {
+                        val.to_f64() as f32 as f64
+                    } else {
+                        val.to_f64()
+                    })
+                } else {
+                    match prev.as_ref() {
+                        Some(p) if !p.is_real && !val.is_real && p.width > 0 => val.resize_for_assign(p.width),
+                        // §6.12.2: a real into an integral element rounds.
+                        Some(p) if !p.is_real && val.is_real => Self::real_into_slot(p, val.to_f64()),
+                        _ => val.clone(),
+                    }
                 };
                 let changed = prev.as_ref() != Some(&fitted);
                 if changed {

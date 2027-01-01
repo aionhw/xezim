@@ -476,7 +476,19 @@ impl Simulator {
         {
             let w = self.class_typedef_array_elem_width(dt)?;
             let ctx = self.class_context_stack.last().cloned().flatten()?;
-            let top = self.class_param_overlay(&ctx);
+            let mut top = self.class_param_overlay(&ctx);
+            if let Some(h) = self.this_stack.last().copied().flatten()
+                && let Some(prefix) = self.module_class_instance_scope(&ctx, h)
+            {
+                let dot = format!("{prefix}.");
+                for (k, v) in &self.module.parameters {
+                    if let Some(bare) = k.strip_prefix(&dot)
+                        && !bare.contains('.')
+                    {
+                        top.entry(bare.to_string()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
             let env = super::elaborate::ParamEnv::Overlay {
                 base: &self.module.parameters,
                 top: &top,
@@ -534,7 +546,19 @@ impl Simulator {
         {
             return is_class_typedef.then(|| resolve_type_width(dt, None, None));
         }
-        let top = self.class_param_overlay(&declaring_class);
+        let mut top = self.class_param_overlay(&declaring_class);
+        if let Some(h) = self.this_stack.last().copied().flatten()
+            && let Some(prefix) = self.module_class_instance_scope(&declaring_class, h)
+        {
+            let dot = format!("{prefix}.");
+            for (k, v) in &self.module.parameters {
+                if let Some(bare) = k.strip_prefix(&dot)
+                    && !bare.contains('.')
+                {
+                    top.entry(bare.to_string()).or_insert_with(|| v.clone());
+                }
+            }
+        }
         let env = super::elaborate::ParamEnv::Overlay {
             base: &self.module.parameters,
             top: &top,

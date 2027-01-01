@@ -2714,6 +2714,39 @@ impl Simulator {
                         }
                     }
                 }
+                if let ExprKind::SystemCall(sc) = &e.kind
+                    && sc.name == "$bits"
+                    && sc.args.len() == 1
+                {
+                    if let ExprKind::Ident(h) = &sc.args[0].kind
+                        && h.path.len() >= 1
+                        && h.path.iter().all(|s| s.selects.is_empty())
+                    {
+                        let key = h
+                            .path
+                            .iter()
+                            .map(|s| s.name.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::");
+                        if let Some(&w) = self.module.typedefs.get(&key) {
+                            return Some(w.to_string());
+                        }
+                    } else if let ExprKind::MemberAccess(ma) = &sc.args[0].kind
+                        && let ExprKind::Ident(h) = &ma.expr.kind
+                        && h.path.len() == 1
+                    {
+                        let key = format!("{}::{}", h.path[0].name.name, ma.member.name);
+                        if let Some(&w) = self.module.typedefs.get(&key) {
+                            return Some(w.to_string());
+                        }
+                    }
+                    if let Some(v) = super::elaborate::const_eval_i64_with_params(
+                        e,
+                        Some(&self.module.parameters),
+                    ) {
+                        return Some(v.to_string());
+                    }
+                }
                 let frag = match self.expr_to_spec_fragment(e) {
                     Some(f) => f,
                     None => self.fold_enclosing_param_expr(e)?,

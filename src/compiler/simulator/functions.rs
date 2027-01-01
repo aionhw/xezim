@@ -3879,6 +3879,11 @@ impl Simulator {
                     // §13.5.3 (1800-2023): an omitted argument with a default
                     // binds the default as its actual, so `output o = a`
                     // copies `o` back to `a` on return.
+                    let param_w = if let Some((_, Some(mh), ref mc)) = method_ctx {
+                        self.method_formal_param_width(mh, mc, &port.data_type)
+                    } else {
+                        None
+                    };
                     let val = if port.direction == PortDirection::Output {
                         let name = &port.name.name;
                         // A class type parameter is bound in the callee. Its
@@ -3894,11 +3899,13 @@ impl Simulator {
                         {
                             Value::zero(32)
                         } else {
-                            let width = super::elaborate::resolve_type_width(
-                                dt,
-                                Some(&self.module.parameters),
-                                Some(&self.module.typedefs),
-                            );
+                            let width = param_w.filter(|w| *w > 0).unwrap_or_else(|| {
+                                super::elaborate::resolve_type_width(
+                                    dt,
+                                    Some(&self.module.parameters),
+                                    Some(&self.module.typedefs),
+                                )
+                            });
                             self.formal_type_default(dt, width.max(1))
                         };
                         // §13.3.2: all invocations of a static task share the
@@ -3964,7 +3971,17 @@ impl Simulator {
                             Value::zero(32)
                         }
                     };
-                    let val = self.fit_scalar_formal_seed(port, val);
+                    let val = if let Some(pw) = param_w.filter(|w| *w > 0) {
+                        if val.is_real {
+                            Self::real_to_int(val.to_f64(), pw)
+                        } else if pw != val.width {
+                            val.resize_for_assign(pw)
+                        } else {
+                            val
+                        }
+                    } else {
+                        self.fit_scalar_formal_seed(port, val)
+                    };
                     locals.insert(port.name.name.clone(), val);
                     if let Some(a) = actual.filter(|a| arg_supplied(i) || Self::is_lvalue_expr(a)) {
                         if arg_supplied(i) {
@@ -4107,7 +4124,20 @@ impl Simulator {
                     } else {
                         Value::zero(32)
                     };
-                    val = self.fit_scalar_formal_seed(port, val);
+                    let param_w = if let Some((_, Some(mh), ref mc)) = method_ctx {
+                        self.method_formal_param_width(mh, mc, &port.data_type)
+                    } else {
+                        None
+                    };
+                    if let Some(pw) = param_w.filter(|w| *w > 0) {
+                        if val.is_real {
+                            val = Self::real_to_int(val.to_f64(), pw);
+                        } else if pw != val.width {
+                            val = val.resize_for_assign(pw);
+                        }
+                    } else {
+                        val = self.fit_scalar_formal_seed(port, val);
+                    }
                     // Preserve runtime-bound type-parameter signing, without
                     // resolving its width through a module default.
                     if !Self::type_is_plain_scalar(&port.data_type)

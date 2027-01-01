@@ -2956,6 +2956,7 @@ impl Simulator {
         let has_dollar = b.contains(&b'$');
         let allowed_sys = typed
             && (frag.contains("$clog2(")
+                || frag.contains("$bits(")
                 || frag.contains("$signed(")
                 || frag.contains("$unsigned("));
         if (has_dollar && !allowed_sys)
@@ -3130,6 +3131,7 @@ impl Simulator {
                         if matches!(
                             bx_system_call2.name.as_str(),
                             "$clog2"
+                                | "$bits"
                                 | "$signed"
                                 | "$unsigned"
                                 | "$__xz_type_cast"
@@ -3235,6 +3237,14 @@ impl Simulator {
                 }
                 _ => {}
             }
+        }
+        if let ExprKind::SystemCall(sc) = &init.kind
+            && sc.name == "$bits"
+            && sc.args.len() == 1
+            && let Some(n) = spec_operand_name(&sc.args[0])
+            && let Some(&w) = self.module.typedefs.get(&n)
+        {
+            return Some(w.to_string());
         }
         let mut ids = Vec::new();
         names_in(&init, &mut ids);
@@ -4594,6 +4604,13 @@ impl Simulator {
                 // §8.23: a NESTED class sees its lexically enclosing class's
                 // statics — hop to the enclosing class when the extends
                 // chain is exhausted.
+                if cd.is_interface && !cd.implements.is_empty() {
+                    for imp in cd.implements.iter() {
+                        if let Some(k) = self.static_prop_key_inner(imp, prop, spec_override) {
+                            return Some(k);
+                        }
+                    }
+                }
                 cur = cd.extends.clone().or_else(|| cd.enclosing.clone());
             } else {
                 break;
@@ -5792,6 +5809,37 @@ impl Simulator {
         None
     }
 
+    fn iface_or_base_spec_for(&self, start_class: &str, target: &str) -> Option<String> {
+        let mut cur = start_class.to_string();
+        for _ in 0..32 {
+            let cd = self.module.classes.get(&cur)?;
+            if let Some(ext) = &cd.extends {
+                if ext == target && !cd.extends_type_args.is_empty() {
+                    return Some(cd.extends_type_args.join(","));
+                }
+            }
+            if cd.is_interface
+                && let Some((_, pvs)) = cd.implements_param_values.iter().find(|(n, _)| n == target)
+                && !pvs.is_empty()
+            {
+                let frags: Vec<String> = pvs
+                    .iter()
+                    .filter_map(|pv| match pv {
+                        crate::ast::decl::ParamValue::Expr(e) => self.expr_to_spec_fragment(e),
+                        crate::ast::decl::ParamValue::Type(dt) => {
+                            super::elaborate::data_type_to_spec_fragment(dt)
+                        }
+                    })
+                    .collect();
+                if !frags.is_empty() {
+                    return Some(frags.join(","));
+                }
+            }
+            cur = cd.extends.clone()?;
+        }
+        None
+    }
+
     pub(super) fn class_static_get(&mut self, start_class: &str, prop: &str) -> Option<Value> {
         // A bare-scope read (`db::cnt`) binds the default specialization
         // (see `bind_bare_scope_spec`): same cell as `db#()::cnt`, with
@@ -5875,6 +5923,23 @@ impl Simulator {
                     let saved = std::mem::replace(
                         &mut self.current_spec,
                         Some((decl_class.to_string(), asig)),
+                    );
+                    self.class_context_stack.push(Some(decl_class.to_string()));
+                    self.this_stack.push(None);
+                    let v = self.resolve_value_param_in_current(prop);
+                    self.this_stack.pop();
+                    self.class_context_stack.pop();
+                    self.current_spec = saved;
+                    v
+                } else if pd_expr.is_some()
+                    && start_class != decl_class
+                    && self.current_spec.is_none()
+                    && let Some(asig) = self.iface_or_base_spec_for(start_class, decl_class)
+                {
+                    let csig = self.canonicalize_spec_sig(decl_class, &asig);
+                    let saved = std::mem::replace(
+                        &mut self.current_spec,
+                        Some((decl_class.to_string(), csig)),
                     );
                     self.class_context_stack.push(Some(decl_class.to_string()));
                     self.this_stack.push(None);

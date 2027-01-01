@@ -829,6 +829,7 @@ mod inherited_packed_typedef_width;
 mod waiting_vif_formal_name_reuse_1478;
 mod wp3_rng_vif;
 mod wp4_type_op_static_ctor;
+mod wp5_bits_spec_extends;
 
 mod blocking_task_super_nested_module;
 
