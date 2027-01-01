@@ -6747,9 +6747,13 @@ impl Simulator {
         let (cls, spec) = self.resolve_class_scope_prefix(prefix)?;
         let class_def = self.module.classes.get(&cls).cloned()?;
         let saved = self.current_spec.clone();
-        if let Some(sig) = spec {
+        let active_spec = spec.map(|raw| {
+            let sig = self.canonicalize_spec_sig(&cls, &raw);
             self.ensure_spec_statics(&cls, &sig);
-            self.current_spec = Some((cls, sig));
+            (cls.clone(), sig)
+        });
+        if let Some(ref sp) = active_spec {
+            self.current_spec = Some(sp.clone());
         }
         let v = self.instantiate_class_in_scope(&class_def, args, None, Some(saved.clone()));
         self.current_spec = saved;
