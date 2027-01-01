@@ -450,6 +450,14 @@ fn matching_case() {
     check("matching_case");
 }
 
+/// Record fields wider than 32 bits, and narrower ones beside them, of a
+/// variable (§10.6.2) and of a signal (§10.5.2), assigned from a clocked
+/// process and from a procedure.
+#[test]
+fn wide_record_fields() {
+    check("wide_record_fields");
+}
+
 /// Force and release of signals (§10.5.2.1): the forced value holds from
 /// the next cycle whatever the drivers do, until released.
 #[test]

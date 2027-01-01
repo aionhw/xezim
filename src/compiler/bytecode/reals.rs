@@ -127,7 +127,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// evaluated self-determined and then converted (`r = u - 2` with
     /// `int unsigned u = 1` is 4294967295.0, `r = x + 1` wraps at 32 bits).
     pub(super) fn assign_rhs_ctx(&self, lvalue: &Expression, width: u32) -> u32 {
-        if matches!(lvalue.kind, ExprKind::Ident(_)) && self.expr_is_real_static(lvalue) {
+        if matches!(lvalue.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
+            && self.lvalue_is_real(lvalue)
+        {
             0
         } else {
             width
@@ -817,6 +819,10 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 _ => false,
             },
+            // §7.2, §23.6: a real signal named by a member access.
+            ExprKind::MemberAccess(_) if self.in_subroutine() && !self.members_as_int.get() => self
+                .member_signal(lv)
+                .is_some_and(|(id, _)| self.signal_real.is_some() && self.signal_is_real(id)),
             _ => false,
         }
     }

@@ -1,0 +1,6 @@
+wide_record_fields.vhd:46:7:@2ns:(report note): addr 0123456789ABCDEF op 45
+wide_record_fields.vhd:47:7:@2ns:(report note): count 789ABCDF0 valid '1'
+wide_record_fields.vhd:48:7:@2ns:(report note): pair 20123456789ABCDEFFEDCBA9876543210
+wide_record_fields.vhd:46:7:@4ns:(report note): addr FEDCBA9876543210 op BA
+wide_record_fields.vhd:47:7:@4ns:(report note): count 876543211 valid '0'
+wide_record_fields.vhd:48:7:@4ns:(report note): pair 2FEDCBA98765432100123456789ABCDEF

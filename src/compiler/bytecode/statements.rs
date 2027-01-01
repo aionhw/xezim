@@ -126,6 +126,7 @@ impl<'a> BytecodeCompiler<'a> {
         let saved_reason = self.bail_reason;
         let saved_overflow = self.register_overflow;
         let saved_unresolved = self.lhs_width_unresolved.replace(false);
+        let saved_as_int = self.members_as_int.replace(false);
         let loop_depth = (
             self.loop_break_patches.len(),
             self.loop_continue_patches.len(),
@@ -136,6 +137,7 @@ impl<'a> BytecodeCompiler<'a> {
         // §11.5.1, §11.6.1: a target whose part-select bounds did not fold
         // has no known context width; the statement compiled against a guess.
         let unresolved = self.lhs_width_unresolved.replace(saved_unresolved);
+        self.members_as_int.set(saved_as_int);
         if strict_ok && !self.register_overflow && !unresolved {
             self.bail_reason = saved_reason;
             self.register_overflow = saved_overflow;
@@ -1222,7 +1224,7 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("event_assign");
                     return self.emit_fallback(stmt);
                 }
-                let width = self.infer_lhs_width(lvalue);
+                let width = self.store_width(lvalue, rvalue);
                 let start = self.insns.len();
                 let start_reg = self.next_reg;
                 let rctx = self.assign_rhs_ctx(lvalue, width);
@@ -1528,7 +1530,7 @@ impl<'a> BytecodeCompiler<'a> {
                 if self.try_compile_whole_array_copy(lvalue, rvalue, false) {
                     return true;
                 }
-                let width = self.infer_lhs_width(lvalue);
+                let width = self.store_width(lvalue, rvalue);
                 let start = self.insns.len();
                 let start_reg = self.next_reg;
                 // Step 9g: `lhs = new` / `lhs = new(args)` — the
@@ -2792,7 +2794,7 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("event_assign");
                     return self.emit_fallback(stmt);
                 }
-                let width = self.infer_lhs_width(lvalue);
+                            let width = self.store_width(lvalue, rvalue);
                             let val_reg = match self.compile_expr(rvalue, width) {
                                 Some(r) => r,
                                 None => {
@@ -2823,6 +2825,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 self.bail("For_init_target");
                                 return false;
                             }
+                            self.members_as_int.set(false);
                             // Capture init's lvalue signal_id keyed by leaf
                             // name. The for-loop's step / body expressions
                             // often re-parse bare-ident references that the
@@ -3204,7 +3207,7 @@ impl<'a> BytecodeCompiler<'a> {
                             return false;
                         }
                     };
-                    let width = self.infer_lhs_width(lhs);
+                    let width = self.store_width(lhs, rhs);
                     let val_reg = match self.compile_expr(rhs, width) {
                         Some(r) => r,
                         None => {
@@ -3235,6 +3238,7 @@ impl<'a> BytecodeCompiler<'a> {
                         self.bail("For_step_target");
                         return false;
                     }
+                    self.members_as_int.set(false);
                 }
                 self.emit(Insn::Jump(loop_start));
                 let end = self.insns.len() as u32;

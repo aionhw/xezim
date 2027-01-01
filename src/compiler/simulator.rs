@@ -394,7 +394,8 @@ thread_local! {}
 // 5f91: a variable is not folded to the value of a parameter that it hides (§23.9).
 // 5f92: unpacked struct arguments keep their member bindings across calls (§13.5.1).
 // 5f93: scoped packed selects retain their element width in methods (§7.4.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f93;
+// 5f99: a subroutine's store to a member access has the target signal's width (§7.2, §11.6.1, §23.6).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f99;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -997,7 +998,8 @@ macro_rules! write_sig {
 // §6.24.1, §11.8.1: a cast to an integral type has that type's sign.
 // §23.9: an index that is a member of a variable is a dependency, and a variable is not folded to a
 // parameter that it hides.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TH";
+// §7.2, §11.6.1, §23.6: an inlined subroutine's store to a member access has the target's width.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TJ";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

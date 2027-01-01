@@ -826,6 +826,9 @@ pub struct BytecodeCompiler<'a> {
     /// is then unknown, so the statement must not compile; the per-statement
     /// driver and the continuous-assignment entry refuse it.
     lhs_width_unresolved: std::cell::Cell<bool>,
+    /// The targets of this statement that `member_signal` finds count as
+    /// `int` (see `store_width`).
+    members_as_int: std::cell::Cell<bool>,
     signal_name_to_id: &'a NameMap,
     signal_signed: &'a [bool],
     signal_widths: &'a [u32],
@@ -1593,6 +1596,7 @@ impl<'a> BytecodeCompiler<'a> {
             next_reg: 0,
             register_overflow: false,
             lhs_width_unresolved: std::cell::Cell::new(false),
+            members_as_int: std::cell::Cell::new(false),
             signal_name_to_id,
             signal_signed,
             signal_widths,

@@ -339,7 +339,7 @@ impl<'a> BytecodeCompiler<'a> {
                         })
                         .unwrap_or(0)
                 } else {
-                    32
+                    self.member_signal_width(lhs)
                 }
             }
             // §7.2, §7.4.2: a member select through constant element selects
@@ -349,8 +349,82 @@ impl<'a> BytecodeCompiler<'a> {
                 .packed_const_member_path_target(lhs)
                 .map(|(_, _, _, _, w)| w)
                 .or_else(|| self.packed_elem_member_width(lhs))
-                .unwrap_or(32) },
+                .unwrap_or_else(|| self.member_signal_width(lhs)) },
             _ => 32,
+        }
+    }
+
+    /// §7.2, §23.6, §11.6.1: in a subroutine, a target that `member_signal`
+    /// finds is as wide as that signal. Any other gets no guess: 32 bits cut a
+    /// wider value, a string and a real before the store saw them, and kept
+    /// the carry of a narrower one, so the statement is refused. Other code
+    /// names such a signal by a dotted identifier.
+    fn member_signal_width(&self, lhs: &Expression) -> u32 {
+        if !self.in_subroutine() || self.members_as_int.get() {
+            return 32;
+        }
+        self.member_signal(lhs)
+            .and_then(|(id, _)| self.signal_widths.get(id).copied())
+            .unwrap_or_else(|| {
+                self.lhs_width_unresolved.set(true);
+                32
+            })
+    }
+
+    /// §11.6.1: the width that a store of `rvalue` to `lvalue` has, which is
+    /// also the context of `rvalue`.
+    ///
+    /// It depends on `rvalue` only if `lvalue` names a member that
+    /// `member_signal` finds. Such a member has its own width if `rvalue` has
+    /// no operator. With one, that context isn't safe while the width or sign
+    /// of an operand may be wrong: at more than 32 bits a signed operand can be
+    /// extended in an unsigned expression (§11.8.1), and at fewer a shift can
+    /// lose bits that it reads. Then the member counts as an `int` in the
+    /// context, in the split of a concatenation and in the conversion of a
+    /// real, as it did before these members had their own widths.
+    pub(super) fn store_width(&mut self, lvalue: &Expression, rvalue: &Expression) -> u32 {
+        let as_int = self.names_member_signal(lvalue) && !Self::has_no_operator(rvalue);
+        self.members_as_int.set(as_int);
+        self.infer_lhs_width(lvalue)
+    }
+
+    /// Whether `lhs` is, or has as a part, a member that `member_signal` finds
+    /// and that is no string.
+    fn names_member_signal(&self, lhs: &Expression) -> bool {
+        match &lhs.kind {
+            ExprKind::MemberAccess(_) => {
+                self.in_subroutine()
+                    && self.member_signal(lhs).is_some()
+                    && !self.lvalue_is_string_target_static(lhs)
+            }
+            ExprKind::Concatenation(parts) => parts.iter().any(|p| self.names_member_signal(p)),
+            _ => false,
+        }
+    }
+
+    /// Whether `e` has no operator, also inside casts, braces and arguments.
+    /// An index doesn't count: it is computed on its own. A kind of expression
+    /// that isn't listed here counts as an operator, and so does an assignment
+    /// used as a value (`a = (b = c)`, §11.4.1).
+    fn has_no_operator(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::TypeLiteral(_)
+            | ExprKind::Ident(_)
+            | ExprKind::This => true,
+            ExprKind::Paren(x) | ExprKind::Index { expr: x, .. } => Self::has_no_operator(x),
+            ExprKind::MemberAccess(m) => Self::has_no_operator(&m.expr),
+            ExprKind::TypedPattern { pattern, .. } => Self::has_no_operator(pattern),
+            ExprKind::RangeSelect(r) => Self::has_no_operator(&r.expr),
+            ExprKind::Concatenation(parts) => parts.iter().all(Self::has_no_operator),
+            ExprKind::Replication(r) => r.exprs.iter().all(Self::has_no_operator),
+            ExprKind::AssignmentPattern(items) => {
+                items.iter().all(|i| Self::has_no_operator(i.expr()))
+            }
+            ExprKind::SystemCall(c) => c.args.iter().all(Self::has_no_operator),
+            ExprKind::Call(c) => c.args.iter().all(Self::has_no_operator),
+            _ => false,
         }
     }
 
