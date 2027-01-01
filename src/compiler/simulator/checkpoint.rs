@@ -1891,6 +1891,7 @@ checkpoint_state!(
     nonvirtual_target_cache,
     null_call_reported,
     obj_rng,
+    obj_default_rng,
     output,
     p_top_level,
     packed,

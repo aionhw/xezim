@@ -634,7 +634,11 @@ impl Simulator {
         // same position: the source leaves the caller/process stream and the copy
         // starts from the same state, so later interleaved `randomize()` calls on
         // the two objects stay in lockstep.
-        let src_stream = if let Some(&h) = self.obj_rng.get(&src_handle) {
+        let src_stream = if let Some(&h) = self
+            .obj_rng
+            .get(&src_handle)
+            .or_else(|| self.obj_default_rng.get(&src_handle))
+        {
             h
         } else {
             // Replicate `cur_rng()` precedence: innermost object on the
@@ -5596,6 +5600,10 @@ impl Simulator {
             instance.set_spec(computed_spec.clone());
         }
         self.heap.place(handle, Some(Box::new(instance)));
+        // §18.14.1: each object owns an independent RNG stream seeded from the
+        // creating thread's stream at `new()`.
+        let obj_stream = self.process_rng(self.current_pid).child_stream();
+        self.obj_default_rng.insert(handle, obj_stream);
         // §8.25 / §6.20.2: the ELEMENT width of a fixed-array or queue member
         // follows this specialization too (`bit [W-1:0] a[2]`, `T q[$]`).
         // The per-instance storage registered above used the class table's

@@ -181,14 +181,6 @@ impl Simulator {
                         return Some(Some(v.clone()));
                     }
                 }
-                if let Some(b) = self.iface_alias_for(raw) {
-                    if !self.data_name_shadows_iface(raw) {
-                        return Some(Some(b));
-                    }
-                }
-                if self.is_interface_instance(raw) && !self.data_name_shadows_iface(raw) {
-                    return Some(Some(raw.clone()));
-                }
                 // A STATIC vif member read BARE inside a method. Its cell is
                 // the class-scope one, which the per-object table above cannot
                 // see, so the bound static missed; the "declared vif property
@@ -217,7 +209,8 @@ impl Simulator {
                         self.current_spec.as_ref(),
                     ));
                 }
-                // A DECLARED vif property of `this` with no binding: unbound.
+                // A DECLARED vif property of `this` with no binding: unbound
+                // (§25.9: must not fall back to a same-named module interface).
                 if let Some(th) = self
                     .this_stack
                     .last()
@@ -242,6 +235,14 @@ impl Simulator {
                         }
                         cur = cd.extends.as_deref();
                     }
+                }
+                if let Some(b) = self.iface_alias_for(raw) {
+                    if !self.data_name_shadows_iface(raw) {
+                        return Some(Some(b));
+                    }
+                }
+                if self.is_interface_instance(raw) && !self.data_name_shadows_iface(raw) {
+                    return Some(Some(raw.clone()));
                 }
                 None
             }

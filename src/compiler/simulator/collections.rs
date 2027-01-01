@@ -4845,6 +4845,18 @@ impl Simulator {
         {
             return self.obj_rng.get_mut(&h).unwrap();
         }
+        // Unseeded object: draw from the object's own default stream (§18.14.1)
+        // so sibling objects stay isolated, while still letting an explicitly
+        // seeded enclosing object (`obj_rng`) govern its nested members.
+        if let Some(h) = self
+            .obj_rng_stack
+            .iter()
+            .rev()
+            .copied()
+            .find(|h| self.obj_default_rng.contains_key(h))
+        {
+            return self.obj_default_rng.get_mut(&h).unwrap();
+        }
         // No private stream — fall through to the calling process's stream.
         self.process_rng(self.current_pid)
     }
@@ -4902,7 +4914,10 @@ impl Simulator {
                 let existing = if is_process {
                     self.proc_rng.get(&key).copied()
                 } else {
-                    self.obj_rng.get(&key).copied()
+                    self.obj_rng
+                        .get(&key)
+                        .or_else(|| self.obj_default_rng.get(&key))
+                        .copied()
                 };
                 let stream = existing.unwrap_or_else(|| {
                     if is_process { *self.process_rng(key) } else { *self.cur_rng() }
