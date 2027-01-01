@@ -831,6 +831,7 @@ mod wp3_rng_vif;
 mod wp4_type_op_static_ctor;
 mod wp5_bits_spec_extends;
 mod wp6_null_cast_reference_alignment;
+mod wp7_method_scope_scrub_formal;
 
 mod blocking_task_super_nested_module;
 

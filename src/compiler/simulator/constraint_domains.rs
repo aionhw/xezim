@@ -13,6 +13,54 @@ impl Simulator {
     /// `v` sized and signed for the static cell `key` (an initializer or a
     /// store is an assignment to it, §10.7; an unsized fill takes the
     /// cell's width, §5.7.1).
+    pub(super) fn static_cell_two_state(&self, key: &str, prop: &str) -> bool {
+        let head = key.rsplit_once("::").map(|(h, _)| h).unwrap_or(key);
+        let (decl, sig) = match head.split_once('#') {
+            Some((d, s)) => (d, Some(s)),
+            None => (head, None),
+        };
+        let Some(cd) = self.module.classes.get(decl) else {
+            return false;
+        };
+        let Some(ps) = cd.properties.get(prop) else {
+            return false;
+        };
+        if ps.is_real || cd.string_properties.contains(prop) {
+            return false;
+        }
+        if let Some(tn) = ps
+            .type_name
+            .as_ref()
+            .filter(|t| cd.type_param_names.contains(t))
+        {
+            let args: Vec<String> = sig.map(Self::split_spec_args).unwrap_or_default();
+            let concrete = cd
+                .param_order
+                .iter()
+                .position(|p| p == tn)
+                .and_then(|i| args.get(i))
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .or_else(|| {
+                    cd.type_param_defaults
+                        .iter()
+                        .find(|(n, _)| n == tn)
+                        .map(|(_, d)| d.trim().to_string())
+                });
+            return concrete.is_some_and(|c| self.concrete_type_two_state(&c));
+        }
+        let Some(dt) = cd.property_types.get(prop) else {
+            return false;
+        };
+        let dt = match dt {
+            DataType::TypeReference { name, .. } => {
+                cd.typedef_targets.get(&name.name.name).unwrap_or(dt)
+            }
+            _ => dt,
+        };
+        super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types)
+    }
+
     pub(super) fn fit_static_cell(&self, key: &str, prop: &str, v: Value) -> Value {
         match self.static_cell_width(key, prop) {
             // §6.12.2: a real into an integral static rounds to its width; a
@@ -30,10 +78,19 @@ impl Simulator {
                 } else {
                     v
                 };
+                if out.has_xz() && self.static_cell_two_state(key, prop) {
+                    out = out.to_two_state();
+                }
                 out.is_signed = signed;
                 out
             }
-            _ => v,
+            _ => {
+                if v.has_xz() && self.static_cell_two_state(key, prop) {
+                    v.to_two_state()
+                } else {
+                    v
+                }
+            }
         }
     }
 

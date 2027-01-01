@@ -4593,7 +4593,8 @@ impl Simulator {
                     // Leaf: the remaining selects address packed slots / a
                     // bit range of the member's slice.
                     let (o, sw) = self.packed_array_slice(dt, params, w, &rest[i + 1..])?;
-                    let two_state = self.mixed_member_two_state(root, dt);
+                    let two_state = self.class_prop_two_state(handle, prop)
+                        || self.mixed_member_two_state(root, dt);
                     // §7.2.1, §11.5.1: the whole member keeps its declared
                     // signedness; a select of it is unsigned.
                     let signed = i + 1 == rest.len()
@@ -7937,7 +7938,8 @@ impl Simulator {
             .members
             .iter()
             .find(|m| m.declarators.iter().any(|d| d.name.name == field));
-        let two_state = member.is_some_and(|m| self.mixed_member_two_state(&su, &m.data_type));
+        let two_state = self.class_prop_two_state(handle, &prop)
+            || member.is_some_and(|m| self.mixed_member_two_state(&su, &m.data_type));
         let signed = member.is_some_and(|m| {
             super::elaborate::is_type_signed_resolved(&m.data_type, &self.module.typedef_types)
         });

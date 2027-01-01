@@ -1107,14 +1107,19 @@ impl Simulator {
             && matches!(
                 port.data_type,
                 DataType::IntegerAtom { .. }
-                    | DataType::IntegerVector { .. }
-                    | DataType::Implicit { .. }
                     | DataType::Real { .. }
                     | DataType::Simple {
                         kind: crate::ast::types::SimpleType::String,
                         ..
                     }
             )
+            || (port.dimensions.is_empty()
+                && matches!(
+                    &port.data_type,
+                    DataType::IntegerVector { dimensions, .. }
+                        | DataType::Implicit { dimensions, .. }
+                        if dimensions.len() <= 1
+                ))
     }
 
     /// The SHAPE a call actual may be context-sized for: a plain scalar

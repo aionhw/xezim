@@ -2813,7 +2813,15 @@ impl Simulator {
                             None
                         };
                         let chk_dt = local.unwrap_or(&port.data_type);
-                        matches!(self.resolve_dt_ref(chk_dt), DataType::Struct(_))
+                        let resolved_chk = self.resolve_dt_ref(chk_dt);
+                        let multi_packed = matches!(
+                            resolved_chk,
+                            DataType::IntegerVector { dimensions, .. }
+                            | DataType::Implicit { dimensions, .. }
+                                if dimensions.len() > 1
+                        );
+                        matches!(resolved_chk, DataType::Struct(_))
+                            || multi_packed
                             || self.names_packed_array_of_named(chk_dt)
                     } {
                         self.register_method_formal_type_metadata(

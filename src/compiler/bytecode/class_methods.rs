@@ -298,6 +298,14 @@ impl<'a> BytecodeCompiler<'a> {
                 });
                 if let Some(dt) = &dt {
                     self.note_local_decl_type(r, dt);
+                    if let Some(ew) = self
+                        .decl_elem_width(dt)
+                        .filter(|&ew| ew > 0 && w >= ew && w % ew == 0)
+                        && !self.decl_outer_dim_unnormalized(dt)
+                    {
+                        self.local_var_elem.insert(name.clone(), ew);
+                    }
+                    self.record_local_packed_type(r, dt);
                     if self.vif_registers.contains_key(name) {
                         self.local_kinds.insert(r, LocalKind::Handle);
                     }

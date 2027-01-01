@@ -5303,7 +5303,10 @@ impl Simulator {
                 }
                 let name_ref: &str = name.as_ref();
                 let (leaf, base) = leaf_and_base(name_ref);
-                if want_two_state && (two_state_has(name_ref) || two_state_has(base)) {
+                let in_subr_scope = name_ref[..name_ref.len() - leaf.len()].contains("::");
+                if want_two_state
+                    && (two_state_has(name_ref) || (!in_subr_scope && two_state_has(base)))
+                {
                     signal_two_state[id] = true;
                 }
                 if want_string && (string_has(name_ref) || string_has(leaf) || string_has(base)) {
@@ -5318,8 +5321,9 @@ impl Simulator {
             for (base_name, &(first_id, lo, hi)) in array_first_id.iter() {
                 let base_ref: &str = base_name.as_ref();
                 let leaf = base_ref.rsplit('.').next().unwrap_or(base_ref);
+                let in_subr_scope = base_ref[..base_ref.len() - leaf.len()].contains("::");
                 if module.two_state_signals.contains(base_ref)
-                    || module.two_state_signals.contains(leaf)
+                    || (!in_subr_scope && module.two_state_signals.contains(leaf))
                 {
                     let n = (hi - lo + 1).max(0) as usize;
                     for id in first_id..(first_id + n).min(num_signals) {
@@ -5333,8 +5337,9 @@ impl Simulator {
                 }
                 let base_ref: &str = base_name.as_ref();
                 let leaf = base_ref.rsplit('.').next().unwrap_or(base_ref);
+                let in_subr_scope = base_ref[..base_ref.len() - leaf.len()].contains("::");
                 if module.two_state_signals.contains(base_ref)
-                    || module.two_state_signals.contains(leaf)
+                    || (!in_subr_scope && module.two_state_signals.contains(leaf))
                 {
                     let n = shape.iter().fold(1usize, |acc, &(lo, hi)| {
                         acc.saturating_mul((hi - lo + 1).max(0) as usize)
