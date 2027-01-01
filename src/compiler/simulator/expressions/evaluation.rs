@@ -422,7 +422,7 @@ impl Simulator {
                     _ => None,
                 };
                 if let Some(key) = key
-                    && let Some((pkg, _leaf)) = key.split_once("::")
+                    && let Some((pkg, leaf)) = key.split_once("::")
                     && self.module.packages.contains(pkg)
                     && let Some(value) = self.module.parameters.get(&key).cloned()
                     && !self.has_array_entry(&key)
