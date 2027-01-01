@@ -505,3 +505,30 @@ endmodule"#,
     assert_eq!(restored, full[1..], "{err}");
     let _ = std::fs::remove_dir_all(d);
 }
+
+#[test]
+fn restored_sample_history_3247() {
+    let d = dir("sample_history");
+    let f = d.join("top.sv");
+    std::fs::write(&f, r#"
+`timescale 1ns/1ns
+module top;
+  logic clk = 0;
+  int n = 0;
+  always #5 clk = ~clk;
+  always @(negedge clk) n <= n + 1;
+  past1: assert property (@(posedge clk) $past(n) == n - 1) else  $display("R %0t past1", $time);
+  past3: assert property (@(posedge clk) $past(n, 3) == n - 3) else  $display("R %0t past3", $time);
+  chang: assert property (@(posedge clk) $changed(n)) else  $display("R %0t changed", $time);
+  initial #200 begin $display("R done"); $finish; end
+endmodule
+"#).unwrap();
+    let ck = d.join("history.ck");
+    let spec = format!("150ns,{}", ck.display());
+    let (saved, err) = run(&f, &["--save-at", &spec], &[]);
+    assert_eq!(saved.last().map(String::as_str), Some("R done"), "{err}");
+    let (restored, err) = run(&f, &["--restore", ck.to_str().unwrap()], &[]);
+    assert!(err.contains("restored"), "{err}");
+    assert_eq!(restored, ["R done"]);
+    std::fs::remove_dir_all(d).unwrap();
+}

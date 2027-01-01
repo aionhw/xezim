@@ -489,4 +489,4 @@ mod fmonitor_multiple_and_closed_write;
 mod sim_output;
 mod scoped_language;
 
-mod scalar_and_aggregate_semantics;
+mod semantics;
