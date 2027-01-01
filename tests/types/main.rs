@@ -18,6 +18,7 @@ mod array_query_of_declared_variable;
 mod array_query_packed_element_select;
 mod array_read_unknown_index_is_x;
 mod ascending_indexed_part_select;
+mod reversed_part_select;
 mod assoc_of_queue_enumeration;
 mod bits_builtin_type_in_instance;
 mod bits_of_signal_in_const_expr;
@@ -163,6 +164,7 @@ mod shift_context_width;
 mod shift_width_and_scope_hint;
 mod compiled_member_operand_width;
 mod package_constant_operand;
+mod package_constant_own_type;
 mod shortreal_binary32;
 mod shortreal_parameters;
 mod signedness_and_power_context;
@@ -591,6 +593,7 @@ mod block_local_param_dims;
 mod self_determined_ternary_mixed_signed_width;
 mod narrow_signed_index_negative_lsb;
 mod packed_struct_local_member_store;
+mod two_state_static_locals;
 
 mod nested_string_concat_param;
 mod submodule_struct_array_member_writes;
@@ -615,6 +618,8 @@ mod type_operator_equality;
 
 mod declaration_and_selects;
 mod type_literal_casts;
+mod packed_array_names_in_methods;
+mod packed_struct_array_names_in_methods;
 
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;

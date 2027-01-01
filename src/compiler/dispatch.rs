@@ -217,6 +217,7 @@ impl Opcode {
             Insn::Move(_, _) => Self::Move,
             Insn::StmtFallback(_) => Self::StmtFallback,
             Insn::InitLocalColl(_) => Self::StmtFallback,
+            Insn::FrameArray(_) => Self::StmtFallback,
             Insn::EvalExprFallback(..)
             | Insn::QueuePop(..)
             | Insn::StoreDynElem(..)

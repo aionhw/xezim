@@ -55,6 +55,9 @@ impl<'a> BytecodeCompiler<'a> {
         if !self.local_array_regs.is_empty() && self.local_bank_elem_is_real(e) {
             return true;
         }
+        if self.frame_array_elem(e).is_some_and(|v| matches!(v.elem, LocalKind::Real)) {
+            return true;
+        }
         match &e.kind {
             ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_) | NumberLiteral::Time(_)),
             ExprKind::Ident(h) => {
@@ -477,6 +480,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// Conservative: true when `e` may evaluate to a real — a real literal,
     /// a real signal or local, or a real-valued system function.
     pub(super) fn expr_may_be_real(&self, e: &Expression) -> bool {
+        if let Some(v) = self.frame_array_elem(e) {
+            return matches!(v.elem, LocalKind::Real);
+        }
         match &e.kind {
             ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_) | NumberLiteral::Time(_)),
             ExprKind::Ident(h) => {
@@ -527,6 +533,9 @@ impl<'a> BytecodeCompiler<'a> {
         // §7.4: an element of a register-bank local `real` array.
         if !self.local_array_regs.is_empty() && self.local_bank_elem_is_real(e) {
             return true;
+        }
+        if let Some(v) = self.frame_array_elem(e) {
+            return matches!(v.elem, LocalKind::Real);
         }
         match &e.kind {
             ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_) | NumberLiteral::Time(_)),
@@ -799,6 +808,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// net, or an element of a real unpacked array.
     pub(super) fn lvalue_is_real(&self, lv: &Expression) -> bool {
         if !self.local_array_regs.is_empty() && self.local_bank_elem_is_real(lv) {
+            return true;
+        }
+        if self.frame_array_elem(lv).is_some_and(|v| matches!(v.elem, LocalKind::Real)) {
             return true;
         }
         match &lv.kind {

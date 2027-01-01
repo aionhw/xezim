@@ -3321,7 +3321,9 @@ impl Simulator {
                         let total_w = cur_sig.width;
                         let mut cur = cur_sig.resize(total_w);
                         let mut piece = val.resize_for_assign(w);
-                        if self.name_is_two_state(&base) && piece.has_xz() {
+                        if piece.has_xz() && self.frame_get(&base).is_none()
+                            && self.name_is_two_state(&base)
+                        {
                             piece = piece.to_two_state();
                         }
                         cur.copy_bits_from(off as usize, &piece, 0, w as usize);

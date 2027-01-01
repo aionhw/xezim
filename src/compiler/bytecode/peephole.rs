@@ -149,6 +149,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// disagree.
     pub(crate) fn insn_read_regs(insn: &Insn, f: &mut impl FnMut(RegId)) -> bool {
         match insn {
+            // §7.4, §7.5: a frame-array operation reads its index, size and
+            // value registers.
+            Insn::FrameArray(op) => op.read_regs(f),
             Insn::WaitDelayReg(d) => f(*d),
             Insn::WaitEdge(..) => {}, Insn::CovHit(..) => {}
             // #1920: reads exactly the predicate register.
@@ -829,6 +832,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::ShallowCopy(..)
                 | Insn::ForeachNext(..)
                 | Insn::Cast(..)
+                | Insn::FrameArray(..)
         )
     }
 
@@ -3541,6 +3545,22 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
+                // §11.6.1, §11.8.1: an index such as `N*2 + 1` changes the sign
+                // and the width of its constants before it calculates.
+                insn @ (Insn::SetSigned(r) | Insn::ClearSigned(r) | Insn::Resize(r, _))
+                    if fold_stores & 8 != 0 =>
+                {
+                    if let Some(constant) = known.get(r) {
+                        let mut constant = constant.clone();
+                        match insn {
+                            Insn::Resize(_, w) if constant.width == *w => {}
+                            Insn::Resize(_, w) => constant = constant.resize_for_assign(*w),
+                            _ => constant.is_signed = matches!(insn, Insn::SetSigned(_)),
+                        }
+                        insns[i] = Insn::LoadConst(*r, Box::new(constant));
+                        folded += 1;
+                    }
+                }
                 _ => {}
             }
             match dest {
@@ -4182,6 +4202,14 @@ impl<'a> BytecodeCompiler<'a> {
                 // A dynamic element store writes a collection element, not
                 // a register.
                 Insn::StoreDynElem(..) => {}
+                // A frame-array load or size defines its destination with a
+                // width this pass does not track; the other operations write
+                // the array, not a register.
+                Insn::FrameArray(op) => {
+                    if let Some(d) = op.dest() {
+                        store(&mut rw, d, None);
+                    }
+                }
                 // Collection-return hand-off defines no SSA value (the
                 // result leaves via the side-channel snapshot store).
                 Insn::RetCollection(..) => {}

@@ -879,6 +879,70 @@ impl Simulator {
         args: &[Expression],
         n: usize,
     ) -> Option<(Value, Option<Value>)> {
+        let (widx, operand) = self.sampled_watch_index(expr, args, n)?;
+        if matches!(&expr.kind, ExprKind::SystemCall(c) if c.name == "$past") {
+            self.set_past_gate(widx, args);
+        }
+        Some(self.sampled_cur_and_past(widx, &operand, n))
+    }
+
+    /// The gate of a `$past` with the arguments `args` (§16.9.3), if it has
+    /// one.
+    pub(super) fn past_gate(args: &[Expression]) -> Option<&Expression> {
+        args.get(2)
+            .filter(|a| !matches!(a.kind, ExprKind::Null | ExprKind::Empty))
+    }
+
+    /// Whether two `$past` gates are the same expression. The uses of a named
+    /// property have one text, so the gate `!g` of a formal `g` has the same
+    /// span in each and only its contents tell the uses apart. A
+    /// sampled-value call inside has a history for each place it is written
+    /// at, so those places must agree too.
+    pub(super) fn same_past_gate(a: Option<&Expression>, b: Option<&Expression>) -> bool {
+        let (a, b) = match (a, b) {
+            (None, None) => return true,
+            (Some(a), Some(b)) => (a, b),
+            _ => return false,
+        };
+        let sites = |e: &Expression| {
+            let mut out = Vec::new();
+            Self::collect_sampled_sites_expr(e, &mut out);
+            out
+        };
+        Self::exprs_structurally_eq(a, b) && sites(a) == sites(b)
+    }
+
+    /// Give sampled watch `widx` the gate of the `$past` with the arguments
+    /// `args`, which is evaluated now. The uses of a named property in one
+    /// scope share a watch, so its gate can change at each evaluation; once
+    /// it has changed, the interpreter evaluates the watch's gate for good
+    /// instead of compiling one after the other.
+    fn set_past_gate(&mut self, widx: usize, args: &[Expression]) {
+        let gate = Self::past_gate(args);
+        let w = &mut self.sampled_watches[widx];
+        if !Self::same_past_gate(w.gate.as_ref(), gate) {
+            w.gate = gate.cloned();
+            w.gate_code.gate_changed();
+        }
+        if self.sampled_registering
+            && let Some(g) = args.get(2)
+        {
+            let mut ids = Vec::new();
+            self.collect_sva_signal_ids(g, &mut ids);
+            self.add_sampled_watch_ids(widx, &ids);
+        }
+    }
+
+    /// The watch that keeps the history of the sampled-value call `expr`
+    /// (`sampled_fn_via_watch`), made at its first lookup, and the operand
+    /// its samples are read with; None when the call has no clock to sample
+    /// on.
+    pub(super) fn sampled_watch_index(
+        &mut self,
+        expr: &Expression,
+        args: &[Expression],
+        n: usize,
+    ) -> Option<(usize, Expression)> {
         // Explicit `@(...)` argument anywhere in the arg list.
         let mut edge_code: Option<u8> = None;
         let mut clk_id: Option<usize> = None;
@@ -920,19 +984,14 @@ impl Simulator {
                 .or(Some(usize::MAX));
         }
         if edge_code.is_none() {
-            // Procedural context + default clocking: infer from it.
-            // No default clocking: fall back to the clock inferred from the
-            // enclosing always block. Without this, procedural `$rose(a)`
-            // inside `always @(posedge clk)` had no history at all — `prev`
-            // defaulted to `cur`, so $rose/$fell were ALWAYS 0 and $stable
-            // ALWAYS 1, silently.
-            if !self.clocking_meta.contains_key("__xz_default_clocking") {
-                let (ec, cid) = Self::sampled_site_lookup(
-                    &self.sampled_site_clock,
-                    expr.span.start as usize,
-                    self.activation_scope.borrow().as_deref().unwrap_or(""),
-                    !self.sampled_registering,
-                )?;
+            // §16.9.3: infer from the enclosing event before consulting
+            // a default clock. An unrelated clocking block cannot override it.
+            if let Some((ec, cid)) = Self::sampled_site_lookup(
+                &self.sampled_site_clock,
+                expr.span.start as usize,
+                self.activation_scope.borrow().as_deref().unwrap_or(""),
+                !self.sampled_registering,
+            ) {
                 edge_code = Some(ec);
                 clk_id = Some(cid);
             }
@@ -959,21 +1018,6 @@ impl Simulator {
             implicit_site,
             explicit,
         )?;
-        if let ExprKind::SystemCall(bx_system_call) = &expr.kind {let name = &bx_system_call.name;
-            if name == "$past" {
-                self.sampled_watches[widx].gate = args
-                    .get(2)
-                    .filter(|a| !matches!(a.kind, ExprKind::Null | ExprKind::Empty))
-                    .cloned();
-                if self.sampled_registering
-                    && let Some(g) = args.get(2)
-                {
-                    let mut ids = Vec::new();
-                    self.collect_sva_signal_ids(g, &mut ids);
-                    self.add_sampled_watch_ids(widx, &ids);
-                }
-            }
-        }
         // The watch's operand: a whole array's is the concatenation of its
         // cells, read the same way off the clock's tick.
         if matches!(operand.kind, ExprKind::Ident(_))
@@ -983,9 +1027,9 @@ impl Simulator {
             )
         {
             let cells = self.sampled_watches[widx].expr.clone();
-            return Some(self.sampled_cur_and_past(widx, &cells, n));
+            return Some((widx, cells));
         }
-        Some(self.sampled_cur_and_past(widx, &operand, n))
+        Some((widx, operand))
     }
 
     /// (current sample, `n` edges back) for a sampled-value call. The per-slot
@@ -1001,65 +1045,67 @@ impl Simulator {
         operand: &Expression,
         n: usize,
     ) -> (Value, Option<Value>) {
-        let sampled_this_slot = self.sampled_watches[widx].last_sample_time == Some(self.time);
-        // §16.13.6: `triggered` samples as its current value, which the
-        // end-point site sets in this slot's Observed region, after the
-        // sampler ran: read the operand live (its other signals at their
-        // Preponed values) rather than from the history front.
-        if Self::sampled_reads_triggered(operand) {
+        let cur = if let Some(v) = self.sampled_cur(widx, operand) {
+            v
+        } else if Self::sampled_reads_triggered(operand) {
+            // Its other signals at their Preponed values.
             let mut saved = self.sampled_watches[widx].slot_values.clone();
             for (sid, v) in &mut saved {
                 std::mem::swap(&mut self.signal_table[*sid], v);
             }
-            let op = operand.clone();
-            let cur = self.eval_expr(&op);
+            let cur = self.eval_expr(operand);
             for (sid, v) in saved.into_iter().rev() {
                 self.signal_table[sid] = v;
             }
-            let idx = if sampled_this_slot {
-                n
-            } else {
-                n.saturating_sub(1)
-            };
-            let past = if n == 0 {
-                Some(cur.clone())
-            } else {
-                let w = &self.sampled_watches[widx];
-                w.hist.get(idx).or(w.default.as_ref()).cloned()
-            };
-            return (cur, past);
-        }
-        // Off the clock's tick the current sample is still the operand's
-        // PREPONED value in this slot (§16.5.1), not its live one: an
-        // operand written earlier in the slot must not count yet.
-        let w = &self.sampled_watches[widx];
-        let cur = match w.hist.front() {
-            Some(v) if sampled_this_slot => v.clone(),
-            _ => match w.sig_id {
-                Some(_) if w.slot_time == Some(self.time) && w.slot_val.is_some() => {
-                    w.slot_val.clone().unwrap()
-                }
-                Some(sid) => self.slot_preponed(sid),
-                None => {
-                    let op = operand.clone();
-                    self.eval_expr(&op)
-                }
-            },
-        };
-        let idx = if sampled_this_slot {
-            n
+            cur
         } else {
-            n.saturating_sub(1)
+            self.eval_expr(operand)
         };
         let past = if n == 0 {
             Some(cur.clone())
         } else {
-            // §16.9.3: a tick before the first one samples the operand's
-            // default value (its declaration value, else its type's).
-            let w = &self.sampled_watches[widx];
-            w.hist.get(idx).or(w.default.as_ref()).cloned()
+            self.sampled_past(widx, n)
         };
         (cur, past)
+    }
+
+    /// The current sample of a sampled-value call's `operand`, whose history
+    /// watch `widx` keeps, where it is on file: this slot's sample, or a
+    /// plain signal's Preponed value. None when the operand has to be
+    /// evaluated for it.
+    pub(super) fn sampled_cur(&self, widx: usize, operand: &Expression) -> Option<Value> {
+        // §16.13.6: `triggered` samples as its current value, which the
+        // end-point site sets in this slot's Observed region, after the
+        // sampler ran: the operand is read live rather than from the
+        // history front.
+        if Self::sampled_reads_triggered(operand) {
+            return None;
+        }
+        let w = &self.sampled_watches[widx];
+        if w.last_sample_time == Some(self.time)
+            && let Some(v) = w.hist.front()
+        {
+            return Some(v.clone());
+        }
+        // Off the clock's tick the current sample is still the operand's
+        // PREPONED value in this slot (§16.5.1), not its live one: an
+        // operand written earlier in the slot must not count yet.
+        let sid = w.sig_id?;
+        match &w.slot_val {
+            Some(v) if w.slot_time == Some(self.time) => Some(v.clone()),
+            _ => Some(self.slot_preponed(sid)),
+        }
+    }
+
+    /// The sample `n` edges back, at least 1, in the history of watch `widx`
+    /// (`sampled_cur_and_past`). §16.9.3: a tick before the first one
+    /// samples the operand's default value (its declaration value, else its
+    /// type's); None when the watch keeps none.
+    pub(super) fn sampled_past(&self, widx: usize, n: usize) -> Option<Value> {
+        let w = &self.sampled_watches[widx];
+        let sampled_this_slot = w.last_sample_time == Some(self.time);
+        let idx = if sampled_this_slot { n } else { n - 1 };
+        w.hist.get(idx).or(w.default.as_ref()).cloned()
     }
 
     /// Fill `sampled_defaults` before the time-0 settle, while every variable
@@ -1100,7 +1146,7 @@ impl Simulator {
             // an `always_comb` or continuous assignment writing one at time
             // 0 tells the two apart, and copying such a memory is not free.
             let leaf = name.rsplit(['.', ':']).next().unwrap_or_default();
-            if !names.contains(leaf.split('[').next().unwrap_or_default()) {
+            if !names.contains(name.as_ref()) && !names.contains(leaf.split('[').next().unwrap_or_default()) {
                 continue;
             }
             if let Some(v) = self.signal_table.get(id) {
@@ -1578,15 +1624,38 @@ impl Simulator {
         // block's statement (the registration below needs `&mut self`).
         let blocks = Arc::clone(&self.edge_blocks);
         for b in blocks.iter() {
-            let clk = b.resolved_sensitivities.iter().find_map(|s| match s.edge {
-                EdgeKind::Posedge => Some((1u8, s.signal_id)),
-                EdgeKind::Negedge => Some((2u8, s.signal_id)),
-                _ => None,
-            });
-            if let Some((ec, cid)) = clk {
-                *self.activation_scope.borrow_mut() = Some(b.scope.clone());
-                self.record_sampled_sites(&b.stmt, ec, cid);
-                self.scan_sampled_stmt(&b.stmt);
+            let mut edges = b.resolved_sensitivities.iter()
+                .filter(|s| matches!(s.edge, EdgeKind::Posedge | EdgeKind::Negedge));
+            let Some(mut clk) = edges.next() else { continue };
+            *self.activation_scope.borrow_mut() = Some(b.scope.clone());
+            // §16.14.6: exclude events tested by the leading reset branch.
+            if b.resolved_sensitivities.len() > 1 {
+                let mut stmt = &b.stmt;
+                while let StatementKind::SeqBlock { stmts, .. } = &stmt.kind
+                    && stmts.len() == 1
+                {
+                    stmt = &stmts[0];
+                }
+                if let StatementKind::If { condition, .. } = &stmt.kind {
+                    let mut ids = Vec::new();
+                    self.collect_sva_signal_ids(condition, &mut ids);
+                    if ids.contains(&clk.signal_id)
+                        && let Some(other) = edges.find(|s| !ids.contains(&s.signal_id))
+                    {
+                        clk = other;
+                    }
+                }
+            }
+            let ec = if matches!(clk.edge, EdgeKind::Posedge) { 1 } else { 2 };
+            self.record_sampled_sites(&b.stmt, ec, clk.signal_id);
+            let start = self.sampled_watches.len();
+            self.scan_sampled_stmt(&b.stmt);
+            if let Some(guard) = clk.iff.as_deref() {
+                for watch in &mut self.sampled_watches[start..] {
+                    if watch.clk_id == clk.signal_id && watch.clock_events.is_empty() {
+                        watch.clock_guard = Some(guard.clone());
+                    }
+                }
             }
         }
         for (st, scope, ec, cid) in std::mem::take(&mut self.proc_sampled_blocks) {
@@ -2379,6 +2448,7 @@ impl Simulator {
             clk_id,
             edge,
             clock_events,
+            clock_guard: None,
             sig_id,
             expr: operand.clone(),
             hist: std::collections::VecDeque::new(),
@@ -2393,6 +2463,8 @@ impl Simulator {
             slot_time: None,
             default,
             site: clock_site,
+            op_code: Default::default(),
+            gate_code: Default::default(),
         });
         let mut sample_ids = Vec::new();
         self.collect_sva_signal_ids(operand, &mut sample_ids);
@@ -2495,6 +2567,11 @@ impl Simulator {
             if !fired {
                 continue;
             }
+            if let Some(guard) = self.sampled_watches[i].clock_guard.clone()
+                && !self.eval_expr(&guard).is_true()
+            {
+                continue;
+            }
             let mut saved = self.sampled_watches[i].slot_values.clone();
             for (sid, v) in &mut saved {
                 std::mem::swap(&mut self.signal_table[*sid], v);
@@ -2509,13 +2586,11 @@ impl Simulator {
                 self.activation_scope
                     .replace(Some(self.sva_sites[s].scope.clone()))
             });
-            let gate = self.sampled_watches[i].gate.clone();
+            let gate = self.sampled_watches[i].gate.as_ref().map(|_| ());
             let deferred_gate = self.sampled_watches[i].action_gate && gate.is_some();
-            let qualifies =
-                deferred_gate || gate.as_ref().is_none_or(|g| self.eval_expr(g).is_true());
+            let qualifies = deferred_gate || gate.is_none() || self.watch_sample(i, true).is_true();
             let sample = if qualifies {
-                let e = self.sampled_watches[i].expr.clone();
-                Some(self.eval_expr(&e))
+                Some(self.watch_sample(i, false))
             } else {
                 None
             };
@@ -2977,6 +3052,10 @@ impl Simulator {
         let outermost_pass = !self.in_edge_block;
         if self.event_measure {
             self.event_phase += 1; // flop SAMPLE phase
+        }
+        // §9.4.2.3: capture a guarded assertion event before NBA updates.
+        if self.has_guarded_assertion_clock {
+            self.note_sva_edges();
         }
         // §16.9.3 sampled-value histories advance FIRST — a waiter
         // continuation resumed on this same clock edge reads the

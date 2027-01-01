@@ -1261,13 +1261,6 @@ impl Simulator {
     }
 
     pub(super) fn class_of_var(&self, vname: &str) -> Option<String> {
-        // A class name IS its own class — `ClassName::static_prop` writes
-        // and reads route here with vname = the class name. Without this,
-        // `container::the_obj = new` fails to find the static cell and the
-        // write is silently lost.
-        if self.module.classes.contains_key(vname) {
-            return Some(vname.to_string());
-        }
         // Frame-local overlay first (see local_type_stack): the innermost
         // live frame's declaration wins over the shared global map.
         if let Some(c) = self.local_class_type_of(vname) {
@@ -1280,6 +1273,13 @@ impl Simulator {
                     return Some(c);
                 }
             }
+        }
+        // A class name IS its own class — `ClassName::static_prop` writes
+        // and reads route here with vname = the class name. Without this,
+        // `container::the_obj = new` fails to find the static cell and the
+        // write is silently lost.
+        if self.module.classes.contains_key(vname) {
+            return Some(vname.to_string());
         }
         // §23.9 / §6.21: a non-class formal or local of the active routine
         // (unless typed via an unresolved class type parameter resolved below)
@@ -2512,6 +2512,31 @@ impl Simulator {
         &self,
         arg: &Expression,
     ) -> Option<super::elaborate::TypeQueryDims> {
+        let (dt, mut udims) = self.operand_path_decl(arg)?;
+        if let DataType::TypeReference { name, .. } = &dt
+            && self.module.classes.contains_key(&name.name.name)
+        {
+            return None;
+        }
+        let inner = super::elaborate::type_query_dims_of(
+            &dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+            Some(&self.module.typedef_types),
+        );
+        let unpacked = udims.len();
+        udims.extend(inner.dims);
+        Some(super::elaborate::TypeQueryDims {
+            dims: udims,
+            unpacked,
+            whole: inner.whole,
+            is_string: inner.is_string,
+        })
+    }
+
+    /// §11.6: walk a plain path using declarations only, even when
+    /// an intermediate class handle is null.
+    pub(super) fn operand_path_decl(&self, arg: &Expression) -> Option<(DataType, Vec<(i64, i64)>)> {
         fn path<'e>(e: &'e Expression, out: &mut Vec<&'e str>) -> Option<()> {
             match &e.kind {
                 ExprKind::Ident(h) => {
@@ -2554,25 +2579,7 @@ impl Simulator {
             }
             (dt, udims) = self.member_decl_type(&dt, seg)?;
         }
-        if let DataType::TypeReference { name, .. } = &dt
-            && self.module.classes.contains_key(&name.name.name)
-        {
-            return None;
-        }
-        let inner = super::elaborate::type_query_dims_of(
-            &dt,
-            Some(&self.module.parameters),
-            Some(&self.module.typedefs),
-            Some(&self.module.typedef_types),
-        );
-        let unpacked = udims.len();
-        udims.extend(inner.dims);
-        Some(super::elaborate::TypeQueryDims {
-            dims: udims,
-            unpacked,
-            whole: inner.whole,
-            is_string: inner.is_string,
-        })
+        Some((dt, udims))
     }
 
     /// §7.4.5, §20.7 (#1805): walk the declared types of an array-query operand

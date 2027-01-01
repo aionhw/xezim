@@ -76,7 +76,16 @@ impl<'a> BytecodeCompiler<'a> {
         // resolves first, and a fallback in the body carries the ones it
         // names; a local that fails to bind fails the inline. The caller's
         // process locals are not visible in it either.
+        // §26.3: a package subroutine's body cannot name a design signal, so
+        // its local hides none and needs no shadow frame.
+        let pkg_free_fn = self.free_function_mode
+            && self
+                .method_class
+                .as_deref()
+                .and_then(|c| c.strip_prefix("__free_fn__"))
+                .is_some_and(|p| !p.is_empty());
         if self.inlining_stack.is_empty()
+            && !pkg_free_fn
             && !self.register_constructor(stmt)
             && !(self.method_mode
                 && matches!(
@@ -1045,6 +1054,35 @@ impl<'a> BytecodeCompiler<'a> {
                     self.method_ret_jumps.push(j);
                     return true;
                 }
+                // §13.4.1: an unpacked-struct result is returned in its leaves;
+                // a call returning one inlines once over the members.
+                if !self.method_result_leaves.is_empty() {
+                    if let Some(e) = e {
+                        let ExprKind::Call(call) = &e.kind else {
+                            self.bail("Return_struct_shape");
+                            return false;
+                        };
+                        let leaves: Vec<(String, String, LocalKind)> = self
+                            .method_result_leaves
+                            .iter()
+                            .map(|(k, kind)| {
+                                let m = k.split_once('.').map_or(k.as_str(), |(_, m)| m);
+                                (
+                                    m.to_string(),
+                                    crate::compiler::struct_formal_leaves::leaf_local_name(k),
+                                    *kind,
+                                )
+                            })
+                            .collect();
+                        if !self.compile_struct_call_into(&call.func, &call.args, &leaves) {
+                            return false;
+                        }
+                    }
+                    let j = self.insns.len();
+                    self.emit(Insn::Jump(0));
+                    self.method_ret_jumps.push(j);
+                    return true;
+                }
                 if let Some(e) = e {
                     let Some(rv) = self.method_return_val_reg else {
                         self.bail("Return_value_in_void");
@@ -1254,6 +1292,15 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_fallback(stmt)
             }
             StatementKind::BlockingAssign { lvalue, rvalue } => {
+                // §7.4, §7.5.1: an element store or `new[n]` of a frame array.
+                if let Some(done) = self.compile_frame_array_assign(lvalue, rvalue) {
+                    return done;
+                }
+                // §7.2: a whole unpacked-struct variable kept in leaf locals,
+                // assigned from a call returning that struct.
+                if let Some(done) = self.compile_struct_var_assign(lvalue, rvalue) {
+                    return done;
+                }
                 // §25.9: the interpreter binds a virtual interface; a compiled
                 // store would only copy the instance name's signal value.
                 if self.names_virtual_interface(lvalue) {
@@ -2209,6 +2256,7 @@ impl<'a> BytecodeCompiler<'a> {
                 let mut cells: Vec<(String, RegId)> = Vec::new();
                 let saved_locals = self.local_var_regs.clone();
                 let saved_decl_locals = self.decl_local_regs.clone();
+                let saved_frame_arrays = self.frame_array_vars.clone();
                 // A block's declarations re-type their names only inside it.
                 let saved_reals = self.local_var_is_real.clone();
                 let saved_strings = self.local_var_is_string.clone();
@@ -2321,6 +2369,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.m_labels.truncate(m_depth);
                 self.local_var_regs = saved_locals;
                 self.decl_local_regs = saved_decl_locals;
+                self.frame_array_vars = saved_frame_arrays;
                 self.local_var_is_real = saved_reals;
                 self.local_var_is_string = saved_strings;
                 ok
@@ -2353,6 +2402,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // bare `q.pop_front();` form fell through to the AST fallback
                 // and worked, which is exactly how the difference hid. Peel
                 // the wrappers so the inner expression's own arm decides.
+                // §6.24.2: a discarded function result still uses the silent
+                // function form of $cast, unlike the bare task statement.
+                let discarded = matches!(e.kind, ExprKind::Paren(_));
                 let mut e = e;
                 while let ExprKind::Paren(inner) = &e.kind {
                     e = inner;
@@ -2679,7 +2731,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // runtime error, unlike the silent function form). Same
                     // insn as the expression form, `stmt_form` set.
                     ExprKind::SystemCall(bx_system_call1) if bx_system_call1.name == "$cast" && self.method_mode => {let (_name, args) = (&bx_system_call1.name, &bx_system_call1.args);
-                        if self.compile_cast_call(args, 0, true).is_some() {
+                        if self.compile_cast_call(args, 0, !discarded).is_some() {
                             return true;
                         }
                         self.bail("Expr_cast_stmt");
@@ -4181,7 +4233,7 @@ impl<'a> BytecodeCompiler<'a> {
                 dims.push((w as i64 - 1, 0));
             }
         } else if let Some(ref k) = key_opt
-            && let Some(pdims) = self.packed_full_dims.and_then(|m| m.get(k.as_str()))
+            && let Some(pdims) = self.packed_full_dims_for(h).and_then(|m| m.get(k.as_str()))
         {
             dims.extend_from_slice(pdims);
         }

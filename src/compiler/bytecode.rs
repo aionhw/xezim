@@ -15,6 +15,8 @@ mod expressions;
 mod vif;
 mod struct_cells;
 mod fallbacks;
+mod frame_arrays;
+pub(crate) use frame_arrays::FrameArrayVar;
 mod inlining;
 mod locals;
 pub(super) use locals::stmt_children;
@@ -289,6 +291,9 @@ static FUSED_COPY_FWD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// two-state lowering's copy).
 const FOLD_STORES_PERSISTED: u32 = 1;
 const FOLD_STORES_LOWERING: u32 = 6;
+/// Every store fold, and a changed sign or width of a constant (8), for code
+/// that is only looked at and never runs (`BytecodeCompiler::stored_bits`).
+const FOLD_FOR_ANALYSIS: u32 = 15;
 
 /// Static count of `ClearSigned` insns deleted because the register provably
 /// held an unsigned value already (see `elide_provably_unsigned_scrubs`).
@@ -386,6 +391,18 @@ pub struct CompiledBlock {
 pub(super) struct PreboundCompiledMethod {
     /// (formal name, seed width); width 0 = keep the caller's width.
     pub formals: Vec<(String, u32)>,
+    /// §13.5: the unpacked array formals of a free function the body keeps
+    /// in frame arrays, as (port index, direction); frame-array slot `k`
+    /// holds the `k`-th.
+    pub frame_array_formals: std::rc::Rc<Vec<(usize, crate::ast::types::PortDirection)>>,
+    /// §7.2, §13.4.1: the body rewritten over leaf locals for unpacked-struct
+    /// locals and result (`struct_results.rs`), when it has any.
+    #[serde(skip)]
+    pub struct_body: Option<std::rc::Rc<super::simulator::struct_results::StructBodyPlan>>,
+    /// §13.5.2: indices into `frame_leaves` of the leaves of output, inout
+    /// and ref struct formals, written back to the frame at exit.
+    #[serde(default)]
+    pub writeback_leaves: std::rc::Rc<Vec<usize>>,
     /// Seed widths only — the block-cache key component; `Rc` so a call
     /// clones a refcount instead of rebuilding the `Vec`.
     pub formal_widths: std::rc::Rc<Vec<u32>>,
@@ -509,6 +526,28 @@ pub struct CompiledMethodEntry {
     /// recorded on entry (needed only when `$cast` or an AST fallback runs).
     #[serde(default = "default_true")]
     pub needs_decl_meta: bool,
+    /// §6.21, §7.4, §7.5: the shape of each frame-array slot the block
+    /// uses (`frame_array_shapes`); empty for a block that uses none.
+    #[serde(default)]
+    pub frame_arrays: Vec<Option<FrameArrayShape>>,
+}
+
+/// The shape of each frame-array slot `block` operates on, by slot.
+pub(crate) fn frame_array_shapes(block: &CompiledBlock) -> Vec<Option<FrameArrayShape>> {
+    let mut out: Vec<Option<FrameArrayShape>> = Vec::new();
+    for insn in &block.instructions {
+        if let Insn::FrameArray(op) = insn {
+            let s = op.shape();
+            let k = s.slot as usize;
+            if out.len() <= k {
+                out.resize(k + 1, None);
+            }
+            if out[k].is_none() {
+                out[k] = Some(s.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Result of probing / populating the compiled-class-method cache for a
@@ -627,8 +666,11 @@ struct FormalMember {
     /// (`logic [3:0][4:0] sh`), outermost first: a select on it picks an
     /// element (`compile_formal_member_elem`), not a bit.
     elems: Option<Box<[(i64, i64)]>>,
-    /// The struct is 2-state: an out-of-range element reads 0, not x.
+    /// The member is 2-state: an out-of-range element reads 0, not x.
     two_state: bool,
+    /// §7.2.1: a 2-state member of a 4-state struct: its bits in the formal's
+    /// register can hold x or z, which a read turns into 0.
+    drop_xz: bool,
 }
 
 /// Where the bits of a formal's struct member are: in the struct formal's
@@ -1267,6 +1309,12 @@ pub struct BytecodeCompiler<'a> {
     /// interpreted fragment would stop the entry re-firing. Off by default;
     /// enabled only at the edge-block compile site.
     allow_expr_fallback: bool,
+    /// §6.6.1: some continuous assignments of the design drive the same bits
+    /// and are not resolved into one driver, so the one that runs last wins
+    /// (`Simulator::count_unresolved_drivers`). The order depends on what is
+    /// compiled. The lowerings that read this field then decline, and the
+    /// design keeps the order, and so the values, that it has without them.
+    unresolved_drivers: bool,
     /// Compiling a process loop (`try_exec_process_loop_bytecode`), the one
     /// site that takes the forms gated on it; methods, comb and edge blocks
     /// keep their own rules.
@@ -1379,6 +1427,24 @@ pub struct BytecodeCompiler<'a> {
     /// bank — the registers have no runtime indexing — so any dynamic access
     /// fails the enclosing compile, which rolls back to the AST path.
     local_array_regs: HashMap<String, LocalArrayBank>,
+    /// §6.21, §7.4, §7.5, §13.5: the frame arrays of a compiled free
+    /// function (`frame_arrays.rs`), by name: its dynamic and
+    /// two-dimensional array locals and the array formals the plan admits.
+    frame_array_vars: HashMap<String, FrameArrayVar>,
+    /// Frame-array slots handed out so far.
+    frame_array_slots: u16,
+    /// Every name a frame array took in this body, nested blocks included.
+    frame_array_names: HashSet<String>,
+    /// Set by the free-function planner: array locals may become frame
+    /// arrays, and these formals are frame arrays.
+    pub allow_frame_arrays: bool,
+    pub frame_array_formals: Vec<String>,
+    /// §13.4.1: the leaves (`<fn>.<member>`) and kinds of an unpacked-struct
+    /// result, held in registers after the frame leaves (`struct_results.rs`).
+    pub method_result_leaves: Vec<(String, LocalKind)>,
+    /// §7.2: the unpacked-struct variables of the body by name, as
+    /// (member, leaf local, kind) in member order.
+    pub struct_leaf_vars: Vec<(String, Vec<(String, String, LocalKind)>)>,
     /// class-perf row 3: bare names of LOCAL queue / dynamic-array
     /// declarations compiled in this method body (delegated to the
     /// interpreter via a StmtFallback of the declaration, so the per-call
@@ -1709,6 +1775,7 @@ impl<'a> BytecodeCompiler<'a> {
             reg_var_loop_depth: 0,
             loop_index_bounds: HashMap::default(),
             allow_expr_fallback: false,
+            unresolved_drivers: false,
             process_loop: false,
             urandom_rhs: 0,
             tasks: None,
@@ -1747,6 +1814,13 @@ impl<'a> BytecodeCompiler<'a> {
             local_const_vars: HashMap::default(),
             local_const_kinds: HashMap::default(),
             local_array_regs: HashMap::default(),
+            frame_array_vars: HashMap::default(),
+            frame_array_slots: 0,
+            frame_array_names: HashSet::default(),
+            allow_frame_arrays: false,
+            frame_array_formals: Vec::new(),
+            method_result_leaves: Vec::new(),
+            struct_leaf_vars: Vec::new(),
             local_coll_names: HashSet::default(),
             local_coll_strings: HashSet::default(),
             local_coll_elems: HashMap::default(),
@@ -1789,6 +1863,23 @@ impl<'a> BytecodeCompiler<'a> {
             events: None,
             packed_struct_layouts: None,
         }
+    }
+
+    /// Bind `name` to a fresh register that the caller fills before the
+    /// program runs: an input of `width` bits, signed or not, read like a
+    /// local variable.
+    pub fn bind_input(&mut self, name: &str, width: u32, signed: bool) -> RegId {
+        let reg = self.alloc_reg();
+        self.local_var_regs.insert(name.to_string(), (reg, width));
+        self.local_kinds.insert(
+            reg,
+            LocalKind::Int {
+                width,
+                signed,
+                two_state: false,
+            },
+        );
+        reg
     }
 
     /// Make the active process's innermost frame visible to a compiled,
@@ -2086,6 +2177,11 @@ impl<'a> BytecodeCompiler<'a> {
         self.allow_expr_fallback = allow;
     }
 
+    /// See `unresolved_drivers`.
+    pub fn set_unresolved_drivers(&mut self, on: bool) {
+        self.unresolved_drivers = on;
+    }
+
     /// See `process_loop`.
     pub fn set_process_loop(&mut self, on: bool) {
         self.process_loop = on;
@@ -2274,12 +2370,15 @@ impl<'a> BytecodeCompiler<'a> {
     /// §7.4.1 physical bit position of a declared label: a descending range
     /// counts up from its low bound, an ascending one mirrors. Selects on
     /// such bases used to go to the AST interpreter for want of this map.
+    /// The difference may wrap for a label at the end of the 64-bit range. It
+    /// is outside the declared range then too: the positions in the range are
+    /// those of its own labels.
     fn label_to_phys(dim: (i64, i64), label: i64) -> i64 {
         let (lo_b, hi_b) = (dim.0.min(dim.1), dim.0.max(dim.1));
         if dim.0 >= dim.1 {
-            label - lo_b
+            label.wrapping_sub(lo_b)
         } else {
-            hi_b - label
+            hi_b.wrapping_sub(label)
         }
     }
 

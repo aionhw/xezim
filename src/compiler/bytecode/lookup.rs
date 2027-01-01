@@ -574,7 +574,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// Whether `name` is a formal, a local or a loop variable of the code
     /// being compiled, or a property of its class. The body of an inlined call
     /// has formals and locals of its own; the other tables are its caller's.
-    fn frame_hides(&self, name: &str) -> bool {
+    pub(super) fn frame_hides(&self, name: &str) -> bool {
         self.local_var_regs.contains_key(name)
             || self.local_var_array.contains_key(name)
             || self.local_array_regs.contains_key(name)
