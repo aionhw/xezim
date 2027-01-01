@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Reading a class-handle or chandle element of a
+  fixed unpacked array at an invalid index now returns `null`
+  (IEEE 1800 §7.4.6, Table 7-1) instead of `x`, so `ca[9] == null`
+  is true for a module-scope `C ca[4]`.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

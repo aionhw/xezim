@@ -3982,7 +3982,9 @@ impl Simulator {
                             }
                         }
                         // §7.4.6: out of range or x/z reads the element default.
-                        return Value::new(32);
+                        return self
+                            .coll_missing_elem_value(&src)
+                            .unwrap_or_else(|| Value::new(32));
                     }
                 }
                 // §8.25: class constant arrays precede packed-property probes.
@@ -5311,6 +5313,9 @@ impl Simulator {
                             // §11.5.1: an x/z index reads an all-x element,
                             // sized from the array's element width.
                             let Some(i) = self.eval_expr(index).to_index() else {
+                                if let Some(v) = self.coll_missing_elem_value(base.as_ref()) {
+                                    return v;
+                                }
                                 let ew = self.array_bounds_opt(base.as_ref())
                                     .map(|a| a.2)
                                     .or_else(|| self.assoc_elem_width(base.as_ref()))
@@ -5327,9 +5332,13 @@ impl Simulator {
                                 }
                             }
                             // §7.4.6: a declared array with no such element
-                            // is an out-of-range read: x at the element
-                            // width (the bit-select fallback below made it
-                            // a 1-bit x that a store zero-extended).
+                            // is an out-of-range read of the element
+                            // type's default (Table 7-1; the bit-select
+                            // fallback below made it a 1-bit x that a
+                            // store zero-extended).
+                            if let Some(v) = self.coll_missing_elem_value(base.as_ref()) {
+                                return v;
+                            }
                             if let Some(ew) = self.array_bounds_opt(base.as_ref()).map(|a| a.2) {
                                 return Value::new(ew.max(1));
                             }

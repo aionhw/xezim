@@ -326,10 +326,33 @@ impl Simulator {
     /// not exist yields the element type's default — null for a class
     /// handle, otherwise as `assoc_missing_elem_value`.
     pub(super) fn coll_missing_elem_value(&self, name: &str) -> Option<Value> {
-        if self.coll_elem_is_class_handle(name) {
+        if self.coll_elem_is_class_handle(name) || self.coll_elem_is_chandle(name) {
             return Some(Value::zero(32));
         }
         self.assoc_missing_elem_value(name)
+    }
+
+    /// §7.4.6, Table 7-1: whether the elements of `name` are chandles,
+    /// whose invalid-index read is `null` like a class handle's.
+    pub(super) fn coll_elem_is_chandle(&self, name: &str) -> bool {
+        use crate::ast::types::{DataType, SimpleType};
+        let leaf = name.rsplit('.').next().unwrap_or(name);
+        let root = name.split('[').next().unwrap_or(name);
+        let dt = self
+            .module
+            .var_decl_types
+            .get(name)
+            .or_else(|| self.module.var_decl_types.get(leaf))
+            .or_else(|| self.module.var_decl_types.get(root));
+        dt.is_some_and(|d| {
+            matches!(
+                super::elaborate::resolve_typedef_chain(d, &self.module.typedef_types),
+                DataType::Simple {
+                    kind: SimpleType::Chandle,
+                    ..
+                }
+            )
+        })
     }
 
     /// §7.8.6: the value a read of a NONEXISTENT associative-array element

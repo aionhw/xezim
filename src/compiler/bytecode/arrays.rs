@@ -29,6 +29,7 @@ impl<'a> BytecodeCompiler<'a> {
             let elem_w = self.arrays.get(&name).map_or(0, |&(_, _, w)| w);
             let elem_signed = self.array_elem_signed(&name, first_id);
             let elem_two_state = self.array_elem_two_state(&name, first_id);
+            let elem_null_default = self.array_elem_null_default(&name);
             return Some(Box::new(ArrayOperand::Dense {
                 name,
                 first_id,
@@ -37,6 +38,7 @@ impl<'a> BytecodeCompiler<'a> {
                 elem_w,
                 elem_signed,
                 elem_two_state,
+                elem_null_default,
             }));
         }
         let lo = self.arrays.get(&name).map_or(0, |&(lo, _, _)| lo);
@@ -879,6 +881,7 @@ impl<'a> BytecodeCompiler<'a> {
         ));
         self.insns[br] = Insn::BranchIfFalse(ok, oob);
         let elem_two_state = self.array_elem_two_state(&key, first_id);
+        let elem_null_default = self.array_elem_null_default(&key);
         Some((
             Box::new(ArrayOperand::Dense {
                 name: key,
@@ -888,6 +891,7 @@ impl<'a> BytecodeCompiler<'a> {
                 elem_w,
                 elem_signed,
                 elem_two_state,
+                elem_null_default,
             }),
             flat,
         ))
@@ -949,6 +953,44 @@ impl<'a> BytecodeCompiler<'a> {
                     && crate::compiler::elaborate::is_type_two_state(dt)
             }
         })
+    }
+
+    /// §7.4.6, Table 7-1: whether the elements of the unpacked array
+    /// `name` read `null` at an invalid index — a class handle (also
+    /// through a typedef, and an interface class), a chandle or a virtual
+    /// interface — rather than the `'X` a 4-state integral element reads.
+    /// The dense element load's miss arm keys on this; without it
+    /// `ca[9] == null` for a module-scope `C ca[4]` was `x`, not true.
+    pub(super) fn array_elem_null_default(&self, name: &str) -> bool {
+        use crate::ast::types::{DataType, SimpleType};
+        let Some(types) = self.var_decl_types else {
+            return false;
+        };
+        let dt = types.get(name).or_else(|| {
+            let mut b = name;
+            while let Some(p) = b.rfind('[') {
+                b = &b[..p];
+                if let Some(dt) = types.get(b) {
+                    return Some(dt);
+                }
+            }
+            None
+        });
+        let Some(dt) = dt else {
+            return false;
+        };
+        let scope = name.rsplit_once('.').map(|(scope, _)| scope);
+        match self.resolved_decl_type(dt, scope) {
+            DataType::Simple {
+                kind: SimpleType::Chandle,
+                ..
+            } => true,
+            DataType::Interface { .. } => true,
+            DataType::TypeReference { name, .. } => self
+                .classes
+                .is_some_and(|classes| classes.contains_key(&name.qualified())),
+            _ => false,
+        }
     }
 
     /// Resolve a fully-indexed 2D/ND unpacked-array element whose indices are
