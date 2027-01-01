@@ -7337,7 +7337,38 @@ impl Simulator {
                                 // the per-element repair can dead-end (e.g. an
                                 // ascending cross-element chain that exhausts
                                 // its headroom); a fresh seed usually escapes.
-                                let sat = self.inline_constraints_satisfied(constraints);
+                                // §18.3: the solver shall not assign a value
+                                // outside an enum variable's named constant
+                                // set. The repair passes above treat a target
+                                // as a plain integral, so `e == 2` on an enum
+                                // {A=0, B=1} "satisfies" the constraint with a
+                                // non-member; reject such an assignment here
+                                // and let the joint solver (which carries the
+                                // enum domain) decide feasibility instead.
+                                let enum_ok = targets.iter().all(|(name, lv)| {
+                                    if self.array_operand_name(lv).is_some() {
+                                        return true;
+                                    }
+                                    match self
+                                        .declared_enum_members(name)
+                                        .filter(|m| !m.is_empty())
+                                    {
+                                        Some(members) => {
+                                            let cur = self.eval_expr(lv);
+                                            let mask = if cur.width >= 64 {
+                                                u64::MAX
+                                            } else {
+                                                (1u64 << cur.width.max(1)) - 1
+                                            };
+                                            cur.to_u64().is_some_and(|v| {
+                                                members.iter().any(|m| m.1 & mask == v & mask)
+                                            })
+                                        }
+                                        None => true,
+                                    }
+                                });
+                                let sat = enum_ok
+                                    && self.inline_constraints_satisfied(constraints);
                                 if sat {
                                     satisfied = true;
                                     break;

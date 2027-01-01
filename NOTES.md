@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness.** `std::randomize` on an enum variable with an inline
+  constraint now respects the enum's named values (§18.3): a constraint
+  that only a non-member value satisfies returns 0 and leaves the
+  variable unchanged, instead of assigning the out-of-range value.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together
