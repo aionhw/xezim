@@ -1986,7 +1986,7 @@ impl Simulator {
         let mut seen: HashSet<String> = HashSet::default();
         for c in &chain {
             if let Some(k) = self.module.classes.get(c) {
-                for p in &k.property_order {
+                for p in k.property_order.iter() {
                     if seen.insert(p.clone()) {
                         let is_str = k.string_properties.contains(p)
                             || self.class_prop_typedef_is_string(k, p)

@@ -78,7 +78,7 @@ impl Simulator {
                 }
             }
             for (cn, cd) in &self.module.classes {
-                for (n, dt) in &cd.typedef_targets {
+                for (n, dt) in cd.typedef_targets.iter() {
                     if self.class_dt_is_event(cn, dt) {
                         add(n);
                     }
@@ -222,7 +222,7 @@ impl Simulator {
             self.event_param_classes.insert(leaf.name.clone());
         }
         for cd in chain {
-            for (p, dt) in &cd.property_types {
+            for (p, dt) in cd.property_types.iter() {
                 if let Some(tp) = self.class_dt_type_param(&cd.name, dt)
                     && self
                         .obj_type_param(handle, &cd.name, tp)

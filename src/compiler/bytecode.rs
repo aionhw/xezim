@@ -149,6 +149,10 @@ pub(crate) struct MethodAdmission {
     pub struct_parameters: HashSet<(String, String)>,
     pub struct_shapes: HashMap<String, HashMap<String, StructShape>>,
     pub instance_struct_cell_widths: HashMap<String, HashMap<String, (u32, bool)>>,
+    /// §7.4.1: element width (> 1) of each multi-dimensional packed-vector
+    /// instance field per declared class, for element reads/writes through a
+    /// handle (`h.m[i]`).
+    pub instance_indexed_fields: HashMap<String, HashMap<String, u32>>,
     /// Precomputed `ClassLayout` slot index per `(declared_class, field_name)`
     /// for O(1) hinted `LoadClassMember` / `StoreClassMember`.
     pub instance_field_slots: HashMap<String, HashMap<String, u16>>,
@@ -1112,6 +1116,7 @@ pub struct BytecodeCompiler<'a> {
     pub(crate) class_foreach_bounds: HashMap<String, Vec<(i64, i64)>>,
     pub(crate) vif_registers: HashMap<String, String>,
     pub(crate) vif_functions: Option<&'a HashMap<String, FunctionDeclaration>>,
+    pub(crate) clocking_blocks: Option<&'a HashMap<String, crate::ast::decl::ClockingDeclaration>>,
     /// Struct-valued type arguments belong to this receiver specialization,
     /// never to the design-wide admission cache (§8.25).
     pub(crate) bound_struct_formals: HashMap<(String, String), HashSet<usize>>,
@@ -1734,6 +1739,7 @@ impl<'a> BytecodeCompiler<'a> {
             class_foreach_bounds: HashMap::default(),
             vif_registers: Default::default(),
             vif_functions: None,
+            clocking_blocks: None,
             bound_struct_formals: HashMap::default(),
             method_admission: None,
             this_field_widths: HashMap::default(),

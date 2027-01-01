@@ -694,12 +694,17 @@ impl Simulator {
         leaf: &super::elaborate::ElaboratedClass,
         b: String,
     ) -> String {
-        if !(b.contains('#') && b.contains("::")) || leaf.param_order.is_empty() {
+        let is_scoped = b.contains('#') && b.contains("::");
+        let is_vec = b.contains('[') && b.contains(']');
+        if !is_scoped && !is_vec {
+            return b;
+        }
+        if is_scoped && leaf.param_order.is_empty() {
             return b;
         }
         let mut out = b.clone();
         for (name, v) in self.instance_value_params(handle) {
-            if v.has_xz() || v.is_real || !leaf.param_order.contains(&name) {
+            if v.has_xz() || v.is_real || (is_scoped && !leaf.param_order.contains(&name)) {
                 continue;
             }
             let Some(n) = v.to_i64() else {
@@ -710,7 +715,11 @@ impl Simulator {
         if out == b {
             return b;
         }
-        self.fold_scoped_type_text(&out, &[]).unwrap_or(out)
+        if is_scoped {
+            self.fold_scoped_type_text(&out, &[]).unwrap_or(out)
+        } else {
+            self.fold_vector_frag_ranges(&out).unwrap_or(out)
+        }
     }
 
     /// The CONCRETE type name a property's declared type denotes on this
@@ -1343,10 +1352,38 @@ impl Simulator {
             ExprKind::MemberAccess(bx_member_access3) => {let (recv, member) = (&bx_member_access3.expr, &bx_member_access3.member);
                 // Ident/This receivers are re-evaluated (side-effect-free) to
                 // find the instance; a CALL receiver is resolved statically
-                // from its declared return type below.
+                // from its declared return type below. A Specialization
+                // receiver (a static class name like `std::weak_reference#(T)`
+                // used for a builtin static method call) is accepted only when
+                // it names a builtin container.
+                let spec_container = || -> Option<&'static str> {
+                    let ExprKind::Specialization(bx_spec) = &recv.kind else {
+                        return None;
+                    };
+                    let tn: String = match &bx_spec.base.kind {
+                        ExprKind::Ident(h) => h
+                            .path
+                            .iter()
+                            .map(|s| s.name.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::"),
+                        ExprKind::MemberAccess(bx_ma) => match &bx_ma.expr.kind {
+                            ExprKind::Ident(h) if h.path.len() == 1 => format!(
+                                "{}::{}",
+                                h.path[0].name.name, bx_ma.member.name
+                            ),
+                            _ => bx_ma.member.name.to_string(),
+                        },
+                        _ => String::new(),
+                    };
+                    self.builtin_container_kind(&tn)
+                };
                 if !matches!(
                     &recv.kind,
                     ExprKind::Ident(_) | ExprKind::This | ExprKind::Call(_)
+                ) && !matches!(
+                    &recv.kind,
+                    ExprKind::Specialization(_) if spec_container().is_some()
                 ) {
                     return None;
                 }
@@ -1405,6 +1442,81 @@ impl Simulator {
                     )
                 {
                     return Some(Self::scoped_type_ref("process::state"));
+                }
+                // §8.30.5: `weak_reference#(T)::get_id` (also through a
+                // typedef alias such as `base_ref::get_id`) is a BUILTIN
+                // returning `longint`. Report that declared return type so
+                // `$typename(...::get_id(...))` renders "longint" rather
+                // than the generic "logic" fallback. Detection mirrors the
+                // dispatch at `class_members.rs` (builtin container kind).
+                if method_name == "get_id"
+                    && let Some(dt) = self.receiver_decl_type(&recv, 0).map(|(d, _)| d)
+                {
+                    let tn = match &dt {
+                        DataType::TypeReference { name, .. } => {
+                            let mut tn = name.name.name.clone();
+                            for s in name.scopes.iter().rev() {
+                                tn = format!("{}::{tn}", s.name.name);
+                            }
+                            tn
+                        }
+                        _ => String::new(),
+                    };
+                    if self.builtin_container_kind(&tn) == Some("weak_reference") {
+                        return Some(DataType::IntegerAtom {
+                            kind: crate::ast::types::IntegerAtomType::LongInt,
+                            signing: Some(crate::ast::types::Signing::Signed),
+                            span: recv.span,
+                        });
+                    }
+                }
+                // §8.30.5: the receiver may be the class/tag name itself
+                // (`std::weak_reference#(T)::get_id(...)`), a typedef alias
+                // of it (`base_ref::get_id(...)`) or a `weak_reference`-typed
+                // variable — none of which `receiver_decl_type` resolves to
+                // the builtin consistently; `receiver_decl_type` is `None`
+                // for a bare typedef/type name with no runtime storage, so
+                // ALSO test the receiver name directly.
+                if method_name == "get_id" {
+                    let recv_tn: String = match &recv.kind {
+                        ExprKind::Ident(h) => h
+                            .path
+                            .iter()
+                            .map(|s| s.name.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::"),
+                        ExprKind::Specialization(bx_spec) => match &bx_spec.base.kind {
+                            ExprKind::Ident(h) => h
+                                .path
+                                .iter()
+                                .map(|s| s.name.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join("::"),
+                            ExprKind::MemberAccess(bx_ma) => match &bx_ma.expr.kind {
+                                ExprKind::Ident(h) if h.path.len() == 1 => {
+                                    format!("{}::{}", h.path[0].name.name, bx_ma.member.name)
+                                }
+                                _ => bx_ma.member.name.to_string(),
+                            },
+                            _ => String::new(),
+                        },
+                        ExprKind::MemberAccess(bx_ma) => match &bx_ma.expr.kind {
+                            ExprKind::Ident(h) if h.path.len() == 1 => {
+                                format!("{}::{}", h.path[0].name.name, bx_ma.member.name)
+                            }
+                            _ => bx_ma.member.name.to_string(),
+                        },
+                        _ => String::new(),
+                    };
+                    // `builtin_container_kind` follows typedef chains, so a
+                    // typedef alias (`base_ref`) resolves here too.
+                    if self.builtin_container_kind(&recv_tn) == Some("weak_reference") {
+                        return Some(DataType::IntegerAtom {
+                            kind: crate::ast::types::IntegerAtomType::LongInt,
+                            signing: Some(crate::ast::types::Signing::Signed),
+                            span: recv.span,
+                        });
+                    }
                 }
                 if let ExprKind::Ident(h) = &recv.kind
                     && h.path.len() == 1
@@ -4112,14 +4224,16 @@ impl Simulator {
             if k + 1 >= pending.len() {
                 break; // nothing may hang below the base
             }
-            let mut bh = h.clone();
-            bh.path.truncate(k + 1);
-            if let Some(seg) = bh.path.last_mut() {
-                seg.selects.clear();
-            }
-            bh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
-            bh.cached_resolved_name = crate::ast::cache::NameCache::new();
-            let base = Expression::new(ExprKind::Ident(Box::new(*bh)), cur.span);
+            let bh = Self::member_prefix_hier(
+                h,
+                k,
+                |idx| match pending.get(idx) {
+                    Some(PendingSel::Member(m)) => Some((*m).to_string()),
+                    _ => None,
+                },
+                cur.span,
+            );
+            let base = Expression::new(ExprKind::Ident(Box::new(bh)), cur.span);
             let Some((handle, prop)) = self.class_prop_receiver(&base) else {
                 continue;
             };
@@ -4135,6 +4249,37 @@ impl Simulator {
         // nothing) and walk.
         let steps = self.pending_select_steps(&pending)?;
         self.class_member_select_split(h, cur.span, &steps)
+    }
+
+    /// Build a hierarchical prefix identifier up to segment `k` (inclusive),
+    /// appending any trailing `MemberAccess` segments that were peeled into
+    /// `pending`/`steps` beyond `h.path.len()`.
+    fn member_prefix_hier(
+        h: &crate::ast::expr::HierarchicalIdentifier,
+        k: usize,
+        member_name_at: impl Fn(usize) -> Option<String>,
+        span: crate::ast::Span,
+    ) -> crate::ast::expr::HierarchicalIdentifier {
+        let mut bh = h.clone();
+        if k < bh.path.len() {
+            bh.path.truncate(k + 1);
+            if let Some(seg) = bh.path.last_mut() {
+                seg.selects.clear();
+            }
+        } else {
+            for idx in bh.path.len()..=k {
+                if let Some(name) = member_name_at(idx) {
+                    bh.path.push(crate::ast::expr::HierPathSegment {
+                        name: crate::ast::Identifier { name, span },
+                        selects: Vec::new(),
+                        scoped: false,
+                    });
+                }
+            }
+        }
+        bh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+        bh.cached_resolved_name = crate::ast::cache::NameCache::new();
+        bh
     }
 
     /// The root-first `pending` steps with every select evaluated (§11.5.1:
@@ -4193,13 +4338,15 @@ impl Simulator {
             if k + 1 >= steps.len() {
                 break; // nothing may hang below the base
             }
-            let mut bh = h.clone();
-            bh.path.truncate(k + 1);
-            if let Some(seg) = bh.path.last_mut() {
-                seg.selects.clear();
-            }
-            bh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
-            bh.cached_resolved_name = crate::ast::cache::NameCache::new();
+            let bh = Self::member_prefix_hier(
+                h,
+                k,
+                |idx| match steps.get(idx) {
+                    Some(MemberSel::Member(m)) => Some(m.clone()),
+                    _ => None,
+                },
+                span,
+            );
             let base = Expression::new(ExprKind::Ident(Box::new(bh)), span);
             let Some((handle, prop)) = self.class_prop_receiver(&base) else {
                 continue;
@@ -4554,7 +4701,8 @@ impl Simulator {
                     // Leaf: the remaining selects address packed slots / a
                     // bit range of the member's slice.
                     let (o, sw) = self.packed_array_slice(dt, params, w, &rest[i + 1..])?;
-                    let two_state = self.mixed_member_two_state(root, dt);
+                    let two_state = self.class_prop_two_state(handle, prop)
+                        || self.mixed_member_two_state(root, dt);
                     // §7.2.1, §11.5.1: the whole member keeps its declared
                     // signedness; a select of it is unsigned.
                     let signed = i + 1 == rest.len()
@@ -6436,6 +6584,23 @@ impl Simulator {
         prop: &str,
     ) -> Option<(u32, u32, i64, i64)> {
         let inst = self.heap.get(handle)?.as_ref()?;
+        self.class_prop_packed_shape_inner(&inst.class_name, Some(inst), prop)
+    }
+
+    pub(super) fn class_prop_packed_shape_for_class(
+        &self,
+        class_name: &str,
+        prop: &str,
+    ) -> Option<(u32, u32, i64, i64)> {
+        self.class_prop_packed_shape_inner(class_name, None, prop)
+    }
+
+    fn class_prop_packed_shape_inner(
+        &self,
+        class_name: &str,
+        inst: Option<&ClassInstance>,
+        prop: &str,
+    ) -> Option<(u32, u32, i64, i64)> {
         // Class value parameters are instance properties (§8.25), so they can
         // size the range; fall back to module scope for everything else.
         //
@@ -6448,7 +6613,7 @@ impl Simulator {
         // const-evaluating, and is BORROWED outright when the class chain
         // contributes no overrides (the common case).
         let mut param_overrides: Vec<(String, Value)> = Vec::new();
-        let mut cur = Some(inst.class_name.to_string());
+        let mut cur = Some(class_name.to_string());
         let mut seen: HashSet<String> = HashSet::default();
         let mut decl: Option<&crate::ast::types::DataType> = None;
         // The declaring class, whose local typedefs an ALIAS-typed property
@@ -6477,9 +6642,11 @@ impl Simulator {
             {
                 return None;
             }
-            for (pname, _) in &cd.param_defaults {
-                if let Some(v) = inst.get_unslotted_prop(pname) {
-                    param_overrides.push((pname.clone(), v.clone()));
+            if let Some(inst) = inst {
+                for (pname, _) in cd.param_defaults.iter() {
+                    if let Some(v) = inst.get_unslotted_prop(pname) {
+                        param_overrides.push((pname.clone(), v.clone()));
+                    }
                 }
             }
             if let Some(dt) = cd.property_types.get(prop) {
@@ -6582,7 +6749,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(cn) else {
                 break;
             };
-            for (name, _) in &cd.param_defaults {
+            for (name, _) in cd.param_defaults.iter() {
                 if !names.contains(name) {
                     names.push(name.clone());
                 }
@@ -6633,7 +6800,7 @@ impl Simulator {
             let Some(c) = self.module.classes.get(cn) else {
                 break;
             };
-            for tp in &c.type_param_names {
+            for tp in c.type_param_names.iter() {
                 if out.iter().any(|(n, _)| n == tp) {
                     continue;
                 }
@@ -6706,7 +6873,7 @@ impl Simulator {
         let set = self.unpacked_struct_prop_names.get_or_init(|| {
             let mut set: HashSet<String> = HashSet::default();
             for cd in self.module.classes.values() {
-                for (name, dt) in &cd.property_types {
+                for (name, dt) in cd.property_types.iter() {
                     let dt = Self::resolve_type_ref(dt, &self.module.typedef_types);
                     if let DataType::Struct(su) = &dt {
                         if Self::spreads_member_wise(su) {
@@ -7898,7 +8065,8 @@ impl Simulator {
             .members
             .iter()
             .find(|m| m.declarators.iter().any(|d| d.name.name == field));
-        let two_state = member.is_some_and(|m| self.mixed_member_two_state(&su, &m.data_type));
+        let two_state = self.class_prop_two_state(handle, &prop)
+            || member.is_some_and(|m| self.mixed_member_two_state(&su, &m.data_type));
         let signed = member.is_some_and(|m| {
             super::elaborate::is_type_signed_resolved(&m.data_type, &self.module.typedef_types)
         });
@@ -8119,7 +8287,7 @@ impl Simulator {
                     return false;
                 }
                 let fitted;
-                let val = if val.width < *w {
+                let val = if val.width != *w || val.is_fill {
                     fitted = val.resize_for_assign(*w);
                     &fitted
                 } else {

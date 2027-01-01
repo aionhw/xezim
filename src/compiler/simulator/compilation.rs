@@ -160,7 +160,11 @@ impl Simulator {
         }
         self.sanitize_class_hierarchy();
         // Answers memoized before the hierarchy was final do not hold.
-        self.has_method_cache.borrow_mut().clear();
+        self.class_has_method_memo.borrow_mut().clear();
+        self.is_static_method_memo.borrow_mut().clear();
+        self.nonvirtual_target_cache.borrow_mut().clear();
+        self.method_def_cache.borrow_mut().clear();
+        self.class_is_a_cache.borrow_mut().clear();
         self.init_two_state_struct_members();
         self.init_static_struct_holders();
         self.has_static_class_arrays =
@@ -712,7 +716,7 @@ impl Simulator {
             .values()
             .fold(std::collections::HashMap::new(), |mut acc, cd| {
                 let mut seen: Vec<&str> = Vec::new();
-                for (nm, _, _) in &cd.static_collections {
+                for (nm, _, _) in cd.static_collections.iter() {
                     if !seen.contains(&nm.as_str()) {
                         acc.entry(nm.clone()).or_default().push(cd.name.clone());
                         seen.push(nm.as_str());
@@ -773,7 +777,7 @@ impl Simulator {
         self.colliding_static_colls_ready = true;
         let mut static_cols = Vec::new();
         for cd in self.module.classes.values() {
-            for (name, is_assoc, width) in &cd.static_collections {
+            for (name, is_assoc, width) in cd.static_collections.iter() {
                 let is_str = cd
                     .static_assoc_key_types
                     .get(name)

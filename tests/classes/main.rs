@@ -2,6 +2,7 @@
 
 #[path = "../fixtures/check_output.rs"]
 mod check_output;
+mod method_named_like_class;
 mod randomize_super_member;
 mod virtual_call_from_base_constructor;
 
@@ -836,6 +837,12 @@ mod randomize_signed_modulo_elements;
 mod inherited_packed_typedef_width;
 
 mod waiting_vif_formal_name_reuse_1478;
+mod wp3_rng_vif;
+mod wp4_type_op_static_ctor;
+mod wp5_bits_spec_extends;
+mod wp6_null_cast_reference_alignment;
+mod wp7_method_scope_scrub_formal;
+mod wp8_prop_sizing_stream_array;
 
 mod blocking_task_super_nested_module;
 
@@ -872,6 +879,14 @@ mod this_legality;
 mod static_member_access;
 mod typed_new_legality;
 mod ch8_legality_checks;
+mod ch8_c9_legality;
+mod ch8_method_specifiers;
+#[path = "ch8_C3_scoping.rs"]
+mod ch8_c3_scoping;
+#[path = "ch8_C6_specialization.rs"]
+mod ch8_c6_specialization;
+#[path = "ch8_C7_interface_classes.rs"]
+mod ch8_c7_interface_classes;
 mod lrm_ch8_inheritance_ctor_cast;
 mod super_new_in_begin_block;
 mod lrm_ch8_encap_virtual_scope;
@@ -947,6 +962,7 @@ mod sibling_class_value_params;
 mod sibling_struct_nba_fixes;
 mod sibling_string_and_repeat_fixes;
 mod weak_reference;
+mod m1_gc_weak_clearing;
 mod static_array_elem_type_fit;
 mod class_param_struct_collections;
 mod class_typedef_nested_struct_layout;
@@ -1045,6 +1061,10 @@ mod local_struct_hides_collection;
 
 mod declaration_and_selects;
 mod spec_width_by_value;
+mod module_class_compiled_and_shadowing;
+mod vpi_class_defn;
+mod compiled_vif_clocking_input;
+mod compiled_handle_vif_packed_elem;
 
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;

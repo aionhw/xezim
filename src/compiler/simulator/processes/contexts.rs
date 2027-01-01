@@ -476,8 +476,10 @@ impl Simulator {
         }
         let needs_wait_check = !self.condition_waiters.is_empty();
         let mut written = Vec::new();
+        let mut vif_changed_pids = Vec::new();
         let mut visits = 0;
         let local_stack = &self.local_stack;
+        let local_iface_aliases = &self.local_iface_aliases;
         let local_gen_stack = &self.local_gen_stack;
         let block_scope_saves = &self.block_scope_saves;
         let fork_gen_pids = &self.fork_gen_pids;
@@ -522,6 +524,40 @@ impl Simulator {
                 let Some(other_frame) = other.local_stack.get(i) else {
                     continue;
                 };
+                if let Some(Some(parent_vifs)) = local_iface_aliases.get(i) {
+                    let needs_sync = match other
+                        .local_iface_aliases
+                        .get(i)
+                        .and_then(Option::as_deref)
+                    {
+                        Some(other_vifs) => parent_vifs.bindings != other_vifs.bindings,
+                        None => !parent_vifs.bindings.is_empty(),
+                    };
+                    if needs_sync {
+                        if let Some(other_vifs) = other.local_iface_aliases.get_mut(i) {
+                            let mut changed_vifs = Vec::new();
+                            if let Some(ov) = other_vifs.as_deref() {
+                                for (k, v) in &parent_vifs.bindings {
+                                    if ov.bindings.get(k) != Some(v) {
+                                        changed_vifs.push(k.clone());
+                                    }
+                                }
+                                for k in ov.bindings.keys() {
+                                    if !parent_vifs.bindings.contains_key(k) {
+                                        changed_vifs.push(k.clone());
+                                    }
+                                }
+                            } else {
+                                changed_vifs.extend(parent_vifs.bindings.keys().cloned());
+                            }
+                            *other_vifs = Some(parent_vifs.clone());
+                            if needs_wait_check && !changed_vifs.is_empty() {
+                                written.extend(changed_vifs);
+                                vif_changed_pids.push(child_pid);
+                            }
+                        }
+                    }
+                }
                 if LocalFrame::ptr_eq(frame, other_frame) {
                     continue;
                 }
@@ -582,6 +618,12 @@ impl Simulator {
         self.fork_sync_visits += visits;
         if !written.is_empty() {
             self.promote_condition_waiters_for_names(&written);
+        }
+        for pid in vif_changed_pids {
+            if self.condition_waiters.contains_pid(pid) {
+                self.unindex_cond_waiter(pid);
+                self.cond_waiter_gate.insert(pid, None);
+            }
         }
     }
 

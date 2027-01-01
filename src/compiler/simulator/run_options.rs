@@ -168,6 +168,28 @@ pub fn relax_tagged_member() -> bool {
         })
 }
 
+/// §6.22.5/§6.24.3: class handles are type incompatible with all other
+/// types, so casting a class handle to an integral or chandle type is a
+/// compile-time rejection under IEEE 1800-2023. The optional extension
+/// allows this cast,
+/// producing the handle's integer value. `--relax-class-handle-cast` (or
+/// `XEZIM_RELAX_CLASS_HANDLE_CAST=1`) lifts that rejection and lets the
+/// cast run: `bit[31:0]'(h)` yields the handle value.
+static RELAX_CLASS_HANDLE_CAST: AtomicBool = AtomicBool::new(false);
+
+pub fn set_relax_class_handle_cast(enabled: bool) {
+    RELAX_CLASS_HANDLE_CAST.store(enabled, Ordering::Relaxed);
+}
+
+/// `--relax-class-handle-cast` or `XEZIM_RELAX_CLASS_HANDLE_CAST=1`.
+pub fn relax_class_handle_cast() -> bool {
+    static ENV: OnceLock<bool> = OnceLock::new();
+    RELAX_CLASS_HANDLE_CAST.load(Ordering::Relaxed)
+        || *ENV.get_or_init(|| {
+            std::env::var("XEZIM_RELAX_CLASS_HANDLE_CAST").is_ok_and(|v| v == "1")
+        })
+}
+
 /// XTrace header knobs that only the CLI sets: `--xtrace-profile` (the §6.5
 /// `@profile` token) and `--xtrace-compress` (the §6.8 `@compression` token).
 ///

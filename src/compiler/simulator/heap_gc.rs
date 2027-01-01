@@ -16,7 +16,7 @@ const CLASS_GC_MIN_ALLOCS: usize = 20_000;
 const CLASS_GC_MIN_SIGNALS: usize = 100_000;
 
 /// `XEZIM_CLASS_GC=0` disables reclamation; `XEZIM_CLASS_GC=stress` collects
-/// at every time advance that allocated an object (for validating roots).
+/// at every time-slot end (for validating roots and §8.29/§8.30 weak clearing).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClassGcMode {
     Off,
@@ -433,7 +433,7 @@ impl Simulator {
         if mode == ClassGcMode::Off {
             return;
         }
-        let grown = self.heap.len().saturating_sub(self.class_gc_heap_len);
+        let grown = self.heap.allocs().saturating_sub(self.class_gc_allocs) as usize;
         let grown_signals = self
             .signals
             .len()
@@ -444,8 +444,10 @@ impl Simulator {
         // objects plus the new ones and a fixed threshold stays linear over a
         // long run.
         let (threshold, signal_threshold) = match mode {
-            // Stress keeps to its definition: a time advance that allocated.
-            ClassGcMode::Stress => (1, usize::MAX),
+            // Stress collects at every time-slot end so an alloc-free advance
+            // (e.g. `p = null; #1;`) still sweeps now-unreachable objects and
+            // clears §8.29/§8.30 weak references as soon as its referent drops.
+            ClassGcMode::Stress => (0, usize::MAX),
             _ => (
                 CLASS_GC_MIN_ALLOCS.max(self.class_gc_live),
                 CLASS_GC_MIN_SIGNALS.max(self.class_gc_live_signals),
@@ -456,6 +458,7 @@ impl Simulator {
         if (grown < threshold && grown_signals < signal_threshold) || !self.dpi_tasks.is_empty() {
             return;
         }
+        self.class_gc_allocs = self.heap.allocs();
         self.class_gc_heap_len = self.heap.len();
         // Both counts restart here, before the trace: one that fails (or a
         // design whose store grows without any object) must wait for the next
@@ -556,12 +559,14 @@ impl Simulator {
             exec_park_cont,
             slot_batches,
             deferred_comb,
-            settle_prev_values,
             process_loop_bytecode,
             process_cond_bytecode,
             forever_cont_cache,
             forever_sens_cache,
-            blocking_cont_cache,
+            // `blocking_cont_cache` holds only pure-static (compiled-once)
+            // statement AST bodies; it never stores runtime handle references
+            // (those live in VRF / local_dyn). Tracing it serde-walks loop-bound
+            // numeric literals that falsely claim object handles.
             task_frame_eligibility,
             class_task_frame_cache,
             compiled_fast_calls,
@@ -627,27 +632,13 @@ impl Simulator {
             }
         }
         for (id, value) in self.signal_table.iter().enumerate() {
-            let previous = self.prev_val.get(id).copied().unwrap_or(0);
             // Narrow values without an in-range handle cannot carry an event
             // receiver. Skip the declaration lookup for the common zero case.
-            if value.width < 56
-                && !trace.can_candidate(value.raw_bits().0)
-                && !trace.can_candidate(previous)
-            {
+            if value.width < 56 && !trace.can_candidate(value.raw_bits().0) {
                 continue;
             }
             // Use existing names only. Virtual bulk-memory cells must not
             // materialize a name as a side effect of GC.
-            if !self
-                .id_to_name
-                .get(id)
-                .is_some_and(|name| self.named_storage_has_no_handles(name))
-            {
-                trace.trace_value(value)?;
-                trace.candidate(previous);
-            }
-        }
-        for (&id, value) in &self.prev_wide {
             if !self
                 .id_to_name
                 .get(id)
@@ -818,9 +809,25 @@ impl Simulator {
             let Some(object) = self.heap.get(handle).and_then(Option::as_ref) else {
                 continue;
             };
-            for (property, value) in object.iter_props() {
-                if !self.class_property_has_no_handles(handle, property) {
-                    trace.trace_value(value)?;
+            if let Some(layout) = object.layout.as_deref() {
+                for &slot in layout.handle_slots.iter() {
+                    trace.trace_value(&object.fields[slot as usize])?;
+                }
+                for &slot in layout.type_param_slots.iter() {
+                    if !self.class_property_has_no_handles(handle, &layout.keys[slot as usize]) {
+                        trace.trace_value(&object.fields[slot as usize])?;
+                    }
+                }
+                for (property, value) in object.unslotted_props() {
+                    if !self.class_property_has_no_handles(handle, property) {
+                        trace.trace_value(value)?;
+                    }
+                }
+            } else {
+                for (property, value) in object.unslotted_props() {
+                    if !self.class_property_has_no_handles(handle, property) {
+                        trace.trace_value(value)?;
+                    }
                 }
             }
             if let (Some(layout), Some(colls)) =
@@ -1346,6 +1353,7 @@ impl Simulator {
         }
         handles!(
             obj_rng,
+            obj_default_rng,
             rand_mode_disabled,
             constraint_mode_disabled,
             semaphores,
@@ -1373,13 +1381,14 @@ impl Simulator {
         let mut cleared_weak_refs = false;
         for &owner in dead_list {
             // §8.30: if a weak_reference instance itself is swept, unlink it from its referent.
-            if let Some(referent) = self.weak_references.remove(&owner)
-                && referent != 0
-                && let Some(list) = self.weak_ref_by_referent.get_mut(&referent)
-            {
-                list.retain(|&h| h != owner);
-                if list.is_empty() {
-                    self.weak_ref_by_referent.remove(&referent);
+            if let Some(referent) = self.weak_references.remove(&owner) {
+                if referent != 0
+                    && let Some(list) = self.weak_ref_by_referent.get_mut(&referent)
+                {
+                    list.retain(|&h| h != owner);
+                    if list.is_empty() {
+                        self.weak_ref_by_referent.remove(&referent);
+                    }
                 }
             }
             // §8.29 / §8.30: if a referent object is swept, clear all weak_references pointing to it.

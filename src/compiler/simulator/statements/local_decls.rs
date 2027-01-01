@@ -199,6 +199,16 @@ impl Simulator {
                         .filter(|&w| w > 0)
                         .or_else(|| {
                             super::elaborate::specialized_class_scope_width(name, &self.module)
+                        })
+                        .or_else(|| {
+                            (name.scopes.len() == 1 && name.scopes[0].type_args.is_empty())
+                                .then(|| {
+                                    self.class_scoped_type_param_width(
+                                        &name.scopes[0].name.name,
+                                        &name.name.name,
+                                    )
+                                })
+                                .flatten()
                         });
                     width.and_then(|w| {
                         let mut total: u64 = u64::from(w);
@@ -378,7 +388,7 @@ impl Simulator {
         // §8.8: `B h = C::new(...)` builds a `C`, not the
         // declared class (the `new` forms below).
         let mut produced: Option<Value> = Self::typed_ctor_call(init_expr)
-            .and_then(|(prefix, args)| self.construct_typed_ctor(prefix, args));
+            .and_then(|(prefix, args)| self.construct_typed_ctor(&prefix, args));
         if let Some(cn) = class_name.filter(|_| produced.is_none()) {
             // `T x = new(...);` / `T x = new;` — detect the
             // constructor form once; consumed by both the

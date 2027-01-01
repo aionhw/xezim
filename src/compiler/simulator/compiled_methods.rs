@@ -423,7 +423,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
             };
-            for (p, dt) in &cd.property_types {
+            for (p, dt) in cd.property_types.iter() {
                 // Statics live in the class-static store, not an instance's
                 // unslotted side map — a struct-cell read/write through `this`
                 // would miss them. Exclude (`cd.static_properties`).
@@ -1033,7 +1033,7 @@ impl Simulator {
                 let Some(cd) = self.module.classes.get(&c) else {
                     break;
                 };
-                for (td_name, dt) in &cd.typedef_targets {
+                for (td_name, dt) in cd.typedef_targets.iter() {
                     if !matches!(dt, DataType::Enum(_)) {
                         continue;
                     }
@@ -2282,8 +2282,14 @@ impl Simulator {
         p
     }
 
-    fn compiled_vif_name<'a>(&self, dt: &'a DataType) -> Option<&'a str> {
-        match dt {
+    fn compiled_vif_name<'a>(&'a self, dt: &'a DataType) -> Option<&'a str> {
+        let resolved = match dt {
+            DataType::TypeReference { .. } => {
+                super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types)
+            }
+            _ => dt,
+        };
+        match resolved {
             DataType::Interface { name, .. } => Some(&name.name),
             DataType::TypeReference { name, .. }
                 if !name.has_scope()
@@ -2295,34 +2301,77 @@ impl Simulator {
         }
     }
 
-    // The compiled representation holds an interface identity token. Only
-    // admit simple sampling bodies without address escapes or suspension.
-    fn simple_vif_body(body: &[Statement]) -> bool {
+    // The compiled representation holds an interface identity token. Admit
+    // control flow, returns, and member reads through `vif` formals/locals
+    // as long as no `vif` variable is directly assigned or returned by value
+    // (which would bypass `virtual_iface_bindings`), and rely on the
+    // post-compile `StmtFallback`/`EvalExprFallback` filter for anything
+    // `BytecodeCompiler` cannot lower natively.
+    fn simple_vif_body(&self, cname: &str, ports: &[crate::ast::decl::FunctionPort], body: &[Statement]) -> bool {
         use crate::ast::stmt::StatementKind as S;
-        fn ok(s: &Statement) -> bool {
+        let mut vif_names: Vec<&str> = ports
+            .iter()
+            .filter(|p| self.compiled_vif_name(&p.data_type).is_some())
+            .map(|p| p.name.name.as_str())
+            .collect();
+        if let Some(cd) = self.module.classes.get(cname) {
+            for prop in cd.virtual_iface_properties.keys() {
+                vif_names.push(prop.as_str());
+            }
+        }
+        fn is_bare_vif(e: &Expression, vif_names: &[&str]) -> bool {
+            matches!(&e.kind, ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() && vif_names.contains(&h.path[0].name.name.as_str()))
+        }
+        fn ok<'a>(me: &Simulator, s: &'a Statement, vif_names: &mut Vec<&'a str>) -> bool {
             match &s.kind {
-                S::BlockingAssign { lvalue, rvalue } => {
-                    matches!(lvalue.kind, ExprKind::Ident(_))
-                        && matches!(rvalue.kind, ExprKind::MemberAccess(_))
+                S::VarDecl {
+                    data_type,
+                    declarators,
+                    lifetime,
+                } => {
+                    if me.decl_is_virtual_iface(data_type) {
+                        if matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                            || !declarators
+                                .iter()
+                                .all(|d| d.dimensions.is_empty() && d.init.is_none())
+                        {
+                            return false;
+                        }
+                        for d in declarators {
+                            vif_names.push(d.name.name.as_str());
+                        }
+                        true
+                    } else {
+                        !matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                    }
                 }
-                S::Repeat { body, .. } => ok(body),
-                S::SeqBlock { stmts, .. } => stmts.iter().all(ok),
+                S::BlockingAssign { lvalue, rvalue } => {
+                    // A vif local bound from a member (`v = c.vif`) is a
+                    // legitimate compiled binding (compile_vif_copy), as is a
+                    // plain read through a vif (`x = v.a`). Only a bare vif
+                    // BY-VALUE move (`v = u`) is declined (it would bypass
+                    // virtual_iface_bindings); the integral-register model
+                    // cannot represent it.
+                    let is_vif_binding = is_bare_vif(lvalue, vif_names)
+                        && matches!(rvalue.kind, ExprKind::MemberAccess(_));
+                    (is_vif_binding || !is_bare_vif(lvalue, vif_names))
+                        && !is_bare_vif(rvalue, vif_names)
+                }
+                S::Return(opt_e) => opt_e.as_ref().is_none_or(|e| !is_bare_vif(e, vif_names)),
+                S::Null => true,
+                S::SeqBlock { .. }
+                | S::If { .. }
+                | S::For { .. }
+                | S::While { .. }
+                | S::DoWhile { .. }
+                | S::Repeat { .. }
+                | S::Case { .. } => Simulator::sub_stmts(s)
+                    .into_iter()
+                    .all(|st| ok(me, st, vif_names)),
                 _ => false,
             }
         }
-        body.iter().all(|s| match &s.kind {
-            S::VarDecl {
-                data_type: DataType::Interface { .. },
-                declarators,
-                lifetime,
-            } => {
-                !matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
-                    && declarators
-                        .iter()
-                        .all(|d| d.dimensions.is_empty() && d.init.is_none())
-            }
-            _ => ok(s),
-        })
+        body.iter().all(|s| ok(self, s, &mut vif_names))
     }
 
     fn declares_vif_local(&self, body: &[Statement]) -> bool {
@@ -2820,15 +2869,17 @@ impl Simulator {
                 }
             };
             // §23.8: a class declared inside a non-top module resolves its
-            // bare names in the instance each call runs for; a compiled plan
-            // binds them once, to the top-level namesake.
-            if self
+            // bare names in the instance each call runs for; capture that
+            // declaring instance scope in `spec_id` and pass it as
+            // `scope_hint` to `BytecodeCompiler`. Only decline when the
+            // declaring instance scope cannot be disambiguated.
+            let is_mod_class = self
                 .module
                 .classes
                 .get(cname)
                 .and_then(|cd| cd.declaring_module.as_deref())
-                .is_some_and(|m| m != self.module.name)
-            {
+                .is_some_and(|m| m != self.module.name);
+            if is_mod_class && self.module_class_instance_scope(cname, handle).is_none() {
                 trace_decline("module-class");
                 self.compiled_method_skip.insert((cid, mid, spec_id));
                 return None;
@@ -2865,7 +2916,7 @@ impl Simulator {
             // interpreter's declaration and assignment arms. Compiled it was
             // an integral register: `v == null` read 0 before any
             // assignment, and an assignment bound nothing.
-            if self.declares_vif_local(body) && !Self::simple_vif_body(body) {
+            if self.declares_vif_local(body) && !self.simple_vif_body(cname, ports, body) {
                 trace_decline("vif-local");
                 self.compiled_method_skip.insert((cid, mid, spec_id));
                 return None;
@@ -3048,7 +3099,7 @@ impl Simulator {
                 .module
                 .classes
                 .get(cname)
-                .map(|cd| cd.type_param_names.clone());
+                .map(|cd| (*cd.type_param_names).clone());
             let returns_type_param =
                 cd_type_params
                     .as_ref()
@@ -3294,7 +3345,7 @@ impl Simulator {
                     }
                     if self.compiled_vif_name(&port.data_type).is_some()
                         && port.direction == PortDirection::Input
-                        && Self::simple_vif_body(body)
+                        && self.simple_vif_body(cname, ports, body)
                     {
                         formals.push((port.name.name.clone(), 32));
                         continue;
@@ -3351,8 +3402,11 @@ impl Simulator {
                     let keep_source = !matches!(port.data_type, DT::TypeReference { .. })
                         && !matches!(port.data_type, DT::IntegerAtom { .. })
                         && !Self::packed_dims_are_constant(&port.data_type);
-                    let param_w =
-                        self.method_formal_param_width(handle, cname, &port.data_type);
+                    let param_w = if is_type_param_formal {
+                        None
+                    } else {
+                        self.method_formal_param_width(handle, cname, &port.data_type)
+                    };
                     if let Some(w) = param_w {
                         w
                     } else if keep_source {
@@ -4270,6 +4324,17 @@ impl Simulator {
                                 Some((f.clone(), range))
                             })
                             .collect();
+                        let indexed: HashMap<String, u32> = widths
+                            .keys()
+                            .filter_map(|f| {
+                                let (ew, ..) =
+                                    self.class_prop_packed_shape_for_class(class, f)?;
+                                (ew > 1).then(|| (f.clone(), ew))
+                            })
+                            .collect();
+                        if !indexed.is_empty() {
+                            facts.instance_indexed_fields.insert(class.clone(), indexed);
+                        }
                         facts.instance_field_ranges.insert(class.clone(), ranges);
                         facts.instance_field_widths.insert(class.clone(), widths);
                         if let Some(cd) = self.module.classes.get(class.as_str()) {
@@ -4291,7 +4356,7 @@ impl Simulator {
                             // Reuse the inheritance walk. Only the effective declaration
                             // may supply the binding, never a hidden base property.
                             for (owner, cd) in seen.iter().zip(&chain) {
-                                for (name, (iface, _)) in &cd.virtual_iface_properties {
+                                for (name, (iface, _)) in cd.virtual_iface_properties.iter() {
                                     facts.vif_instances.entry(iface.clone()).or_default();
                                     if cd.static_properties.contains(name)
                                         || cd.array_properties.contains_key(name)
@@ -4694,7 +4759,7 @@ impl Simulator {
                         let Some(cd) = self.module.classes.get(&cn) else {
                             break;
                         };
-                        for name in &cd.type_param_names {
+                        for name in cd.type_param_names.iter() {
                             let binding = self.obj_type_param(handle, &cn, name).and_then(
                                 |binding| {
                                     if self.resolve_type_binding_dt(&binding).is_some_and(|ty| {
@@ -4717,7 +4782,7 @@ impl Simulator {
                                 unresolved_type_names.insert(name.clone());
                             }
                         }
-                        for (name, dt) in &cd.typedef_targets {
+                        for (name, dt) in cd.typedef_targets.iter() {
                             if matches!(dt, DataType::Enum(_)) {
                                 if let Some(members) = self.module.enum_members.get(name) {
                                     for (member, _) in members {
@@ -4779,6 +4844,9 @@ impl Simulator {
                         &self.module.arrays,
                         &self.widths,
                     );
+                    if let Some(mod_scope) = self.module_class_instance_scope(cname, handle) {
+                        compiler.set_scope_hint(Some(mod_scope));
+                    }
                     // §7.4.1: the same declared labels and packed strides
                     // govern signal stores in methods and processes.
                     compiler.set_packed_elem_widths(&self.module.packed_signal_elem_widths);
@@ -4916,7 +4984,7 @@ impl Simulator {
                         && let Some(cd) = self.module.classes.get(cname)
                         && !cd.type_param_names.is_empty()
                     {
-                        for (n, dt) in &cd.property_types {
+                        for (n, dt) in cd.property_types.iter() {
                             if let DataType::TypeReference { name, .. } = dt
                                 && cd.type_param_names.contains(&name.name.name)
                                 && !cd.static_properties.contains(n)
@@ -5026,6 +5094,7 @@ impl Simulator {
                     }
                     compiler.top_module_name = Some(self.module.name.clone());
                     compiler.vif_functions = Some(self.module.functions.as_map());
+                    compiler.clocking_blocks = Some(&self.module.clocking_blocks);
                     compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
                     self.configure_method_collections(cname, &mut compiler);
                     compiler.bound_struct_formals = bound_struct_formals;
@@ -6731,7 +6800,7 @@ impl Simulator {
     }
 
     #[inline]
-    fn intern_method_slot(&self, method: &str) -> Option<u16> {
+    pub(super) fn intern_method_slot(&self, method: &str) -> Option<u16> {
         if let Some(&s) = self.method_slot_ids.borrow().get(method) {
             return Some(s);
         }
@@ -8041,9 +8110,43 @@ impl Simulator {
             }
         }
         // 3. module-scope signal (get_expr_type_name returns "mailbox" here).
+        // §8.30.1: a USER class that SHADOWS a builtin container name — e.g.
+        // `package p; class weak_reference #(type T=int); ... endclass endpackage`,
+        // used as `p::weak_reference#(B) wr = new;` — must NOT be misread as
+        // the builtin `std::weak_reference` (get_expr_type_name returns the
+        // collapsed bare leaf `weak_reference`, losing the `p::` scope).
+        // Since the builtin containers are never in `module.classes`, a
+        // module var whose declared type resolves to a user-declared class is
+        // a real class handle, not a container.
+        let is_user_class_var = || {
+            let ExprKind::Ident(h) = &lvalue.kind else { return false };
+            if h.path.len() != 1 {
+                return false;
+            }
+            let Some(dt) = self.module.var_decl_types.get(&h.path[0].name.name) else {
+                return false;
+            };
+            let crate::ast::types::DataType::TypeReference { name, .. } = self.resolve_dt_ref(dt)
+            else {
+                return false;
+            };
+            // §8.30.1: `pkg::weak_reference` names a USER class, not the
+            // builtin `std::weak_reference`. Rebuild the fully-scoped name
+            // from the scopes the parser kept (`::` prefix, outermost first).
+            let mut base = name.name.name.clone();
+            for s in name.scopes.iter().rev() {
+                base = format!("{}::{base}", s.name.name);
+            }
+            self.module.classes.contains_key(&base)
+        };
         self.get_expr_type_name(lvalue)
             .as_deref()
-            .and_then(|t| self.builtin_container_kind(t))
+            .and_then(|t| {
+                if is_user_class_var() {
+                    return None;
+                }
+                self.builtin_container_kind(t)
+            })
             // 4. a member of an unpacked struct, whatever holds the struct.
             .or_else(|| match self.lvalue_static_type(lvalue)? {
                 DataType::TypeReference { name, .. } => {
@@ -8632,7 +8735,7 @@ impl Simulator {
             if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
                 break;
             }
-            for (name, dt) in &cd.property_types {
+            for (name, dt) in cd.property_types.iter() {
                 if !seen.insert(name.clone())
                     || cd.param_sized_props.contains_key(name)
                     || self.class_member_names().hidden_colls.contains(name)
@@ -8781,12 +8884,12 @@ impl Simulator {
                 }
             }
         } else if let Some(cd) = self.module.classes.get(cname) {
-            for (name, (bounds, _)) in &cd.static_nd_arrays {
+            for (name, (bounds, _)) in cd.static_nd_arrays.iter() {
                 if bounds.len() == 2 && !self.class_member_names().hidden_colls.contains(name) {
                     compiler.matrix_members.insert(name.clone(), true);
                 }
             }
-            for (name, shape) in &cd.prop_coll_shapes {
+            for (name, shape) in cd.prop_coll_shapes.iter() {
                 use super::elaborate::Dim;
                 if !cd.static_properties.contains(name)
                     && cd.param_order.is_empty()
@@ -8820,7 +8923,7 @@ impl Simulator {
                     compiler.matrix_members.insert(name.clone(), false);
                 }
             }
-            for (name, dt) in &cd.property_types {
+            for (name, dt) in cd.property_types.iter() {
                 if self.class_member_names().hidden_colls.contains(name) {
                     continue;
                 }
@@ -8849,7 +8952,7 @@ impl Simulator {
                 if !decl.param_order.is_empty() {
                     break;
                 }
-                for (n, _, _, w) in &decl.static_fixed_arrays {
+                for (n, _, _, w) in decl.static_fixed_arrays.iter() {
                     if self.class_member_names().hidden_colls.contains(n) {
                         continue;
                     }
@@ -8873,7 +8976,7 @@ impl Simulator {
                 compiler.set_tasks(&self.module.tasks);
             }
             if cd.param_order.is_empty() {
-                for (n, (dims, w)) in &cd.array_nd_properties {
+                for (n, (dims, w)) in cd.array_nd_properties.iter() {
                     if cd
                         .property_types
                         .get(n)

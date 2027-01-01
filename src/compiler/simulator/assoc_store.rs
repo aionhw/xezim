@@ -2259,7 +2259,8 @@ impl Simulator {
     /// target — its width must count toward the fixed-target total.
     #[inline]
     pub(super) fn is_fixed_1d_array(&self, name: &str) -> bool {
-        self.module.arrays.contains_key(name) && !self.has_dynamic_array(name)
+        (self.module.arrays.contains_key(name) || self.slotted_array_bounds(name).is_some())
+            && !self.has_dynamic_array(name)
     }
 
     /// Drop-in replacement for `self.module.arrays.get(name).copied()`.

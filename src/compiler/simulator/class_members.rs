@@ -1789,18 +1789,21 @@ impl Simulator {
         class_name: &str,
         member: &str,
     ) -> Option<Option<String>> {
+        let cid = self.exact_class_meta_id(class_name)?;
         {
             let b = self.class_coll_index.borrow();
-            if let Some(idx) = b.get(class_name) {
+            if let Some(Some(idx)) = b.get(cid as usize) {
                 return idx.get(member).cloned();
             }
         }
-        self.build_class_coll_index(class_name);
+        self.build_class_coll_index_id(class_name, cid);
         let b = self.class_coll_index.borrow();
-        b.get(class_name).and_then(|idx| idx.get(member).cloned())
+        b.get(cid as usize)
+            .and_then(|opt| opt.as_ref())
+            .and_then(|idx| idx.get(member).cloned())
     }
 
-    pub(super) fn build_class_coll_index(&self, class_name: &str) {
+    pub(super) fn build_class_coll_index_id(&self, class_name: &str, cid: u32) {
         let mut map: HashMap<String, Option<String>> = HashMap::default();
         // §8.14: a nearer declaration of any kind hides a base collection.
         let mut hidden: HashSet<&str> = HashSet::default();
@@ -1829,9 +1832,12 @@ impl Simulator {
             hidden.extend(cd.properties.keys().map(String::as_str));
             cur = cd.extends.as_deref();
         }
-        self.class_coll_index
-            .borrow_mut()
-            .insert(class_name.to_string(), map);
+        let mut cache = self.class_coll_index.borrow_mut();
+        let idx = cid as usize;
+        if cache.len() <= idx {
+            cache.resize_with(idx + 1, || None);
+        }
+        cache[idx] = Some(map);
     }
 
     /// The class-only part of `instance_assoc_member` for `name` inside a
@@ -1851,13 +1857,15 @@ impl Simulator {
                 break;
             };
             unbound = self.prop_bound_collection_in(None, cn, name);
-            if let Some(raw) = self
-                .prop_raw_ty_cache
-                .borrow()
-                .get(cn)
-                .and_then(|m| m.get(name))
-                .cloned()
-                .flatten()
+            if let Some(cid) = self.exact_class_meta_id(cn)
+                && let Some(raw) = self
+                    .prop_raw_ty_cache
+                    .borrow()
+                    .get(cid as usize)
+                    .and_then(|o| o.as_ref())
+                    .and_then(|m| m.get(name))
+                    .cloned()
+                    .flatten()
             {
                 if !raws.contains(&raw) {
                     raws.push(raw);
@@ -1898,12 +1906,20 @@ impl Simulator {
         class_name: &str,
         member: &str,
     ) -> bool {
+        let Some(cid) = self.exact_class_meta_id(class_name) else {
+            return false;
+        };
+        let cid_idx = cid as usize;
         // Hit path without allocations: the cached raw type and the
         // instance's binding are borrowed, and the dimension verdict is
         // read by `&str`.
         {
             let cache = self.prop_raw_ty_cache.borrow();
-            if let Some(hit) = cache.get(class_name).and_then(|m| m.get(member)) {
+            if let Some(hit) = cache
+                .get(cid_idx)
+                .and_then(|o| o.as_ref())
+                .and_then(|m| m.get(member))
+            {
                 let Some(raw) = hit.as_deref() else {
                     return false;
                 };
@@ -1920,7 +1936,8 @@ impl Simulator {
             let hit = self
                 .prop_raw_ty_cache
                 .borrow()
-                .get(class_name)
+                .get(cid_idx)
+                .and_then(|o| o.as_ref())
                 .and_then(|m| m.get(member))
                 .cloned();
             if let Some(hit) = hit {
@@ -1939,10 +1956,12 @@ impl Simulator {
                         None => break None,
                     }
                 };
-                self.prop_raw_ty_cache
-                    .borrow_mut()
-                    .entry(class_name.to_string())
-                    .or_default()
+                let mut cache = self.prop_raw_ty_cache.borrow_mut();
+                if cache.len() <= cid_idx {
+                    cache.resize_with(cid_idx + 1, || None);
+                }
+                cache[cid_idx]
+                    .get_or_insert_with(HashMap::default)
                     .insert(member.to_string(), computed.clone());
                 computed
             }
@@ -2012,7 +2031,7 @@ impl Simulator {
                 names.extend(cd.array_nd_properties.keys().cloned());
                 names.extend(cd.static_collections.iter().map(|(n, ..)| n.clone()));
                 names.extend(cd.static_fixed_arrays.iter().map(|(n, ..)| n.clone()));
-                for (p, sig) in &cd.properties {
+                for (p, sig) in cd.properties.iter() {
                     if sig
                         .type_name
                         .as_deref()
@@ -4701,7 +4720,7 @@ impl Simulator {
     pub(super) fn collect_static_struct_props(module: &ElaboratedModule) -> HashSet<String> {
         let mut out = HashSet::default();
         for cd in module.classes.values() {
-            for name in &cd.static_properties {
+            for name in cd.static_properties.iter() {
                 if matches!(
                     cd.property_types.get(name),
                     Some(DataType::Struct(_) | DataType::TypeReference { .. })
@@ -5490,37 +5509,29 @@ impl Simulator {
                 .insert(name.to_string(), false);
             return false;
         }
-        // A function of the class tables alone (fixed once
-        // `sanitize_class_hierarchy` has run; `compile` clears this memo then).
-        if let Some(&hit) = self
-            .has_method_cache
-            .borrow()
-            .get(class_name)
-            .and_then(|m| m.get(name))
-        {
-            return hit;
-        }
-        let v = self.class_has_method_walk(class_name, name);
-        self.has_method_cache
-            .borrow_mut()
-            .entry(class_name.to_string())
-            .or_default()
-            .insert(name.to_string(), v);
-        v
+        self.class_has_method_walk(class_name, name)
     }
 
     pub(super) fn class_has_method_walk(&self, class_name: &str, name: &str) -> bool {
-        let mut cur: Option<&str> = Some(class_name);
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        let mut seen: HashSet<String> = HashSet::default();
+        queue.push_back(class_name.to_string());
         let mut found = false;
-        while let Some(cname) = cur {
-            if let Some(cd) = self.module.classes.get(cname) {
+        while let Some(cname) = queue.pop_front() {
+            if !seen.insert(cname.clone()) {
+                continue;
+            }
+            if let Some(cd) = self.module.classes.get(&cname) {
                 if cd.methods.contains_key(name) {
                     found = true;
                     break;
                 }
-                cur = cd.extends.as_deref();
-            } else {
-                break;
+                if let Some(ext) = cd.extends.as_deref() {
+                    queue.push_back(ext.to_string());
+                }
+                for imp in cd.implements.iter() {
+                    queue.push_back(imp.clone());
+                }
             }
         }
         self.class_has_method_memo
@@ -5730,7 +5741,7 @@ impl Simulator {
                 .get(&i)
                 .or_else(|| self.module.classes.get(&strip(&i)))
             {
-                ifaces.extend(cd.extends.iter().chain(&cd.implements).cloned());
+                ifaces.extend(cd.extends.iter().chain(cd.implements.iter()).cloned());
             }
         }
         false
@@ -6488,21 +6499,22 @@ impl Simulator {
 
     /// Is `name` a static method of `class_name` or any ancestor?
     pub(super) fn is_static_method(&self, class_name: &str, name: &str) -> bool {
-        if let Some(cached) = self
-            .is_static_method_memo
-            .borrow()
-            .get(class_name)
-            .and_then(|methods| methods.get(name))
+        let Some(cid) = self.exact_class_meta_id(class_name) else {
+            return false;
+        };
+        let slot = self.intern_method_slot(name);
+        if let Some(mslot) = slot
+            && let Some(&cached) = self.is_static_method_memo.borrow().get(&(cid, mslot))
         {
-            return *cached;
+            return cached;
         }
         // Whole-chain static-name set (frozen): a miss answers definitively.
         if !self.class_member_names().static_methods.contains(name) {
-            self.is_static_method_memo
-                .borrow_mut()
-                .entry(class_name.to_string())
-                .or_default()
-                .insert(name.to_string(), false);
+            if let Some(mslot) = slot {
+                self.is_static_method_memo
+                    .borrow_mut()
+                    .insert((cid, mslot), false);
+            }
             return false;
         }
         let mut cur: Option<&str> = Some(class_name);
@@ -6518,11 +6530,11 @@ impl Simulator {
                 break;
             }
         }
-        self.is_static_method_memo
-            .borrow_mut()
-            .entry(class_name.to_string())
-            .or_default()
-            .insert(name.to_string(), found);
+        if let Some(mslot) = slot {
+            self.is_static_method_memo
+                .borrow_mut()
+                .insert((cid, mslot), found);
+        }
         found
     }
 
@@ -6682,30 +6694,44 @@ impl Simulator {
     /// A package-qualified `pkg::C::new` yields `C`, the name classes are
     /// kept under. `super.new` and `this.new` are not typed constructor
     /// calls.
-    pub(crate) fn typed_ctor_call(e: &Expression) -> Option<(&str, &[Expression])> {
+    pub(crate) fn typed_ctor_call(e: &Expression) -> Option<(String, &[Expression])> {
         let (callee, args): (&Expression, &[Expression]) = match &e.kind {
             ExprKind::Call(bx_call1) => { let (func, args) = (&bx_call1.func, &bx_call1.args); (func, args.as_slice()) },
             _ => (e, &[]),
         };
-        let prefix = match &callee.kind {
+        let prefix: String = match &callee.kind {
             ExprKind::Ident(h)
                 if h.root.is_none()
                     && (2..=3).contains(&h.path.len())
                     && h.path.last().is_some_and(|s| s.name.name == "new")
                     && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
-                h.path[h.path.len() - 2].name.name.as_str()
+                h.path[h.path.len() - 2].name.name.clone()
             }
             ExprKind::MemberAccess(bx_member_access26) if bx_member_access26.member.name == "new" => { let (expr, _member) = (&bx_member_access26.expr, &bx_member_access26.member); match &expr.kind {
                 ExprKind::Ident(h)
                     if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
                 {
-                    h.path[0].name.name.as_str()
+                    h.path[0].name.name.clone()
                 }
                 ExprKind::MemberAccess(bx_member_access27) if matches!(&bx_member_access27.expr.kind, ExprKind::Ident(p)
                         if p.root.is_none() && p.path.len() == 1 && p.path[0].selects.is_empty()) =>
                 {let (_pkg, cls) = (&bx_member_access27.expr, &bx_member_access27.member);
-                    cls.name.as_str()
+                    cls.name.clone()
+                }
+                // §8.8: a parameterized typed constructor `Ext#(..)::new`
+                // (`C#()::new` / `pkg::C#(w)::new`) parses with the
+                // specialization inside the constructor's member access.
+                // Render the canonical `Base#(args)` prefix so
+                // `resolve_class_scope_prefix` reconstructs the default
+                // (or given) specialization.
+                ExprKind::Specialization(bx_specialization) => {let (base, type_args_text) = (&bx_specialization.base, &bx_specialization.type_args_text);
+                    let bn = Self::leaf_ident_name(base)?;
+                    format!(
+                        "{}#({})",
+                        bn,
+                        Self::normalize_spec_ws(type_args_text)
+                    )
                 }
                 _ => return None,
             } },
@@ -6741,9 +6767,13 @@ impl Simulator {
         let (cls, spec) = self.resolve_class_scope_prefix(prefix)?;
         let class_def = self.module.classes.get(&cls).cloned()?;
         let saved = self.current_spec.clone();
-        if let Some(sig) = spec {
+        let active_spec = spec.map(|raw| {
+            let sig = self.canonicalize_spec_sig(&cls, &raw);
             self.ensure_spec_statics(&cls, &sig);
-            self.current_spec = Some((cls, sig));
+            (cls.clone(), sig)
+        });
+        if let Some(ref sp) = active_spec {
+            self.current_spec = Some(sp.clone());
         }
         let v = self.instantiate_class_in_scope(&class_def, args, None, Some(saved.clone()));
         self.current_spec = saved;

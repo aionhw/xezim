@@ -2471,16 +2471,7 @@ impl Simulator {
             if !type_args.is_empty() {
                 return None;
             }
-            let synth = crate::ast::types::TypeName {
-                scopes: Vec::new(),
-                name: crate::ast::Identifier {
-                    name: tn.name.name.clone(),
-                    span: crate::ast::Span::dummy(),
-                },
-                span: crate::ast::Span::dummy(),
-                bound: Default::default(),
-            };
-            return self.resolve_typeref_class_name(&synth);
+            return self.resolve_typeref_class_name(tn);
         }
         None
     }
@@ -2543,6 +2534,16 @@ impl Simulator {
             };
             if !type_args.is_empty() {
                 return (cur != name).then_some(cur);
+            }
+            if !tn.scopes.is_empty() {
+                let qual = tn.qualified();
+                if self.module.classes.contains_key(&qual) {
+                    return Some(qual);
+                }
+                if qual != cur && self.lookup_typedef_target(&qual).is_some() {
+                    cur = qual;
+                    continue;
+                }
             }
             let next = tn.name.name;
             if self.module.classes.contains_key(&next) {
@@ -2736,6 +2737,39 @@ impl Simulator {
                                 return Some(format!("{}#({})", tb, ts));
                             }
                         }
+                    }
+                }
+                if let ExprKind::SystemCall(sc) = &e.kind
+                    && sc.name == "$bits"
+                    && sc.args.len() == 1
+                {
+                    if let ExprKind::Ident(h) = &sc.args[0].kind
+                        && h.path.len() >= 1
+                        && h.path.iter().all(|s| s.selects.is_empty())
+                    {
+                        let key = h
+                            .path
+                            .iter()
+                            .map(|s| s.name.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::");
+                        if let Some(&w) = self.module.typedefs.get(&key) {
+                            return Some(w.to_string());
+                        }
+                    } else if let ExprKind::MemberAccess(ma) = &sc.args[0].kind
+                        && let ExprKind::Ident(h) = &ma.expr.kind
+                        && h.path.len() == 1
+                    {
+                        let key = format!("{}::{}", h.path[0].name.name, ma.member.name);
+                        if let Some(&w) = self.module.typedefs.get(&key) {
+                            return Some(w.to_string());
+                        }
+                    }
+                    if let Some(v) = super::elaborate::const_eval_i64_with_params(
+                        e,
+                        Some(&self.module.parameters),
+                    ) {
+                        return Some(v.to_string());
                     }
                 }
                 let frag = match self.expr_to_spec_fragment(e) {
@@ -4879,6 +4913,18 @@ impl Simulator {
         {
             return self.obj_rng.get_mut(&h).unwrap();
         }
+        // Unseeded object: draw from the object's own default stream (§18.14.1)
+        // so sibling objects stay isolated, while still letting an explicitly
+        // seeded enclosing object (`obj_rng`) govern its nested members.
+        if let Some(h) = self
+            .obj_rng_stack
+            .iter()
+            .rev()
+            .copied()
+            .find(|h| self.obj_default_rng.contains_key(h))
+        {
+            return self.obj_default_rng.get_mut(&h).unwrap();
+        }
         // No private stream — fall through to the calling process's stream.
         self.process_rng(self.current_pid)
     }
@@ -4936,7 +4982,10 @@ impl Simulator {
                 let existing = if is_process {
                     self.proc_rng.get(&key).copied()
                 } else {
-                    self.obj_rng.get(&key).copied()
+                    self.obj_rng
+                        .get(&key)
+                        .or_else(|| self.obj_default_rng.get(&key))
+                        .copied()
                 };
                 let stream = existing.unwrap_or_else(|| {
                     if is_process { *self.process_rng(key) } else { *self.cur_rng() }

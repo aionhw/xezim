@@ -29,6 +29,27 @@ fn simple_name(e: &Expression) -> Option<&str> {
     }
 }
 
+fn flat_dotted_name(e: &Expression) -> Option<String> {
+    match &e.kind {
+        ExprKind::Ident(h) if h.root.is_none() && h.path.iter().all(|s| s.selects.is_empty()) => {
+            Some(
+                h.path
+                    .iter()
+                    .map(|s| s.name.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+            )
+        }
+        ExprKind::MemberAccess(m) if !m.scoped => {
+            let mut base = flat_dotted_name(&m.expr)?;
+            base.push('.');
+            base.push_str(&m.member.name);
+            Some(base)
+        }
+        _ => None,
+    }
+}
+
 impl BytecodeCompiler<'_> {
     pub(super) fn vif_read_plan<'e>(
         &self,
@@ -174,14 +195,33 @@ impl BytecodeCompiler<'_> {
                     self.decl_width(&fd.return_type),
                     self.decl_signedness(&fd.return_type, Some(&name))?,
                     0,
+                    3u8,
                 )
             } else if memory.is_some() {
-                let &(lo, _, w) = self.arrays.get(&name)?;
-                let id = *self.signal_name_to_id.get(&format!("{name}[{lo}]")[..])?;
-                access = VifAccess::Memory(0);
-                (w, self.signal_signed[id], 0)
-            } else {
-                let id = *self.signal_name_to_id.get(name.as_str())?;
+                if let Some(&(lo, _, w)) = self.arrays.get(&name) {
+                    let id = *self.signal_name_to_id.get(&format!("{name}[{lo}]")[..])?;
+                    access = VifAccess::Memory(0);
+                    (w, self.signal_signed[id], 0, 4u8)
+                } else if let Some(&id) = self.signal_name_to_id.get(name.as_str()) {
+                    if self.signal_real.is_some_and(|r| r[id])
+                        || self.string_signals.is_some_and(|s| s.contains(&name))
+                    {
+                        return None;
+                    }
+                    let dim = *self
+                        .packed_full_dims
+                        .and_then(|d| d.get(name.as_str()))?
+                        .first()?;
+                    let ew = self
+                        .packed_elem_widths
+                        .and_then(|m| self.packed_shape_at(m, &name).copied())
+                        .unwrap_or(1);
+                    access = VifAccess::PackedElem(0, ew, dim);
+                    (ew, false, 0, 5u8)
+                } else {
+                    return None;
+                }
+            } else if let Some(&id) = self.signal_name_to_id.get(name.as_str()) {
                 if self.signal_real.is_some_and(|r| r[id])
                     || self.string_signals.is_some_and(|s| s.contains(&name))
                 {
@@ -194,16 +234,59 @@ impl BytecodeCompiler<'_> {
                     }
                     let f = layout.get(field)?;
                     access = VifAccess::Packed(f.offset, f.width);
-                    (f.width, false, f.offset)
+                    (f.width, false, f.offset, 1u8)
                 } else {
-                    (self.signal_widths[id], self.signal_signed[id], 0)
+                    (self.signal_widths[id], self.signal_signed[id], 0, 0u8)
                 }
+            } else if let Some(sig_name) = field.filter(|f| !f.is_empty())
+                && let Some(cd) = self.clocking_blocks.and_then(|cbs| cbs.get(name.as_str()))
+                && cd.clock_signal.is_some()
+            {
+                // §14.13, §25.9: `vif.cb.sig` reads the clocking block's
+                // hidden sample mirror signal (`__xz_cbsample.<cb>.<sig>`).
+                let csig = cd
+                    .signals
+                    .iter()
+                    .find(|s| s.name.name == sig_name)
+                    .or_else(|| {
+                        cd.signals
+                            .iter()
+                            .find(|s| s.name.name.rsplit('.').next() == Some(sig_name))
+                    })?;
+                if !matches!(
+                    csig.direction,
+                    crate::ast::types::PortDirection::Input
+                        | crate::ast::types::PortDirection::Inout
+                ) {
+                    return None;
+                }
+                let sample = format!(
+                    "{}{}.{}",
+                    crate::compiler::simulator::CB_SAMPLE_PREFIX,
+                    name,
+                    csig.name.name
+                );
+                let sample_id = *self.signal_name_to_id.get(sample.as_str())?;
+                let net_name = match csig.bound_to.as_ref() {
+                    None => csig.name.name.clone(),
+                    Some(e) => flat_dotted_name(e)?,
+                };
+                let net_id = *self.signal_name_to_id.get(net_name.as_str())?;
+                if self.signal_real.is_some_and(|r| r[net_id])
+                    || self.string_signals.is_some_and(|s| s.contains(&net_name))
+                {
+                    return None;
+                }
+                access = VifAccess::Clocking(sig_name.to_owned());
+                (self.signal_widths[sample_id], self.signal_signed[net_id], 0, 2u8)
+            } else {
+                return None;
             };
             if shape.replace(next).is_some_and(|old| old != next) {
                 return None;
             }
         }
-        let (width, signed, _) = shape?;
+        let (width, signed, _, _) = shape?;
         Some(VifReadPlan {
             owner,
             property,
@@ -296,7 +379,12 @@ impl BytecodeCompiler<'_> {
             VifSource::Instance
         };
         let access = if let Some(index) = plan.memory {
-            VifAccess::Memory(self.compile_expr(index, 0)?)
+            match plan.access {
+                VifAccess::PackedElem(_, ew, dim) => {
+                    VifAccess::PackedElem(self.compile_expr(index, 0)?, ew, dim)
+                }
+                _ => VifAccess::Memory(self.compile_expr(index, 0)?),
+            }
         } else {
             plan.access
         };

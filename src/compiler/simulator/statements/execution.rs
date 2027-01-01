@@ -986,6 +986,7 @@ impl Simulator {
                 // (§6.21): each entry — e.g. each loop iteration — is a fresh
                 // variable, so pop them on exit.
                 let seq_auto_len = self.auto_loop_vars.len();
+                let typedef_undo_mark = self.local_typedef_undo.len();
                 // §21.2.1.7: a NAMED block adds its name to the `%m` hierarchy.
                 let m_pushed = if let Some(n) = name {
                     self.m_scope_stack.push(n.name.clone());
@@ -1028,6 +1029,9 @@ impl Simulator {
                     self.pop_loop_frame();
                 }
                 self.auto_loop_vars.truncate(seq_auto_len);
+                if self.local_typedef_undo.len() > typedef_undo_mark {
+                    self.restore_local_typedefs(typedef_undo_mark);
+                }
                 // A `disable` naming THIS block ends here; execution resumes
                 // after it (§9.6.2).
                 let disabled_this_block = if let (Some(target), Some(n)) =
@@ -1462,6 +1466,23 @@ impl Simulator {
                     // Recognize the collection before falling back to a
                     // scalar Value (which would turn an empty queue into {0}).
                     let e = Self::unparen(e);
+                    // §13.4.1, §11.4.14.3: unpack a stream into the fixed
+                    // return array in declaration order, just like f = stream.
+                    if matches!(e.kind, ExprKind::StreamOp(_))
+                        && let Some(ReturnPatternType::Func(dt)) = self.fn_ret_frames.last()
+                        && self.named_type_unpacked_dims(dt).is_some_and(|dims| {
+                            use crate::ast::types::UnpackedDimension as Dim;
+                            !dims.is_empty() && dims.iter().all(|d| {
+                                matches!(d, Dim::Range { .. } | Dim::Expression { .. })
+                            })
+                        })
+                        && let Some(name) = self.func_call_stack.last()
+                    {
+                        let result = Self::bare_ident_expr(name.clone(), e.span);
+                        self.exec_stmt_blocking_assign(stmt, &result, e);
+                        self.return_flag = true;
+                        return;
+                    }
                     // §13.4.1: returning the function's own unpacked result
                     // uses the same member storage as falling off the end.
                     // The scalar slot still holds its initial value.
@@ -2817,7 +2838,14 @@ impl Simulator {
                 // member layout. Enum members become named constants.
                 // §8.5: in a class method, by the class's own constants too.
                 let spec = self.class_type_env(&td.data_type);
-                let (w, data_type) = {
+                let (w, data_type) = if let DataType::TypeReference {
+                    name, dimensions, ..
+                } = &td.data_type
+                    && !name.has_scope()
+                    && let Some(concrete) = self.resolve_type_param_binding(&name.name.name)
+                {
+                    self.resolve_bound_typedef_type(&concrete, dimensions)
+                } else {
                     let params = self.spec_param_env(&spec);
                     let w = super::elaborate::resolve_type_width_env(
                         &td.data_type,
@@ -2847,6 +2875,15 @@ impl Simulator {
                         self.module.typedef_types.clone(),
                     )
                 });
+                let prev_w = self.module.typedefs.get(&td.name.name).copied();
+                let prev_dt = self.module.typedef_types.get(&td.name.name).cloned();
+                if prev_w.is_some() || prev_dt.is_some() {
+                    self.local_typedef_undo.push((
+                        td.name.name.clone(),
+                        prev_w,
+                        prev_dt,
+                    ));
+                }
                 self.module.typedefs.insert(td.name.name.clone(), w);
                 self.module
                     .typedef_types
@@ -4005,5 +4042,213 @@ impl Simulator {
             ), atype);
         }
         selected.or(tail)
+    }
+
+    /// Restore `module.typedefs` / `module.typedef_types` entries modified by
+    /// block-local `typedef` statements back to `mark`.
+    pub(in crate::compiler::simulator) fn restore_local_typedefs(&mut self, mark: usize) {
+        while self.local_typedef_undo.len() > mark {
+            let (name, prev_w, prev_dt) = self.local_typedef_undo.pop().unwrap();
+            match prev_w {
+                Some(w) => {
+                    self.module.typedefs.insert(name.clone(), w);
+                }
+                None => {
+                    self.module.typedefs.remove(&name);
+                }
+            }
+            match prev_dt {
+                Some(dt) => {
+                    self.module.typedef_types.insert(name, dt);
+                }
+                None => {
+                    self.module.typedef_types.remove(&name);
+                }
+            }
+        }
+        self.type_tables_gen += 1;
+        self.typedef_layouts_by_width = None;
+    }
+
+    /// Resolve a class type-parameter binding `concrete` (plus any extra
+    /// packed `dimensions` on the `typedef T t;` declarator) to `(width, DataType)`.
+    fn resolve_bound_typedef_type(
+        &self,
+        concrete: &str,
+        dimensions: &[crate::ast::types::PackedDimension],
+    ) -> (u32, DataType) {
+        use crate::ast::Span;
+        use crate::ast::expr::{NumberBase, NumberLiteral};
+        use crate::ast::types::{IntegerAtomType, IntegerVectorType, PackedDimension, RealType, Signing, SimpleType};
+        let s = concrete.trim();
+        let dim_mult = || -> u32 {
+            let mut m: u64 = 1;
+            for d in dimensions {
+                if let PackedDimension::Range { left, right, .. } = d
+                    && let (Some(l), Some(r)) = (
+                        super::elaborate::const_eval_i64_with_params(left, None),
+                        super::elaborate::const_eval_i64_with_params(right, None),
+                    )
+                {
+                    m = m.saturating_mul(l.abs_diff(r) + 1);
+                }
+            }
+            u32::try_from(m).unwrap_or(1)
+        };
+        let (base_w, base_dt) = match s {
+            "real" | "realtime" => (
+                64,
+                DataType::Real {
+                    kind: RealType::Real,
+                    span: Span::dummy(),
+                },
+            ),
+            "shortreal" => (
+                32,
+                DataType::Real {
+                    kind: RealType::ShortReal,
+                    span: Span::dummy(),
+                },
+            ),
+            "string" => (
+                0,
+                DataType::Simple {
+                    kind: SimpleType::String,
+                    span: Span::dummy(),
+                },
+            ),
+            _ if atom_type_keyword_width(s).is_some() => {
+                let w = atom_type_keyword_width(s).unwrap_or(32);
+                let mut parts = s.split_whitespace();
+                let kw = parts.next().unwrap_or("");
+                let signing = match parts.next() {
+                    Some("signed") => Some(Signing::Signed),
+                    Some("unsigned") => Some(Signing::Unsigned),
+                    _ => None,
+                };
+                let kind = match kw {
+                    "byte" => IntegerAtomType::Byte,
+                    "shortint" => IntegerAtomType::ShortInt,
+                    "int" => IntegerAtomType::Int,
+                    "longint" => IntegerAtomType::LongInt,
+                    "integer" => IntegerAtomType::Integer,
+                    "time" => IntegerAtomType::Time,
+                    _ => IntegerAtomType::Int,
+                };
+                (
+                    w,
+                    DataType::IntegerAtom {
+                        kind,
+                        signing,
+                        span: Span::dummy(),
+                    },
+                )
+            }
+            _ => {
+                let vec_dt = ["bit", "logic", "reg"].into_iter().find_map(|kw| {
+                    let rest = s.strip_prefix(kw)?;
+                    if rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        return None;
+                    }
+                    let kind = match kw {
+                        "bit" => IntegerVectorType::Bit,
+                        "logic" => IntegerVectorType::Logic,
+                        _ => IntegerVectorType::Reg,
+                    };
+                    let rest = rest.trim_start();
+                    let (signing, mut rest) = if let Some(r) = rest.strip_prefix("signed") {
+                        (Some(Signing::Signed), r.trim_start())
+                    } else if let Some(r) = rest.strip_prefix("unsigned") {
+                        (Some(Signing::Unsigned), r.trim_start())
+                    } else {
+                        (None, rest)
+                    };
+                    let mut vec_dims = Vec::new();
+                    let mut total: u64 = 1;
+                    while let Some(body) = rest.strip_prefix('[') {
+                        let close = body.find(']')?;
+                        let (l, r) = body[..close].split_once(':')?;
+                        let lv: i64 = l.trim().parse().ok()?;
+                        let rv: i64 = r.trim().parse().ok()?;
+                        total = total.saturating_mul(lv.abs_diff(rv) + 1);
+                        let num = |v: i64| {
+                            Box::new(Expression::new(
+                                ExprKind::Number(Box::new(NumberLiteral::Integer {
+                                    size: None,
+                                    base: NumberBase::Decimal,
+                                    value: v.unsigned_abs().to_string(),
+                                    signed: v < 0,
+                                    cached_val: Default::default(),
+                                })),
+                                Span::dummy(),
+                            ))
+                        };
+                        vec_dims.push(PackedDimension::Range {
+                            left: num(lv),
+                            right: num(rv),
+                            span: Span::dummy(),
+                        });
+                        rest = body[close + 1..].trim_start();
+                    }
+                    if !rest.is_empty() {
+                        return None;
+                    }
+                    let w = u32::try_from(total).unwrap_or(1);
+                    Some((
+                        w,
+                        DataType::IntegerVector {
+                            kind,
+                            signing,
+                            dimensions: vec_dims,
+                            span: Span::dummy(),
+                        },
+                    ))
+                });
+                if let Some((w, dt)) = vec_dt {
+                    (w, dt)
+                } else if let Some(dt) = self.module.typedef_types.get(s) {
+                    let w = self
+                        .module
+                        .typedefs
+                        .get(s)
+                        .copied()
+                        .or_else(|| self.concrete_type_width(s))
+                        .unwrap_or(32);
+                    (w, dt.clone())
+                } else {
+                    let w = self.concrete_type_width(s).unwrap_or(32);
+                    (
+                        w,
+                        DataType::TypeReference {
+                            name: Box::new(crate::ast::types::TypeName {
+                                scopes: Vec::new(),
+                                name: crate::ast::Identifier {
+                                    name: s.to_string(),
+                                    span: Span::dummy(),
+                                },
+                                span: Span::dummy(),
+                                bound: Default::default(),
+                            }),
+                            dimensions: Vec::new(),
+                            type_args: Vec::new(),
+                            span: Span::dummy(),
+                        },
+                    )
+                }
+            }
+        };
+        if dimensions.is_empty() {
+            (base_w, base_dt)
+        } else {
+            let mut dt = base_dt;
+            match &mut dt {
+                DataType::IntegerVector { dimensions: d, .. }
+                | DataType::TypeReference { dimensions: d, .. } => {
+                    d.splice(0..0, dimensions.iter().cloned());
+                }
+                _ => {}
+            }
+            (base_w.saturating_mul(dim_mult()), dt)
+        }
     }
 }

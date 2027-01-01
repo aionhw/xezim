@@ -134,6 +134,10 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.7: SuspendedProc carries the event waiter it re-arms on resume.
 // §8.25: the widths of properties per specialization are no longer saved.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
+// P1: ClassLayout::handle_slots and ::type_param_slots.
+// M2.1: has_method_cache merged into class_has_method_memo.
+// P3.3: ClassLayout::has_type_param_props.
+// M2.4: ClassId / (ClassId, u16) keyed class-metadata memos are derived and skipped.
 // §9.4.3, §14.13: Simulator::cond_waiter_polled and ::cond_waiter_checks.
 // §8.25: event_type_names_cell.
 // §9.4.2: InstanceEventKeys::Linked.
@@ -1362,6 +1366,13 @@ impl Simulator {
         // Serializing its Arc values duplicates every declaring class for
         // every property. Rebuild it lazily from the restored shared table.
         self.prop_owner_index.borrow_mut().clear();
+        self.class_meta.borrow_mut().exact_to_id.clear();
+        self.prop_raw_ty_cache.borrow_mut().clear();
+        self.class_coll_index.borrow_mut().clear();
+        self.prop_width_memo.borrow_mut().clear();
+        self.method_def_cache.borrow_mut().clear();
+        self.nonvirtual_target_cache.borrow_mut().clear();
+        self.is_static_method_memo.borrow_mut().clear();
         self.task_frame_eligibility.clear();
         self.task_frame_cache.clear();
         self.flat_task_frame_cache.clear();
@@ -1615,11 +1626,11 @@ checkpoint_state!(
     cg_type_options,
     changed_edge_pos,
     class_assoc_defaults,
-    class_coll_index,
     class_context_stack,
     class_enclosing_cache,
     class_event_prop_names,
     class_gc_heap_len,
+    class_gc_allocs,
     class_gc_live,
     class_gc_live_signals,
     class_gc_released,
@@ -1814,7 +1825,6 @@ checkpoint_state!(
     gate_off_delay_by_id,
     growth_trace_next,
     has_member_owners,
-    has_method_cache,
     has_coll_rows,
     has_static_class_arrays,
     has_extra_class_colls,
@@ -1830,7 +1840,6 @@ checkpoint_state!(
     intra_cond_next,
     intra_saved,
     intra_saved_next,
-    is_static_method_memo,
     join_waiters,
     killed_pids,
     last_vif_return,
@@ -1873,7 +1882,6 @@ checkpoint_state!(
     mbx_msg_kinds,
     mbx_patterns,
     member_coll_cache,
-    method_def_cache,
     method_receiver_cache,
     method_receiver_hint_ids,
     modclass_colls,
@@ -1903,9 +1911,9 @@ checkpoint_state!(
     next_sync_wake,
     next_weak_ref_id,
     nonstatic_scope_reported,
-    nonvirtual_target_cache,
     null_call_reported,
     obj_rng,
+    obj_default_rng,
     output,
     p_top_level,
     packed,
@@ -1985,9 +1993,7 @@ checkpoint_state!(
     program_initials_live,
     program_pid_scope,
     program_pids,
-    prop_raw_ty_cache,
     prop_vif_bindings,
-    prop_width_memo,
     queue_elem_moves,
     queue_frame_saves,
     queue_key_scratch,

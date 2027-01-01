@@ -408,6 +408,7 @@ struct PortSig {
 #[derive(Clone)]
 struct ClassInfo {
     base: Option<String>,
+    implements: Vec<String>,
     /// Parameterized, or extends a specialization: identity is not the name.
     param: bool,
     interface: bool,
@@ -1723,8 +1724,10 @@ impl<'a> Ck<'a> {
             .collect();
         let types = self.pop().types;
         let base = c.extends.as_ref().map(|e| e.name.name.clone());
+        let implements = c.implements.iter().map(|i| i.name.clone()).collect();
         ClassInfo {
             base,
+            implements,
             param: !c.params.is_empty() || c.extends.as_ref().is_some_and(|e| !e.args.is_empty()),
             interface: c.is_interface,
             props,
@@ -2555,7 +2558,24 @@ impl<'a> Ck<'a> {
             if out.len() > 64 {
                 return None;
             }
-            let next = ci.base.clone();
+            let next = ci.base.as_ref().map(|b| {
+                if (class_tag_sig(&cur).is_some() || out.is_empty())
+                    && let Some(idx) = ci.params.iter().position(|p| p.is_type && p.name == *b)
+                {
+                    let sig = class_tag_sig(&cur)
+                        .map(str::to_string)
+                        .or_else(|| self.default_class_sig(class_base(&cur)));
+                    if let Some(sig) = sig
+                        && let Some(arg) = split_sig(&sig).get(idx)
+                    {
+                        let arg = arg.trim();
+                        if !arg.is_empty() && arg != "?" {
+                            return arg.to_string();
+                        }
+                    }
+                }
+                b.clone()
+            });
             out.push((cur, ci));
             match next {
                 Some(b) => {
@@ -2575,18 +2595,71 @@ impl<'a> Ck<'a> {
 
     /// §8.15: is class `sub` the class `sup` or derived from it?
     fn derives(&self, sub: &str, sup: &str) -> Option<bool> {
+        self.derives_impl(sub, sup, false)
+    }
+
+    /// §8.15: is class `sub` strictly derived from `sup` (excluding `sub` itself)?
+    fn strictly_derives(&self, sub: &str, sup: &str) -> Option<bool> {
+        self.derives_impl(sub, sup, true)
+    }
+
+    fn derives_impl(&self, sub: &str, sup: &str, strict: bool) -> Option<bool> {
         let sup_ci = self.class(sup)?;
         if sup_ci.interface {
-            return None;
+            let sup_base = class_base(sup);
+            let sup_short = sup_base.rsplit("::").next();
+            let matches_sup = |name: &str| {
+                let cb = class_base(name);
+                cb == sup_base
+                    || (sup_short.is_some_and(|s| cb.rsplit("::").next() == Some(s))
+                        && self.is_class_name(sup_short.unwrap()))
+            };
+            let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+            let mut seen: HashSet<String> = HashSet::default();
+            if strict {
+                if let Some(sub_ci) = self.class(sub) {
+                    if let Some(b) = &sub_ci.base {
+                        queue.push_back(b.clone());
+                    }
+                    for imp in &sub_ci.implements {
+                        queue.push_back(imp.clone());
+                    }
+                }
+            } else {
+                queue.push_back(sub.to_string());
+            }
+            while let Some(cn) = queue.pop_front() {
+                if !seen.insert(cn.clone()) {
+                    continue;
+                }
+                if matches_sup(&cn) {
+                    return Some(true);
+                }
+                if let Some(ci) = self.class(&cn) {
+                    if let Some(b) = &ci.base {
+                        queue.push_back(b.clone());
+                    }
+                    for imp in &ci.implements {
+                        queue.push_back(imp.clone());
+                    }
+                }
+            }
+            return Some(false);
         }
         let chain = self.class_chain_any(sub)?;
         let sup_short = class_base(sup).rsplit("::").next();
-        for (c, _) in &chain {
+        for (c, _) in chain.iter().skip(usize::from(strict)) {
             let cb = class_base(c);
-            if cb == class_base(sup)
+            let name_match = cb == class_base(sup)
                 || (sup_short.is_some_and(|s| cb.rsplit("::").next() == Some(s))
-                    && self.is_class_name(sup_short.unwrap()))
-            {
+                    && self.is_class_name(sup_short.unwrap()));
+            if name_match {
+                if class_tag_sig(c).is_some()
+                    && self.param_class(class_base(sup)).is_some()
+                    && self.same_spec_of(c, sup) == Some(false)
+                {
+                    continue;
+                }
                 return Some(true);
             }
         }
@@ -2612,6 +2685,42 @@ impl<'a> Ck<'a> {
             }
         }
         None
+    }
+
+    /// §8.30.3–§8.30.5: the builtin `std::weak_reference` instance/static
+    /// methods have FIXED signatures even though the class is not in
+    /// `module.classes` (so `class_method` finds none). `clear()` is a void
+    /// function with no arguments (§8.30.4); `get()` takes no arguments
+    /// (§8.30.3); `get_id(T obj)` takes exactly one (§8.30.5). Routing them
+    /// through the generic `check_call`/`check_call_kind` rejects
+    /// `wr.clear(1)` (too many arguments) and `int x = wr.clear();`
+    /// (void used as a value).
+    fn weak_reference_builtin_sig(member: &str) -> Option<Sig> {
+        use crate::ast::types::PortDirection;
+        let port = |name: &str| PortSig {
+            name: name.to_string(),
+            dir: PortDirection::Input,
+            ty: Ty::Unknown,
+            has_default: false,
+        };
+        Some(match member {
+            "get" => Sig {
+                ret: Ty::Unknown,
+                ports: vec![],
+                is_task: false,
+            },
+            "clear" => Sig {
+                ret: Ty::Void,
+                ports: vec![],
+                is_task: false,
+            },
+            "get_id" => Sig {
+                ret: Ty::int(Some(64), true, false),
+                ports: vec![port("obj")],
+                is_task: false,
+            },
+            _ => return None,
+        })
     }
 
     /// Whether `member` is one of an enum written in a parameter of `class`
@@ -3632,6 +3741,9 @@ impl<'a> Ck<'a> {
                         if self.same_spec_of(a, b) != Some(false) {
                             return None;
                         }
+                        if self.strictly_derives(b, a) == Some(true) {
+                            return None;
+                        }
                         let sig = |n: &str| {
                             class_tag_sig(n)
                                 .map(str::to_string)
@@ -3655,6 +3767,32 @@ impl<'a> Ck<'a> {
                         None
                     }
                 }
+                Ty::Int { .. }
+                | Ty::Real { .. }
+                | Ty::Str
+                | Ty::Chandle
+                | Ty::Event
+                | Ty::Enum { .. }
+                | Ty::Struct(_)
+                | Ty::Unpacked { .. } => Some(format!(
+                    "illegal assignment: cannot assign {} to class {} (only a class handle or null is allowed, IEEE 1800-2023 §6.18, §8.4)",
+                    rt.describe(),
+                    class_base(a)
+                )),
+                _ => None,
+            },
+            Ty::Chandle => match rt {
+                Ty::Int { .. }
+                | Ty::Real { .. }
+                | Ty::Str
+                | Ty::Class(_)
+                | Ty::Event
+                | Ty::Enum { .. }
+                | Ty::Struct(_)
+                | Ty::Unpacked { .. } => Some(format!(
+                    "illegal assignment: cannot assign {} to chandle (IEEE 1800-2023 §8.4)",
+                    rt.describe()
+                )),
                 _ => None,
             },
             Ty::Unpacked { dims: ld, elem: le } => match rt {
@@ -4249,12 +4387,54 @@ impl<'a> Ck<'a> {
                             None => {}
                         }
                     }
+                    ExprKind::Ident(h)
+                        if h.root.is_none()
+                            && h.path.len() >= 2
+                            && h.path[..h.path.len() - 1]
+                                .iter()
+                                .all(|s| s.selects.is_empty()) =>
+                    {
+                        let mname = &h.path[h.path.len() - 1].name.name;
+                        if (mname == "rand_mode" || mname == "constraint_mode")
+                            && let Some(Ty::Class(c)) = self.lookup_var(&h.path[0].name.name)
+                            && h.path.len() == 2
+                            && self.class(&c).is_some_and(|ci| ci.interface)
+                        {
+                            self.report(
+                                e.span,
+                                format!(
+                                    "cannot call '{mname}()' through an interface class handle \
+                                     (IEEE 1800-2023 §8.26.9)"
+                                ),
+                            );
+                        }
+                    }
                     ExprKind::MemberAccess(bx_member_access9) => {let (expr, member) = (&bx_member_access9.expr, &bx_member_access9.member);
                         self.walk_value(expr, true);
-                        if let Ty::Class(c) = self.ty_of(expr)
-                            && let Some(sig) = self.class_method(&c, &member.name)
-                        {
-                            self.check_call(&member.name, &sig, args, e.span);
+                        if let Ty::Class(c) = self.ty_of(expr) {
+                            if (member.name == "rand_mode" || member.name == "constraint_mode")
+                                && self.class(&c).is_some_and(|ci| ci.interface)
+                            {
+                                self.report(
+                                    e.span,
+                                    format!(
+                                        "cannot call '{}()' through an interface class handle \
+                                         (IEEE 1800-2023 §8.26.9)",
+                                        member.name
+                                    ),
+                                );
+                            } else if let Some(sig) = self.class_method(&c, &member.name) {
+                                self.check_call(&member.name, &sig, args, e.span);
+                            } else if class_base(&c) == "weak_reference"
+                                && let Some(sig) = Self::weak_reference_builtin_sig(&member.name)
+                            {
+                                // §8.30.4/§8.30.5: `clear()` (void, no args),
+                                // `get()` (no args) and `get_id(obj)` (one arg)
+                                // are builtins with a FIXED signature.
+                                // `clear(1)` and `int x = wr.clear()` are illegal.
+                                self.check_call(&member.name, &sig, args, e.span);
+                                self.check_call_kind(&member.name, &sig, value, e.span);
+                            }
                         }
                     }
                     _ => {}
@@ -4282,6 +4462,14 @@ impl<'a> Ck<'a> {
                         format!(
                             "increment/decrement operator cannot be applied to enum variable of type '{name}' (IEEE 1800-2023 §6.19.4)"
                         ),
+                    );
+                }
+                if increment && matches!(self.ty_of(operand), Ty::Chandle) {
+                    self.report(
+                        operand.span,
+                        "increment/decrement operator cannot be applied to chandle variable \
+                         (IEEE 1800-2023 §8.4)"
+                            .into(),
                     );
                 }
                 self.walk_value(operand, true);
@@ -5109,6 +5297,18 @@ impl<'a> Ck<'a> {
     /// function names are skipped.
     fn first_nonconst(&self, e: &Expression) -> Option<(String, Span)> {
         let sub = |x: &Expression| self.first_nonconst(x);
+        let is_unscoped_member = match &e.kind {
+            ExprKind::MemberAccess(m) => !m.scoped,
+            ExprKind::Ident(h) => {
+                h.root.is_none() && h.path.len() >= 2 && h.path.iter().all(|s| !s.scoped)
+            }
+            _ => false,
+        };
+        if is_unscoped_member
+            && let Some((_, member, span)) = self.handle_member_of(e)
+        {
+            return Some((member.to_string(), span));
+        }
         match &e.kind {
             ExprKind::Ident(h) => {
                 if h.root.is_some() || h.path.len() != 1 {
@@ -5739,6 +5939,44 @@ impl<'a> Ck<'a> {
                         }
                     }
                 }
+                if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast")
+                    && args.len() == 2
+                    && matches!(self.ty_of(&args[1]), Ty::Class(_))
+                    && !crate::compiler::simulator::relax_class_handle_cast()
+                {
+                    let bad_target = match name.as_str() {
+                        "$__xz_type_cast" => match &args[0].kind {
+                            ExprKind::TypeLiteral(dt) => match dt.as_ref() {
+                                DataType::IntegerAtom { .. }
+                                | DataType::IntegerVector { .. } => Some("an integral type"),
+                                DataType::Simple {
+                                    kind: SimpleType::Chandle,
+                                    ..
+                                } => Some("chandle"),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                        _ => match &args[0].kind {
+                            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                                match self.lookup_type(&h.path[0].name.name) {
+                                    Some(Ty::Int { .. }) => Some("an integral type"),
+                                    Some(Ty::Chandle) => Some("chandle"),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        },
+                    };
+                    if let Some(kind) = bad_target {
+                        out.push((
+                            e.span,
+                            format!(
+                                "cannot cast a class handle to {kind} (IEEE 1800-2023 §8.28, §8.4)"
+                            ),
+                        ));
+                    }
+                }
                 if matches!(name.as_str(), "$signed" | "$unsigned")
                     && args
                         .first()
@@ -5780,6 +6018,13 @@ impl<'a> Ck<'a> {
                          (IEEE 1800-2023 §8.4 Table 8-1)"
                             .into(),
                     ));
+                } else if matches!(ot, Ty::Chandle) && !matches!(op, UnaryOp::LogNot) {
+                    out.push((
+                        e.span,
+                        "unary operator cannot be applied to a chandle \
+                         (IEEE 1800-2023 §8.4)"
+                            .into(),
+                    ));
                 }
                 self.operand_errors(operand, false, out);
             }
@@ -5819,6 +6064,7 @@ impl<'a> Ck<'a> {
                         | BinaryOp::WildcardNeq
                 ) {
                     if let (Ty::Class(a), Ty::Class(b)) = (&lt, &rt)
+                        && class_base(a) != class_base(b)
                         && self.derives(a, b) == Some(false)
                         && self.derives(b, a) == Some(false)
                     {
@@ -5828,6 +6074,15 @@ impl<'a> Ck<'a> {
                                 "cannot compare handles of incompatible classes {a} and {b} \
                                  (IEEE 1800-2023 §8.4 Table 8-1)"
                             ),
+                        ));
+                    } else if (matches!(lt, Ty::Class(_)) && matches!(rt, Ty::Int { .. }))
+                        || (matches!(rt, Ty::Class(_)) && matches!(lt, Ty::Int { .. }))
+                    {
+                        out.push((
+                            e.span,
+                            "cannot compare a class handle with an integral value \
+                             (IEEE 1800-2023 §8.4 Table 8-1)"
+                                .into(),
                         ));
                     }
                 } else if matches!(
@@ -5882,11 +6137,174 @@ impl<'a> Ck<'a> {
             }
             ExprKind::Index { expr, index } => {
                 let base_ty = self.ty_of(expr);
+                if matches!(base_ty, Ty::Chandle) {
+                    out.push((
+                        e.span,
+                        "cannot dereference or index a chandle (IEEE 1800-2023 §8.4)".into(),
+                    ));
+                }
                 self.check_assoc_index_type(&base_ty, index, out);
                 self.operand_errors(expr, false, out);
                 self.operand_errors(index, false, out);
             }
+            ExprKind::MemberAccess(bx_member_access13) => {
+                if bx_member_access13.scoped
+                    && let ExprKind::Ident(h) = &bx_member_access13.expr.kind
+                    && h.root.is_none()
+                    && h.path.len() == 1
+                {
+                    let head = h.path[0].name.name.as_str();
+                    if self.lookup_var(head).is_some()
+                        && self.lookup_type(head).is_none()
+                        && !self.env.classes.contains_key(head)
+                        && !self.env.packages.contains_key(head)
+                    {
+                        out.push((
+                            e.span,
+                            format!(
+                                "cannot use '::' scope resolution on variable '{head}' \
+                                 (IEEE 1800-2023 §8.23)"
+                            ),
+                        ));
+                    } else if let Some(ty) = self.lookup_type(head)
+                        && !matches!(ty, Ty::Class(_) | Ty::Unknown)
+                    {
+                        out.push((
+                            e.span,
+                            format!(
+                                "cannot use '::' scope resolution on non-class typedef '{head}' \
+                                 (IEEE 1800-2023 §8.23)"
+                            ),
+                        ));
+                    } else if let Some(ci) = self.class(head)
+                        && ci.param
+                        && ci.params.iter().any(|p| !p.has_default)
+                        && self.cur_class.as_deref() != Some(head)
+                        && self
+                            .cur_class
+                            .as_deref()
+                            .is_none_or(|cc| self.derives(cc, head) != Some(true))
+                        && (ci.params.iter().any(|p| p.name == bx_member_access13.member.name)
+                            || ci.const_params.contains(&bx_member_access13.member.name))
+                    {
+                        out.push((
+                            e.span,
+                            format!(
+                                "cannot access '{head}::{}' of parameterized class '{head}' \
+                                 without specialization (IEEE 1800-2023 §8.25.1)",
+                                bx_member_access13.member.name
+                            ),
+                        ));
+                    }
+                } else if !bx_member_access13.scoped
+                    && let Some((cn, member, span)) = self.handle_member_of(e)
+                    && let Some(chain) = self.class_chain_any(&cn)
+                {
+                    for (_, ci) in &chain {
+                        if ci.props.contains_key(member) {
+                            break;
+                        }
+                        if ci.params.iter().any(|p| p.is_type && p.name == member)
+                            || ci.types.contains_key(member)
+                        {
+                            out.push((
+                                span,
+                                format!(
+                                    "cannot access type parameter or typedef '{member}' through \
+                                     an object handle (IEEE 1800-2023 §8.5)"
+                                ),
+                            ));
+                            break;
+                        }
+                    }
+                }
+                if matches!(self.ty_of(&bx_member_access13.expr), Ty::Chandle) {
+                    out.push((
+                        e.span,
+                        "cannot dereference a chandle (IEEE 1800-2023 §8.4)".into(),
+                    ));
+                }
+                self.operand_errors(&bx_member_access13.expr, false, out);
+            }
             ExprKind::Ident(h) => {
+                if h.root.is_none() && h.path.len() >= 2 && h.path[1].scoped {
+                    let head = h.path[0].name.name.as_str();
+                    let member = h.path[1].name.name.as_str();
+                    if self.lookup_var(head).is_some()
+                        && self.lookup_type(head).is_none()
+                        && !self.env.classes.contains_key(head)
+                        && !self.env.packages.contains_key(head)
+                    {
+                        out.push((
+                            e.span,
+                            format!(
+                                "cannot use '::' scope resolution on variable '{head}' \
+                                 (IEEE 1800-2023 §8.23)"
+                            ),
+                        ));
+                    } else if let Some(ty) = self.lookup_type(head)
+                        && !matches!(ty, Ty::Class(_) | Ty::Unknown)
+                    {
+                        out.push((
+                            e.span,
+                            format!(
+                                "cannot use '::' scope resolution on non-class typedef '{head}' \
+                                 (IEEE 1800-2023 §8.23)"
+                            ),
+                        ));
+                    } else if let Some(ci) = self.class(head)
+                        && ci.param
+                        && ci.params.iter().any(|p| !p.has_default)
+                        && self.cur_class.as_deref() != Some(head)
+                        && self
+                            .cur_class
+                            .as_deref()
+                            .is_none_or(|cc| self.derives(cc, head) != Some(true))
+                        && (ci.params.iter().any(|p| p.name == member)
+                            || ci.const_params.contains(member))
+                    {
+                        out.push((
+                            e.span,
+                            format!(
+                                "cannot access '{head}::{member}' of parameterized class '{head}' \
+                                 without specialization (IEEE 1800-2023 §8.25.1)"
+                            ),
+                        ));
+                    }
+                } else if h.root.is_none()
+                    && h.path.len() >= 2
+                    && !h.path[1].scoped
+                    && let Some((cn, member, span)) = self.handle_member_of(e)
+                    && let Some(chain) = self.class_chain_any(&cn)
+                {
+                    for (_, ci) in &chain {
+                        if ci.props.contains_key(member) {
+                            break;
+                        }
+                        if ci.params.iter().any(|p| p.is_type && p.name == member)
+                            || ci.types.contains_key(member)
+                        {
+                            out.push((
+                                span,
+                                format!(
+                                    "cannot access type parameter or typedef '{member}' through \
+                                     an object handle (IEEE 1800-2023 §8.5)"
+                                ),
+                            ));
+                            break;
+                        }
+                    }
+                }
+                if h.root.is_none()
+                    && !h.path.is_empty()
+                    && (h.path.len() >= 2 || !h.path[0].selects.is_empty())
+                    && matches!(self.lookup_var(&h.path[0].name.name), Some(Ty::Chandle))
+                {
+                    out.push((
+                        e.span,
+                        "cannot dereference a chandle (IEEE 1800-2023 §8.4)".into(),
+                    ));
+                }
                 if h.root.is_none()
                     && !h.path.is_empty()
                     && h.path.iter().any(|s| !s.selects.is_empty())
@@ -6354,6 +6772,7 @@ impl<'a> Ck<'a> {
                     Some(Lifetime::Static) => false,
                     None => self.auto_ctx,
                 };
+                self.check_var_decl_scope_prefix(data_type);
                 let t = self.resolve(data_type);
                 for d in declarators {
                     self.check_const_dims(&d.name.name, data_type, &d.dimensions);
@@ -6498,6 +6917,39 @@ impl<'a> Ck<'a> {
         self.auto_ctx = saved_auto;
     }
 
+    /// §8.23 / §8.26.4: a `::` scope prefix in a variable declaration may
+    /// only name a package, a real class, or a typedef of a real class (not an
+    /// interface-based typedef, non-class typedef, or type parameter).
+    fn check_var_decl_scope_prefix(&mut self, dt: &DataType) {
+        let DataType::TypeReference { name, span, .. } = dt else {
+            return;
+        };
+        let Some(first) = name.scopes.first() else {
+            return;
+        };
+        let head = first.name.name.as_str();
+        if head == "std"
+            || head == "$unit"
+            || self.env.packages.contains_key(head)
+            || self.class(head).is_some()
+        {
+            return;
+        }
+        let is_non_class_typedef = self
+            .lookup_type(head)
+            .is_some_and(|ty| !matches!(ty, Ty::Class(_)));
+        let is_type_param = self.enclosing_type_param(head);
+        if (is_non_class_typedef || is_type_param) && self.seen.insert(span.start as usize) {
+            self.report(
+                *span,
+                format!(
+                    "class scope resolution '::' cannot be applied to '{head}' \
+                     in a variable declaration (IEEE 1800-2023 §8.23)"
+                ),
+            );
+        }
+    }
+
     fn walk_class(&mut self, c: &ClassDeclaration) {
         self.push();
         self.top().generic = !c.params.is_empty();
@@ -6551,6 +7003,7 @@ impl<'a> Ck<'a> {
         for it in &c.items {
             match it {
                 ClassItem::Property(p) => {
+                    self.check_var_decl_scope_prefix(&p.data_type);
                     let t = self.resolve(&p.data_type);
                     for d in &p.declarators {
                         self.check_const_dims(&d.name.name, &p.data_type, &d.dimensions);
@@ -6577,6 +7030,7 @@ impl<'a> Ck<'a> {
         for it in items {
             match it {
                 ModuleItem::DataDeclaration(d) => {
+                    self.check_var_decl_scope_prefix(&d.data_type);
                     let t = self.resolve(&d.data_type);
                     for dc in &d.declarators {
                         self.check_const_dims(&dc.name.name, &d.data_type, &dc.dimensions);

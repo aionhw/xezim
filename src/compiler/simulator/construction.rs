@@ -114,7 +114,7 @@ impl Simulator {
                 let Some(class) = self.module.classes.get(scope) else {
                     continue;
                 };
-                for (name, _) in &class.param_defaults {
+                for (name, _) in class.param_defaults.iter() {
                     if visible.insert(name.as_str())
                         && let Some(value) = values.get(&format!("{scope}::{name}"))
                     {
@@ -204,7 +204,7 @@ impl Simulator {
                     let Some(c) = self.module.classes.get(cn) else {
                         break;
                     };
-                    for (pname, _) in &c.param_defaults {
+                    for (pname, _) in c.param_defaults.iter() {
                         if let Some(v) = instance.get_unslotted_prop(pname) {
                             params.entry(pname.clone()).or_insert_with(|| v.clone());
                         }
@@ -214,7 +214,7 @@ impl Simulator {
                     // whose width is that of the concrete type this
                     // specialization selects, so the range folds against
                     // the instance actually being built.
-                    for tp in &c.type_param_names {
+                    for tp in c.type_param_names.iter() {
                         if params.contains_key(tp) {
                             continue;
                         }
@@ -307,7 +307,7 @@ impl Simulator {
             // §8.12 item 2: "The object handle of an embedded covergroup shall
             // be set to null in the new object."
             let base = cd.name.split('#').next().unwrap_or(&cd.name);
-            for (prop, sig) in &cd.properties {
+            for (prop, sig) in cd.properties.iter() {
                 let is_first = seen_props.insert(prop.clone());
                 if sig.type_name.as_deref() == Some(prop)
                     && self
@@ -327,7 +327,7 @@ impl Simulator {
                     }
                 }
             }
-            for (prop, &(w, max)) in &cd.queue_properties {
+            for (prop, &(w, max)) in cd.queue_properties.iter() {
                 if !Self::coll_decl_live(&cd.name, prop, &hidden) {
                     continue;
                 }
@@ -457,7 +457,7 @@ impl Simulator {
                     }
                 }
             }
-            for (prop, &is_str) in &cd.assoc_properties {
+            for (prop, &is_str) in cd.assoc_properties.iter() {
                 if !Self::coll_decl_live(&cd.name, prop, &hidden) {
                     continue;
                 }
@@ -626,6 +626,94 @@ impl Simulator {
         }
         if let Some(disabled) = self.constraint_mode_disabled.get(&src_handle).cloned() {
             self.constraint_mode_disabled.insert(new_handle, disabled);
+        }
+        // §8.12 / §18.4/§18.14: a shallow copy captures the source's RNG stream
+        // and randc / dist schedule state so the copy randomizes exactly like the
+        // source from its current position. As the reference simulator does, both
+        // the source and the copy then hold private per-object streams at the
+        // same position: the source leaves the caller/process stream and the copy
+        // starts from the same state, so later interleaved `randomize()` calls on
+        // the two objects stay in lockstep.
+        let src_stream = if let Some(&h) = self
+            .obj_rng
+            .get(&src_handle)
+            .or_else(|| self.obj_default_rng.get(&src_handle))
+        {
+            h
+        } else {
+            // Replicate `cur_rng()` precedence: innermost object on the
+            // randomize stack that owns a stream, else the process stream.
+            match self
+                .obj_rng_stack
+                .iter()
+                .rev()
+                .copied()
+                .find(|h| self.obj_rng.contains_key(h))
+            {
+                Some(h) => self.obj_rng[&h],
+                None => *self.process_rng(self.current_pid),
+            }
+        };
+        self.obj_rng.insert(src_handle, src_stream);
+        self.obj_rng.insert(new_handle, src_stream);
+        // Clone (not move) each per-instance randc/dist schedule to the copy.
+        let src_keys: Vec<(usize, String)> = self
+            .randc_used
+            .keys()
+            .chain(self.randc_pending.keys())
+            .chain(self.dist_decks.keys())
+            .filter(|(h, _)| *h == src_handle)
+            .cloned()
+            .collect();
+        for (_, name) in src_keys {
+            let src_key = (src_handle, name.clone());
+            let dst_key = (new_handle, name);
+            if let Some(v) = self.randc_used.get_mut(&src_key).cloned() {
+                self.randc_used.insert(dst_key.clone(), v);
+            }
+            if let Some(v) = self.randc_pending.get_mut(&src_key).cloned() {
+                self.randc_pending.insert(dst_key.clone(), v);
+            }
+            if let Some(v) = self.dist_decks.get_mut(&src_key).cloned() {
+                self.dist_decks.insert(dst_key, v);
+            }
+        }
+        let wide_src: Vec<(usize, String)> = self
+            .randc_wide
+            .keys()
+            .filter(|(h, _)| *h == src_handle)
+            .cloned()
+            .collect();
+        for (_, name) in wide_src {
+            if let Some(v) = self.randc_wide.get(&(src_handle, name.clone())).copied() {
+                self.randc_wide.insert((new_handle, name), v);
+            }
+        }
+        let wide_pend: Vec<(usize, String)> = self
+            .randc_wide_pending
+            .keys()
+            .filter(|(h, _)| *h == src_handle)
+            .cloned()
+            .collect();
+        for (_, name) in wide_pend {
+            if let Some(v) =
+                self.randc_wide_pending
+                    .get(&(src_handle, name.clone()))
+                    .cloned()
+            {
+                self.randc_wide_pending.insert((new_handle, name), v);
+            }
+        }
+        let picked: Vec<String> = self
+            .dist_picked_once
+            .iter()
+            .filter(|(h, _)| *h == src_handle)
+            .map(|(_, n)| n.clone())
+            .collect();
+        for name in picked {
+            if self.dist_picked_once.contains(&(src_handle, name.clone())) {
+                self.dist_picked_once.insert((new_handle, name));
+            }
         }
         // §8.12: instance handles are copied, so a live virtual-interface
         // binding of the source object is shared by the copy. A declared
@@ -3400,7 +3488,7 @@ impl Simulator {
             let Some(cd) = cn.and_then(|c| self.module.classes.get(c)) else {
                 break;
             };
-            for (n, _) in &cd.param_defaults {
+            for (n, _) in cd.param_defaults.iter() {
                 if cd.type_param_names.iter().any(|t| t == n) {
                     continue;
                 }
@@ -3448,7 +3536,7 @@ impl Simulator {
         // shadowing its ancestors'.
         let mut frame = self.take_pooled_frame();
         for c in chain {
-            for (pn, _) in &c.param_defaults {
+            for (pn, _) in c.param_defaults.iter() {
                 if let Some(v) = instance.get_unslotted_prop(pn) {
                     frame.entry(pn.clone()).or_insert_with(|| v.clone());
                 }
@@ -3506,7 +3594,7 @@ impl Simulator {
         }
         let span = crate::ast::Span::dummy();
         let mut out = Vec::new();
-        for p in &nested.param_order {
+        for p in nested.param_order.iter() {
             if !enc_cd.param_order.contains(p) {
                 break;
             }
@@ -4555,9 +4643,9 @@ impl Simulator {
             // §8.10/§8.25: seed this class AFTER its ancestors' parameters,
             // so a derived property can hide a same-named base parameter.
             if let Some(t) = tpl.as_ref() {
-                if let Some(keys) = &t.property_seed_keys {
+                if let (Some(keys), Some(bp)) = (&t.property_seed_keys, &t.base_props) {
                     for key in &keys[ci] {
-                        instance.insert_unslotted_prop(key.clone(), t.base_props[key].clone());
+                        instance.insert_unslotted_prop(key.clone(), bp[key].clone());
                     }
                 }
             } else {
@@ -4775,7 +4863,7 @@ impl Simulator {
             // `StructCollKind::Fixed` with a per-level `tail_levels` descriptor;
             // element rows materialize lazily in `extra` on first write so zero
             // owned `{h}#...` keys land in `ClassMetadataKeys`.
-            for (prop, &(_, arr_w, _)) in &cdef.array_of_coll_properties {
+            for (prop, &(_, arr_w, _)) in cdef.array_of_coll_properties.iter() {
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections) {
                     continue;
                 }
@@ -4829,7 +4917,7 @@ impl Simulator {
                 Self::apply_extra_tail_levels(ec, tail_levels);
                 self.has_extra_class_colls = true;
             }
-            for (prop, &is_str) in &cdef.assoc_properties {
+            for (prop, &is_str) in cdef.assoc_properties.iter() {
                 let root = prop.split('[').next().unwrap_or(prop);
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(root).is_some_and(|ec| {
@@ -4907,7 +4995,7 @@ impl Simulator {
             }
             // §8.25: a key sized by a class parameter takes this object's
             // specialization, not the default `assoc_index_props` holds.
-            for (prop, kdt) in &cdef.assoc_key_decl_types {
+            for (prop, kdt) in cdef.assoc_key_decl_types.iter() {
                 let root = prop.split('[').next().unwrap_or(prop);
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(root).is_some_and(|ec| {
@@ -4936,7 +5024,7 @@ impl Simulator {
             // scoped name `<handle>#<member>` in the array tables (mirroring the
             // package/module array path) so push_back/size/index/foreach resolve
             // to independent storage with size starting at 0.
-            for (prop, &(width, max)) in &cdef.queue_properties {
+            for (prop, &(width, max)) in cdef.queue_properties.iter() {
                 let root = prop.split('[').next().unwrap_or(prop);
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(root).is_some_and(|ec| {
@@ -4974,7 +5062,7 @@ impl Simulator {
                 // resolves against this specialization's value parameters.
                 let cap_of = |bound: &crate::ast::expr::Expression| {
                     let mut bindings: HashMap<String, Value> = HashMap::default();
-                    for (name, _) in &cdef.param_defaults {
+                    for (name, _) in cdef.param_defaults.iter() {
                         if let Some(value) = ancestor_value_args
                             .get(&cdef.name)
                             .and_then(|args| args.get(name))
@@ -5039,7 +5127,7 @@ impl Simulator {
                     // The object is not on the heap yet: its value parameters
                     // are read from the instance being built.
                     let mut overrides: HashMap<String, Value> = HashMap::default();
-                    for (pn, _) in &cdef.param_defaults {
+                    for (pn, _) in cdef.param_defaults.iter() {
                         if let Some(v) = instance.get_unslotted_prop(pn) {
                             overrides.insert(pn.clone(), v.clone());
                         }
@@ -5129,7 +5217,7 @@ impl Simulator {
             // Per-instance fixed-size array members (`reg_t gpr[4]`): register
             // the instance-scoped name as a real fixed array and default every
             // element to 0 so index reads / foreach see a populated range.
-            for (prop, &(lo, hi, width)) in &cdef.array_properties {
+            for (prop, &(lo, hi, width)) in cdef.array_properties.iter() {
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(prop).is_some_and(|ec| {
                         matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
@@ -5222,7 +5310,7 @@ impl Simulator {
             // register the full shape so nested index access and multi-var
             // foreach resolve, and default every element to 0 (a class-handle
             // element's default is null). Oversized shapes stay lazy.
-            for (prop, (shape, width)) in &cdef.array_nd_properties {
+            for (prop, (shape, width)) in cdef.array_nd_properties.iter() {
                 if !Self::coll_decl_live(&cdef.name, prop, &hidden_collections)
                     || instance.extra_coll(prop).is_some_and(|ec| {
                         matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
@@ -5254,13 +5342,31 @@ impl Simulator {
                 });
                 let shape = own_shape.as_ref().unwrap_or(shape);
                 let (mut fill, elem_su) = self.class_array_elem_fill(cdef, prop, width);
+                let elem_dt = if elem_su.is_none() {
+                    self.class_prop_elem_type(cdef, prop)
+                        .cloned()
+                        .or_else(|| cdef.property_types.get(prop).cloned())
+                } else {
+                    None
+                };
+                if elem_dt.as_ref().is_some_and(|dt| {
+                    let resolved = self.resolve_dt_ref(dt);
+                    super::elaborate::is_type_real_resolved(resolved, &self.module.typedef_types)
+                        || matches!(
+                            resolved,
+                            DataType::TypeReference { name, .. }
+                                if !name.has_scope()
+                                    && instance
+                                        .type_bindings()
+                                        .get(&name.name.name)
+                                        .is_some_and(|b| self.concrete_type_real(b.trim()))
+                        )
+                }) {
+                    fill = Value::from_f64(0.0);
+                }
                 if elem_su.is_none()
                     && self.class_prop_fixed_scalar_nd(cdef, &classes_to_init, prop)
                 {
-                    let elem_dt = self
-                        .class_prop_elem_type(cdef, prop)
-                        .cloned()
-                        .or_else(|| cdef.property_types.get(prop).cloned());
                     if elem_dt.as_ref().is_some_and(|dt| {
                         matches!(
                             self.resolve_dt_ref(dt),
@@ -5512,6 +5618,10 @@ impl Simulator {
             instance.set_spec(computed_spec.clone());
         }
         self.heap.place(handle, Some(Box::new(instance)));
+        // §18.14.1: each object owns an independent RNG stream seeded from the
+        // creating thread's stream at `new()`.
+        let obj_stream = self.process_rng(self.current_pid).child_stream();
+        self.obj_default_rng.insert(handle, obj_stream);
         // §8.25 / §6.20.2: the ELEMENT width of a fixed-array or queue member
         // follows this specialization too (`bit [W-1:0] a[2]`, `T q[$]`).
         // The per-instance storage registered above used the class table's
@@ -5540,7 +5650,7 @@ impl Simulator {
             None => {
                 let mut v = Vec::new();
                 for (ci, cdef) in classes_to_init.iter().enumerate() {
-                    for (prop, sig) in &cdef.properties {
+                    for (prop, sig) in cdef.properties.iter() {
                         if !(cdef.queue_properties.contains_key(prop)
                             || cdef.assoc_properties.contains_key(prop)
                             || cdef.array_properties.contains_key(prop)

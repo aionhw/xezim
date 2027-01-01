@@ -400,7 +400,13 @@ impl Simulator {
             if let Some(dt) = self.class_local_typedef(cname, tn) {
                 return Self::ret_conv_of(super::elaborate::resolve_typedef_chain(dt, tt), tt);
             }
-            if self.class_member_names().params.contains(tn) {
+            if self.class_member_names().params.contains(tn)
+                || self
+                    .module
+                    .classes
+                    .get(cname)
+                    .is_some_and(|cd| cd.type_param_names.iter().any(|t| t == tn))
+            {
                 return match self.type_param_concrete_in(rt, cname) {
                     Some(c) => self.concrete_ret_conv(&c),
                     None => RetConv::Keep,
@@ -1105,14 +1111,19 @@ impl Simulator {
             && matches!(
                 port.data_type,
                 DataType::IntegerAtom { .. }
-                    | DataType::IntegerVector { .. }
-                    | DataType::Implicit { .. }
                     | DataType::Real { .. }
                     | DataType::Simple {
                         kind: crate::ast::types::SimpleType::String,
                         ..
                     }
             )
+            || (port.dimensions.is_empty()
+                && matches!(
+                    &port.data_type,
+                    DataType::IntegerVector { dimensions, .. }
+                        | DataType::Implicit { dimensions, .. }
+                        if dimensions.len() <= 1
+                ))
     }
 
     /// The SHAPE a call actual may be context-sized for: a plain scalar

@@ -255,6 +255,12 @@ fn print_usage() {
                    reference toolchains this is a suppressible run-time error
                    rather than a compile rejection; enable to let such
                    designs run. Also enabled by XEZIM_RELAX_TAGGED_MEMBER=1.
+  --relax-class-handle-cast  Accept a bit-stream cast
+                   of a class handle to an integral or chandle type
+                   (`p = bit[31:0]'(h)`), yielding the handle's integer
+                   value. IEEE 1800-2023 §6.22.5/§6.24.3 treats class handles
+                   as type-incompatible with all other types. Off by default. Also enabled by
+                   XEZIM_RELAX_CLASS_HANDLE_CAST=1.
   --compat         Other simulators' defaults in one flag: no time cap (an
                    explicit --max-time or -do run time still sets one),
                    --relax-implicit-static, --relax-driver-conflicts and
@@ -1323,6 +1329,9 @@ fn process_command_file(
                 }
                 "--relax-tagged-member" => {
                     xezim::compiler::simulator::set_relax_tagged_member(true);
+                }
+                "--relax-class-handle-cast" => {
+                    xezim::compiler::simulator::set_relax_class_handle_cast(true);
                 }
                 _ if t.starts_with("+define+") => {
                     push_plus_define(t, defines);
@@ -2945,6 +2954,9 @@ fn run_main() -> i32 {
             }
             "--relax-tagged-member" => {
                 xezim::compiler::simulator::set_relax_tagged_member(true);
+            }
+            "--relax-class-handle-cast" => {
+                xezim::compiler::simulator::set_relax_class_handle_cast(true);
             }
             // The end-of-run [PROF] report (edge-block, settle and timing
             // counters). The CLI flag and environment share the same check.
@@ -4576,7 +4588,7 @@ suppressed but the explicit SDF annotation still applies."
                 let lint = xezim::should_fail_lint::lint_should_fail(&dv, &elab);
                 if !lint.is_empty() {
                     for e in &lint {
-                        eprintln!("error: {}", e);
+                        report_fatal_error(e);
                     }
                     std::process::exit(1);
                 }
@@ -4842,17 +4854,40 @@ fn report_parse_diagnostics(
 /// Print a fatal parse/elaboration error. A message that is already a
 /// located diagnostic (`file:line:col: error: ...`, or a "Parse errors in"
 /// block of them) stands on its own; anything else gets the generic prefix.
+/// A multi-message error (multiple lint violations joined with newlines) is
+/// judged message by message, so an already-located diagnostic (and its
+/// indented source-context lines) keeps its `file:line:col:` prefix instead
+/// of being wrapped as `Simulation error:`.
 fn report_fatal_error(e: &str) {
     let first = e.lines().next().unwrap_or("");
-    let located = first.starts_with("In file included from")
+    // Whole-block diagnostics: the leading marker names the format; every line
+    // is already part of one located report and must print verbatim.
+    if first.starts_with("In file included from")
         || first.starts_with("Parse errors in")
         || first.starts_with("Strict check failed in")
         || first.starts_with("Preprocessing failed in")
-        || first.contains(": error: ");
-    if located {
+    {
         eprintln!("{}", e);
-    } else {
-        eprintln!("Simulation error: {}", e);
+        return;
+    }
+    let lines: Vec<&str> = e.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        // A located diagnostic starts a verbatim block (header + the indented
+        // `N | source` / `| ^~~` context lines that follow it).
+        if line.contains(": error: ") || line.contains(": warning: ") {
+            eprintln!("{}", line);
+            i += 1;
+            // Consume continuation (indented or blank) lines verbatim.
+            while i < lines.len() && (lines[i].is_empty() || lines[i].starts_with(char::is_whitespace)) {
+                eprintln!("{}", lines[i]);
+                i += 1;
+            }
+        } else {
+            eprintln!("Simulation error: {}", line);
+            i += 1;
+        }
     }
 }
 

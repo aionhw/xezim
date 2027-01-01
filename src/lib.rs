@@ -323,6 +323,10 @@ fn design_cache_key_for(
     // zero-fills or space-pads — a cached design must not serve the
     // other mode.
     hash.bytes(&[compiler::simulator::relax_format_zero_pad() as u8]);
+    // §6.22.5: whether class-handle→integral casts are accepted (relax) or
+    // rejected (strict) changes which designs elaborate, so a cached design
+    // must not serve the other mode.
+    hash.bytes(&[compiler::simulator::relax_class_handle_cast() as u8]);
     // An opt-in parser relaxation or keyword set accepts other source.
     for f in sv_parser::relax_flags() {
         hash.bytes(&[f.get() as u8]);
@@ -1276,7 +1280,7 @@ fn reinstall_ooc_constraint_bodies(
                 .get_mut(class_name)
                 .map(std::sync::Arc::make_mut)
             {
-                if let Some(con) = cd.constraints.get_mut(constraint_name) {
+                if let Some(con) = std::sync::Arc::make_mut(&mut cd.constraints).get_mut(constraint_name) {
                     // The prototype may be shared with other copies of the
                     // class; the body belongs to this one.
                     let con = std::sync::Arc::make_mut(con);
@@ -1699,7 +1703,11 @@ fn simulate_multi_inner(
             let dv: Vec<&SourceDefinition> = definitions.values().collect();
             let lint = should_fail_lint::lint_should_fail(&dv, &elab);
             if !lint.is_empty() {
-                return Err(lint.join("; "));
+                // Keep each message on its own line: `report_fatal_error`
+                // judges located-ness per line, so a message that already
+                // carries a `file:line:col:` prefix keeps it instead of the
+                // whole batch being wrapped as one `Simulation error:`.
+                return Err(lint.join("\n"));
             }
         }
 

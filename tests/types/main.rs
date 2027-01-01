@@ -100,6 +100,7 @@ mod local_localparam_width;
 mod local_packed_struct_alias;
 mod logical_shift_self_width;
 mod bitstream_cast_dynamic_members;
+mod bitstream_cast_dynamic_members_strict;
 mod lrm_audit_bitstream_casts;
 mod lrm_audit_procedural_locals;
 mod lrm_audit_struct_member_defaults;

@@ -181,14 +181,6 @@ impl Simulator {
                         return Some(Some(v.clone()));
                     }
                 }
-                if let Some(b) = self.iface_alias_for(raw) {
-                    if !self.data_name_shadows_iface(raw) {
-                        return Some(Some(b));
-                    }
-                }
-                if self.is_interface_instance(raw) && !self.data_name_shadows_iface(raw) {
-                    return Some(Some(raw.clone()));
-                }
                 // A STATIC vif member read BARE inside a method. Its cell is
                 // the class-scope one, which the per-object table above cannot
                 // see, so the bound static missed; the "declared vif property
@@ -217,7 +209,8 @@ impl Simulator {
                         self.current_spec.as_ref(),
                     ));
                 }
-                // A DECLARED vif property of `this` with no binding: unbound.
+                // A DECLARED vif property of `this` with no binding: unbound
+                // (§25.9: must not fall back to a same-named module interface).
                 if let Some(th) = self
                     .this_stack
                     .last()
@@ -242,6 +235,14 @@ impl Simulator {
                         }
                         cur = cd.extends.as_deref();
                     }
+                }
+                if let Some(b) = self.iface_alias_for(raw) {
+                    if !self.data_name_shadows_iface(raw) {
+                        return Some(Some(b));
+                    }
+                }
+                if self.is_interface_instance(raw) && !self.data_name_shadows_iface(raw) {
+                    return Some(Some(raw.clone()));
                 }
                 None
             }
@@ -6347,8 +6348,17 @@ impl Simulator {
         {
             *id
         } else {
-            let name = format!("{bound}.{}", read.leaf);
-            let id = *self.signal_name_to_id.get(name.as_str())?;
+            let id = match &read.access {
+                VifAccess::Clocking(sig) => {
+                    let cb = format!("{bound}.{}", read.leaf);
+                    let mirror = Self::clocking_mirror_name(&self.module, &cb, sig);
+                    *self.signal_name_to_id.get(mirror.as_str())?
+                }
+                _ => {
+                    let name = format!("{bound}.{}", read.leaf);
+                    *self.signal_name_to_id.get(name.as_str())?
+                }
+            };
             read.cached.get_or_init(|| (bound.to_string(), id));
             id
         };
@@ -6378,10 +6388,29 @@ impl Simulator {
             return Some(Value::zero(1));
         }
         let value = &self.signal_table[id];
-        Some(if let VifAccess::Packed(off, w) = read.access {
-            value.range_select((off + w - 1) as usize, off as usize)
-        } else {
-            value.clone()
+        Some(match read.access {
+            VifAccess::Packed(off, w) => {
+                value.range_select((off + w - 1) as usize, off as usize)
+            }
+            VifAccess::PackedElem(reg, ew, (left, right)) => {
+                let Some(idx) = self.vm_regs[reg as usize].to_index() else {
+                    return Some(Value::new(ew));
+                };
+                if idx < left.min(right) || idx > left.max(right) {
+                    return Some(Value::new(ew));
+                }
+                let slot = if left >= right {
+                    idx - right
+                } else {
+                    right - idx
+                };
+                let off = (slot as usize).checked_mul(ew as usize)?;
+                if off + ew as usize > value.width as usize {
+                    return Some(Value::new(ew));
+                }
+                value.range_select(off + ew as usize - 1, off)
+            }
+            _ => value.clone(),
         })
     }
 }

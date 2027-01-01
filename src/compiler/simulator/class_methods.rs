@@ -101,21 +101,20 @@ impl Simulator {
         if m == "new" {
             return None;
         }
+        let cid = self.exact_class_meta_id(decl_cls)?;
+        let slot = self.intern_method_slot(m);
         // A function of the class tables alone: memoized per (class, method).
-        if let Some(hit) = self
-            .nonvirtual_target_cache
-            .borrow()
-            .get(decl_cls)
-            .and_then(|by_m| by_m.get(m))
+        if let Some(mslot) = slot
+            && let Some(hit) = self.nonvirtual_target_cache.borrow().get(&(cid, mslot))
         {
             return hit.clone();
         }
         let v = self.nonvirtual_target_class_walk(decl_cls, m);
-        self.nonvirtual_target_cache
-            .borrow_mut()
-            .entry(decl_cls.to_string())
-            .or_default()
-            .insert(m.to_string(), v.clone());
+        if let Some(mslot) = slot {
+            self.nonvirtual_target_cache
+                .borrow_mut()
+                .insert((cid, mslot), v.clone());
+        }
         v
     }
 
@@ -281,7 +280,7 @@ impl Simulator {
                         })
                         .map(|(n, _)| n.clone()),
                 );
-                for (n, dt) in &cd.property_types {
+                for (n, dt) in cd.property_types.iter() {
                     // §7.4.1 / §6.18: an alias-typed or enum-typed property
                     // (`byte_t tx;`, `e_t [1:0] penum;`) is a packed vector
                     // too. Its dimensions live behind the typedef, so the
@@ -459,7 +458,7 @@ impl Simulator {
             ident_slow.extend(vif_props.iter().cloned());
             ident_slow.extend(self.struct_capable_names().iter().cloned());
             for (cn, cd) in self.module.classes.iter() {
-                for (p, dt) in &cd.property_types {
+                for (p, dt) in cd.property_types.iter() {
                     if self.class_dt_is_event(cn, dt) || self.event_param_prop(cn, p, dt) {
                         ident_slow.insert(p.clone());
                     }
@@ -665,7 +664,7 @@ impl Simulator {
         }
         let mut coll_candidates = Vec::new();
         for (ci, cdef) in chain.iter().enumerate() {
-            for (prop, sig) in &cdef.properties {
+            for (prop, sig) in cdef.properties.iter() {
                 if cdef.queue_properties.contains_key(prop)
                     || cdef.assoc_properties.contains_key(prop)
                     || cdef.array_properties.contains_key(prop)
@@ -681,7 +680,7 @@ impl Simulator {
         }
         let mut struct_defaults = Vec::new();
         for cdef in chain.iter().rev() {
-            for (prop, dt) in &cdef.property_types {
+            for (prop, dt) in cdef.property_types.iter() {
                 if cdef.static_properties.contains(prop)
                     || cdef.property_inits.contains_key(prop)
                     || !cdef.properties.contains_key(prop)
@@ -704,7 +703,7 @@ impl Simulator {
         // at its type's default; an absent cell read back 0.
         let mut struct_cells = Vec::new();
         for cdef in chain.iter().rev() {
-            for (prop, dt) in &cdef.property_types {
+            for (prop, dt) in cdef.property_types.iter() {
                 if cdef.static_properties.contains(prop)
                     || cdef.property_inits.contains_key(prop)
                     || !cdef.properties.contains_key(prop)
@@ -726,6 +725,16 @@ impl Simulator {
             }
         }
         let layout = std::rc::Rc::new(self.class_layout(chain, &base_props));
+        // Invariant: the slot layout is built from the same keys/values that
+        // seed `base_props`, so they must agree in count (every instance
+        // property gets a slot). Active under debug (the full test suite);
+        // a mismatch means the layout and `base_props` drifted.
+        debug_assert_eq!(
+            layout.keys.len(),
+            base_props.len(),
+            "ClassLayout out of sync with base_props"
+        );
+        let base_props = property_seed_keys.is_some().then_some(base_props);
         let t = std::rc::Rc::new(InstTemplate {
             root_without_initializers: chain.len() == 1
                 && chain[0].extends.is_none()
@@ -744,15 +753,6 @@ impl Simulator {
             struct_cells,
             layout,
         });
-        // Invariant: the slot layout is built from the same keys/values that
-        // seed `base_props`, so they must agree in count (every instance
-        // property gets a slot). Active under debug (the full test suite);
-        // a mismatch means the layout and `base_props` drifted.
-        debug_assert_eq!(
-            t.layout.keys.len(),
-            t.base_props.len(),
-            "ClassLayout out of sync with base_props"
-        );
         self.inst_templates
             .borrow_mut()
             .insert(leaf.to_string(), t.clone());
@@ -785,6 +785,8 @@ impl Simulator {
         let mut defaults: Vec<Value> = Vec::new();
         let mut write_keys: Vec<NameKey> = Vec::new();
         let mut fits: Vec<SlotFit> = Vec::new();
+        let mut handle_slots: Vec<u16> = Vec::new();
+        let mut type_param_slots: Vec<u16> = Vec::new();
         for cdef in chain.iter().rev() {
             // Deterministic iteration order: declaration order first, then any
             // remaining declared property names sorted by name.
@@ -853,6 +855,30 @@ impl Simulator {
                             None => SlotFit::Dynamic,
                         };
                         keys.push(key);
+                        let slot = (keys.len() - 1) as u16;
+                        match cdef.property_types.get(prop_name) {
+                            Some(DataType::TypeReference { name, .. }) => {
+                                if !name.has_scope()
+                                    && cdef.type_param_names.contains(&name.name.name)
+                                {
+                                    type_param_slots.push(slot);
+                                } else {
+                                    handle_slots.push(slot);
+                                }
+                            }
+                            Some(
+                                DataType::IntegerAtom { .. }
+                                | DataType::IntegerVector { .. }
+                                | DataType::Real { .. }
+                                | DataType::Enum(_)
+                                | DataType::Implicit { .. }
+                                | DataType::Simple {
+                                    kind: crate::ast::types::SimpleType::String,
+                                    ..
+                                },
+                            ) => {}
+                            _ => handle_slots.push(slot),
+                        }
                         defaults.push(v.clone());
                         // Condition-waiter write gate from the UNQUALIFIED
                         // property name so a slot write wakes the same waiters
@@ -995,6 +1021,8 @@ impl Simulator {
             .iter()
             .map(|d| name_key(d.name.rsplit("::").next().unwrap_or(&d.name)))
             .collect();
+        let has_type_param_props =
+            !type_param_slots.is_empty() || chain.iter().any(|cd| !cd.type_param_names.is_empty());
         ClassLayout {
             class_id: ClassId(id),
             class_name: ClassName::new(&chain[0].name),
@@ -1002,9 +1030,14 @@ impl Simulator {
             defaults,
             write_keys,
             fits,
+            handle_slots: handle_slots.into_boxed_slice(),
+            type_param_slots: type_param_slots.into_boxed_slice(),
+            has_type_param_props,
             coll_slots,
             coll_write_keys,
             meta_id: std::cell::Cell::new(0),
+            slot_index: std::cell::OnceCell::new(),
+            coll_slot_index: std::cell::OnceCell::new(),
         }
     }
 
@@ -1866,6 +1899,19 @@ impl Simulator {
         }
         let mut values: HashMap<String, Value> =
             self.instance_value_params(handle).into_iter().collect();
+        if let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) {
+            let cn = inst.class_name.clone();
+            if let Some(prefix) = self.module_class_instance_scope(&cn, handle) {
+                let dot = format!("{prefix}.");
+                for (k, v) in &self.module.parameters {
+                    if let Some(bare) = k.strip_prefix(&dot)
+                        && !bare.contains('.')
+                    {
+                        values.entry(bare.to_string()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
+        }
         for (tp, tw) in self.instance_type_param_widths(handle) {
             values
                 .entry(tp)
@@ -1884,12 +1930,23 @@ impl Simulator {
         if Self::packed_dims_are_literal(dt) {
             return None;
         }
-        // Only a typedef of the class itself can be sized by its parameters;
-        // look before seeding the receiver's specialization.
-        if let DataType::TypeReference { name, .. } = dt
-            && (name.has_scope() || self.class_local_typedef(cname, &name.name.name).is_none())
-        {
-            return None;
+        // Only a typedef of the class itself or a class type parameter can be
+        // sized by its parameters; look before seeding the receiver's
+        // specialization.
+        if let DataType::TypeReference { name, dimensions, .. } = dt {
+            if name.has_scope() {
+                return None;
+            }
+            if dimensions.is_empty()
+                && let Some(bound) = self.obj_type_param(handle, cname, &name.name.name)
+                && let Some(w) = self.concrete_type_width(bound.trim())
+                && w > 0
+            {
+                return Some(w);
+            }
+            if self.class_local_typedef(cname, &name.name.name).is_none() {
+                return None;
+            }
         }
         let saved = self.seed_callee_spec_from_instance(handle, cname);
         self.this_stack.push(Some(handle));
@@ -2062,11 +2119,10 @@ impl Simulator {
         start_class: &str,
         method_name: &str,
     ) -> Option<MethodDef> {
-        if let Some(hit) = self
-            .method_def_cache
-            .borrow()
-            .get(start_class)
-            .and_then(|m| m.get(method_name))
+        let start_id = self.exact_class_meta_id(start_class)?;
+        let slot = self.intern_method_slot(method_name);
+        if let Some(mslot) = slot
+            && let Some(hit) = self.method_def_cache.borrow().get(&(start_id, mslot))
         {
             return hit.clone();
         }
@@ -2076,11 +2132,12 @@ impl Simulator {
         while let Some(cn) = probe {
             if let Some(m) = self.cached_class_method(cn, method_name) {
                 if cn != start_class
+                    && let Some(mslot) = slot
+                    && let Some(def_id) = self.exact_class_meta_id(cn)
                     && let Some(shared) = self
                         .method_def_cache
                         .borrow()
-                        .get(cn)
-                        .and_then(|map| map.get(method_name))
+                        .get(&(def_id, mslot))
                         .and_then(|opt| opt.as_ref())
                 {
                     found = Some(shared.clone());
@@ -2101,20 +2158,18 @@ impl Simulator {
                 .get(cn)
                 .and_then(|class_def| class_def.extends.as_deref());
         }
-        let mut cache = self.method_def_cache.borrow_mut();
-        if let (Some(cn), Some(md)) = (def_class, &found)
-            && cn != start_class
-        {
-            cache
-                .entry(cn.to_string())
-                .or_default()
-                .entry(method_name.to_string())
-                .or_insert_with(|| Some(md.clone()));
+        if let Some(mslot) = slot {
+            let mut cache = self.method_def_cache.borrow_mut();
+            if let (Some(cn), Some(md)) = (def_class, &found)
+                && cn != start_class
+                && let Some(def_id) = self.exact_class_meta_id(cn)
+            {
+                cache
+                    .entry((def_id, mslot))
+                    .or_insert_with(|| Some(md.clone()));
+            }
+            cache.insert((start_id, mslot), found.clone());
         }
-        cache
-            .entry(start_class.to_string())
-            .or_default()
-            .insert(method_name.to_string(), found.clone());
         found
     }
 
@@ -2189,19 +2244,27 @@ impl Simulator {
         // method frame; non-string bindings clear any outer string flag so a
         // `PI#(int)` call nested inside `PI#(string)` stays integral.
         if let Some(h) = self.this_stack.last().copied().flatten() {
-            let owners = self.prop_owners(cname);
-            for (p, (_, cd)) in owners.iter() {
-                if self.class_prop_is_type_param(cd, p).is_some() {
-                    if self.class_prop_param_is_string(h, p) {
-                        if !self.string_signals.contains(p.as_str())
-                            && class_metadata!(self.string_signals, insert(p.to_string()))
+            let skip_type_param_scan = self
+                .heap
+                .get(h)
+                .and_then(|o| o.as_ref())
+                .and_then(|inst| inst.layout.as_deref())
+                .is_some_and(|l| !l.has_type_param_props);
+            if !skip_type_param_scan {
+                let owners = self.prop_owners(cname);
+                for (p, (_, cd)) in owners.iter() {
+                    if self.class_prop_is_type_param(cd, p).is_some() {
+                        if self.class_prop_param_is_string(h, p) {
+                            if !self.string_signals.contains(p.as_str())
+                                && class_metadata!(self.string_signals, insert(p.to_string()))
+                            {
+                                signals.push(p.to_string());
+                            }
+                        } else if self.string_signals.contains(p.as_str())
+                            && !props.iter().any(|sp| sp == p)
                         {
-                            signals.push(p.to_string());
+                            self.forget_string_flag(p);
                         }
-                    } else if self.string_signals.contains(p.as_str())
-                        && !props.iter().any(|sp| sp == p)
-                    {
-                        self.forget_string_flag(p);
                     }
                 }
             }
@@ -2349,7 +2412,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(cn) else {
                 break;
             };
-            for p in &cd.string_properties {
+            for p in cd.string_properties.iter() {
                 if seen.insert(p.clone()) {
                     props.push(p.clone());
                 }
@@ -2778,7 +2841,15 @@ impl Simulator {
                             None
                         };
                         let chk_dt = local.unwrap_or(&port.data_type);
-                        matches!(self.resolve_dt_ref(chk_dt), DataType::Struct(_))
+                        let resolved_chk = self.resolve_dt_ref(chk_dt);
+                        let multi_packed = matches!(
+                            resolved_chk,
+                            DataType::IntegerVector { dimensions, .. }
+                            | DataType::Implicit { dimensions, .. }
+                                if dimensions.len() > 1
+                        );
+                        matches!(resolved_chk, DataType::Struct(_))
+                            || multi_packed
                             || self.names_packed_array_of_named(chk_dt)
                             || matches!(self.resolve_dt_ref(chk_dt),
                                 DataType::IntegerVector { dimensions, .. }
@@ -4147,11 +4218,15 @@ impl Simulator {
                     if let Some(k) = heat_key {
                         self.compiled_method_heat_stack.push(k);
                     }
+                    let typedef_undo_mark = self.local_typedef_undo.len();
                     for stmt in body {
                         self.exec_statement(stmt);
                         if self.break_flag || self.return_flag {
                             break;
                         }
+                    }
+                    if self.local_typedef_undo.len() > typedef_undo_mark {
+                        self.restore_local_typedefs(typedef_undo_mark);
                     }
                     if heat_key.is_some() {
                         self.compiled_method_heat_stack.pop();

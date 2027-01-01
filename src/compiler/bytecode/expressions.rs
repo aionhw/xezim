@@ -159,7 +159,7 @@ impl<'a> BytecodeCompiler<'a> {
         // does, rather than reading a class-scope name.
         if !matches!(expr.kind, ExprKind::Call(_))
             && let Some((prefix, _)) = crate::compiler::simulator::Simulator::typed_ctor_call(expr)
-            && self.is_static_receiver(prefix)
+            && self.is_static_receiver(prefix.as_str())
         {
             let call = Expression::new(
                 ExprKind::Call(Box::new(CallData {
@@ -2397,6 +2397,17 @@ impl<'a> BytecodeCompiler<'a> {
                     && !self.elem_slot_exact(d, index, false)
                 {
                     self.bail("bit_sel_base_maps");
+                    return None;
+                }
+                if self.method_mode
+                    && let ExprKind::MemberAccess(m) = &expr.kind
+                    && !m.scoped
+                    && self.vif_read_plan(&m.expr, &m.member.name).is_some()
+                {
+                    if let Some(r) = self.emit_expr_fallback(whole, ctx_width, "vif_index") {
+                        return Some(r);
+                    }
+                    self.bail("vif_index");
                     return None;
                 }
                 let base_start = self.insns.len();

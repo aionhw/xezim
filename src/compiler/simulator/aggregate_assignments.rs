@@ -8318,7 +8318,7 @@ impl Simulator {
         val
     }
 
-    fn coll_elem_real_kind(&self, coll: &str) -> Option<bool> {
+    pub(super) fn coll_elem_real_kind(&self, coll: &str) -> Option<bool> {
         if let Some((h, member)) = coll.split_once('#')
             && let Ok(h) = h.parse::<usize>()
         {
@@ -8390,15 +8390,15 @@ impl Simulator {
                 info
             }
         };
-        if info.is_some() {
-            return Self::fit_queue_elem_to(info, val);
-        }
         if let Some(is_sr) = self.coll_elem_real_kind(coll) {
             return Value::from_f64(if is_sr {
                 val.to_f64() as f32 as f64
             } else {
                 val.to_f64()
             });
+        }
+        if info.is_some() {
+            return Self::fit_queue_elem_to(info, val);
         }
         val
     }
@@ -9060,7 +9060,7 @@ impl Simulator {
                 }
             }
         }
-        for (pn, init) in &cd.param_defaults {
+        for (pn, init) in cd.param_defaults.iter() {
             if val_params.contains_key(pn) {
                 continue;
             }

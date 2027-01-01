@@ -710,6 +710,36 @@ impl Simulator {
         {
             return std::borrow::Cow::Owned(k);
         }
+        // §8.6, §23.9: in a module-scoped class method (where per-node
+        // caching is bypassed), a method local/formal or `this` property
+        // shadows any enclosing module-instance or hierarchical signal of the
+        // same name. Check them before `resolve_hier_name_slow` /
+        // `resolve_hier_name_uncached` scans the design hierarchy (#3039).
+        if hier.root.is_none()
+            && hier.path.len() == 1
+            && self.module_class_method_active()
+        {
+            let leaf = hier.path[0].name.name.as_str();
+            if self
+                .local_stack
+                .last()
+                .is_some_and(|frame| frame.contains_key(leaf))
+            {
+                return std::borrow::Cow::Borrowed(leaf);
+            }
+            if hier.path[0].selects.is_empty()
+                && !self.clashing_class_colls.contains(leaf)
+                && let Some(Some(this_h)) = self.this_stack.last().copied()
+                && this_h != 0
+                && self
+                    .heap
+                    .get(this_h)
+                    .and_then(|o| o.as_ref())
+                    .is_some_and(|inst| inst.read_prop(leaf).is_some())
+            {
+                return std::borrow::Cow::Borrowed(leaf);
+            }
+        }
         if !self.pkg_ambiguous_names.is_empty() && hier.path.len() == 1 {
             let leaf = hier.path[0].name.name.as_str();
             if self.pkg_ambiguous_names.contains(leaf)

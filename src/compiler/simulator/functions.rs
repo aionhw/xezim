@@ -1071,11 +1071,15 @@ impl Simulator {
                 }
             }
             // Execute function body
+            let typedef_undo_mark = self.local_typedef_undo.len();
             for stmt in &fd.items {
                 self.exec_statement(stmt);
                 if self.return_value.is_some() || self.return_flag {
                     break;
                 }
+            }
+            if self.local_typedef_undo.len() > typedef_undo_mark {
+                self.restore_local_typedefs(typedef_undo_mark);
             }
         }
         self.in_function_depth -= 1;
@@ -1383,11 +1387,15 @@ impl Simulator {
         self.push_instance_task_context(&mut cleanup);
         self.pkg_scope_stack.push(pkg_scope);
         // Execute task body
+        let typedef_undo_mark = self.local_typedef_undo.len();
         for stmt in &td.items {
             self.exec_statement(stmt);
             if self.return_value.is_some() || self.return_flag || self.break_flag {
                 break;
             }
+        }
+        if self.local_typedef_undo.len() > typedef_undo_mark {
+            self.restore_local_typedefs(typedef_undo_mark);
         }
         self.pkg_scope_stack.pop();
         self.close_decl_shadow_frame();
@@ -3032,7 +3040,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(cn) else {
                 continue;
             };
-            for (pn, init) in &cd.param_defaults {
+            for (pn, init) in cd.param_defaults.iter() {
                 if cd.param_order.iter().any(|p| p == pn) {
                     continue;
                 }
@@ -3191,7 +3199,7 @@ impl Simulator {
             c = cd.extends.clone();
         }
         for cd in chain.iter().rev() {
-            for (pn, init) in &cd.param_defaults {
+            for (pn, init) in cd.param_defaults.iter() {
                 if let Some(init) = init {
                     let env = super::elaborate::ParamEnv::Overlay {
                         base: &self.module.parameters,
@@ -3221,7 +3229,7 @@ impl Simulator {
         self.current_spec = saved;
         // Evaluate body constants after the specialization is bound. The
         // derived class may declare a constant with the same name.
-        for (name, init) in &self.module.classes.get(owner)?.param_defaults {
+        for (name, init) in self.module.classes.get(owner)?.param_defaults.iter() {
             if params.contains_key(name) {
                 continue;
             }
@@ -3359,7 +3367,7 @@ impl Simulator {
                     overridden.insert(pn);
                 }
                 if !overridden.is_empty() {
-                    for (pn, init) in &cls.param_defaults {
+                    for (pn, init) in cls.param_defaults.iter() {
                         if !overridden.contains(pn)
                             && let Some(init) = init
                         {

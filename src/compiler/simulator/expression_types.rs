@@ -691,7 +691,7 @@ impl Simulator {
             .module
             .classes
             .get(base)
-            .map(|cd| cd.param_order.clone())
+            .map(|cd| (*cd.param_order).clone())
             .unwrap_or_default();
         let mut slots: Vec<Option<&Expression>> = vec![None; order.len()];
         for (k, a) in type_args.iter().enumerate() {

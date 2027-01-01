@@ -13,6 +13,54 @@ impl Simulator {
     /// `v` sized and signed for the static cell `key` (an initializer or a
     /// store is an assignment to it, §10.7; an unsized fill takes the
     /// cell's width, §5.7.1).
+    pub(super) fn static_cell_two_state(&self, key: &str, prop: &str) -> bool {
+        let head = key.rsplit_once("::").map(|(h, _)| h).unwrap_or(key);
+        let (decl, sig) = match head.split_once('#') {
+            Some((d, s)) => (d, Some(s)),
+            None => (head, None),
+        };
+        let Some(cd) = self.module.classes.get(decl) else {
+            return false;
+        };
+        let Some(ps) = cd.properties.get(prop) else {
+            return false;
+        };
+        if ps.is_real || cd.string_properties.contains(prop) {
+            return false;
+        }
+        if let Some(tn) = ps
+            .type_name
+            .as_ref()
+            .filter(|t| cd.type_param_names.contains(t))
+        {
+            let args: Vec<String> = sig.map(Self::split_spec_args).unwrap_or_default();
+            let concrete = cd
+                .param_order
+                .iter()
+                .position(|p| p == tn)
+                .and_then(|i| args.get(i))
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .or_else(|| {
+                    cd.type_param_defaults
+                        .iter()
+                        .find(|(n, _)| n == tn)
+                        .map(|(_, d)| d.trim().to_string())
+                });
+            return concrete.is_some_and(|c| self.concrete_type_two_state(&c));
+        }
+        let Some(dt) = cd.property_types.get(prop) else {
+            return false;
+        };
+        let dt = match dt {
+            DataType::TypeReference { name, .. } => {
+                cd.typedef_targets.get(&name.name.name).unwrap_or(dt)
+            }
+            _ => dt,
+        };
+        super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types)
+    }
+
     pub(super) fn fit_static_cell(&self, key: &str, prop: &str, v: Value) -> Value {
         match self.static_cell_width(key, prop) {
             // §6.12.2: a real into an integral static rounds to its width; a
@@ -30,10 +78,19 @@ impl Simulator {
                 } else {
                     v
                 };
+                if out.has_xz() && self.static_cell_two_state(key, prop) {
+                    out = out.to_two_state();
+                }
                 out.is_signed = signed;
                 out
             }
-            _ => v,
+            _ => {
+                if v.has_xz() && self.static_cell_two_state(key, prop) {
+                    v.to_two_state()
+                } else {
+                    v
+                }
+            }
         }
     }
 
@@ -367,7 +424,7 @@ impl Simulator {
                 let Some(cd) = self.module.classes.get(&cn) else {
                     break;
                 };
-                for tp in &cd.type_param_names {
+                for tp in cd.type_param_names.iter() {
                     if type_param_widths.contains_key(tp) {
                         continue;
                     }
@@ -409,7 +466,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
             };
-            for (pname, pdefault) in &cd.param_defaults {
+            for (pname, pdefault) in cd.param_defaults.iter() {
                 if top.contains_key(pname) || self.module.parameters.contains_key(pname) {
                     continue;
                 }
@@ -476,7 +533,19 @@ impl Simulator {
         {
             let w = self.class_typedef_array_elem_width(dt)?;
             let ctx = self.class_context_stack.last().cloned().flatten()?;
-            let top = self.class_param_overlay(&ctx);
+            let mut top = self.class_param_overlay(&ctx);
+            if let Some(h) = self.this_stack.last().copied().flatten()
+                && let Some(prefix) = self.module_class_instance_scope(&ctx, h)
+            {
+                let dot = format!("{prefix}.");
+                for (k, v) in &self.module.parameters {
+                    if let Some(bare) = k.strip_prefix(&dot)
+                        && !bare.contains('.')
+                    {
+                        top.entry(bare.to_string()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
             let env = super::elaborate::ParamEnv::Overlay {
                 base: &self.module.parameters,
                 top: &top,
@@ -534,7 +603,19 @@ impl Simulator {
         {
             return is_class_typedef.then(|| resolve_type_width(dt, None, None));
         }
-        let top = self.class_param_overlay(&declaring_class);
+        let mut top = self.class_param_overlay(&declaring_class);
+        if let Some(h) = self.this_stack.last().copied().flatten()
+            && let Some(prefix) = self.module_class_instance_scope(&declaring_class, h)
+        {
+            let dot = format!("{prefix}.");
+            for (k, v) in &self.module.parameters {
+                if let Some(bare) = k.strip_prefix(&dot)
+                    && !bare.contains('.')
+                {
+                    top.entry(bare.to_string()).or_insert_with(|| v.clone());
+                }
+            }
+        }
         let env = super::elaborate::ParamEnv::Overlay {
             base: &self.module.parameters,
             top: &top,
@@ -5972,13 +6053,13 @@ impl Simulator {
                     arrays.insert(prop.clone());
                 }
             }
-            for (prop, &(lo, hi, _)) in &def.array_properties {
+            for (prop, &(lo, hi, _)) in def.array_properties.iter() {
                 if !seen_members.contains(prop) {
                     let (lo, hi) = self.inst_fixed_bounds(def, handle, prop, (lo, hi));
                     shapes.entry(prop.clone()).or_insert_with(|| vec![(lo, hi)]);
                 }
             }
-            for (prop, (dims, _)) in &def.array_nd_properties {
+            for (prop, (dims, _)) in def.array_nd_properties.iter() {
                 if !seen_members.contains(prop) {
                     let dims = self
                         .inst_nd_shape(def, handle, prop)

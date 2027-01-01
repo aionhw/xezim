@@ -234,7 +234,7 @@ impl Simulator {
         let mut name_bytes = 0usize;
         for inst in self.heap.iter().flatten() {
             objs += 1;
-            props += inst.prop_keys().len();
+            props += inst.prop_keys().count();
             key_bytes += inst.unslotted_key_bytes();
             name_bytes += inst.class_name.len() + inst.creation_scope().len();
         }
@@ -526,7 +526,7 @@ impl Simulator {
                 continue;
             };
             let mut per_class: Vec<(String, DataType)> = Vec::new();
-            for (prop, dt) in &cd.property_types {
+            for (prop, dt) in cd.property_types.iter() {
                 if let DataType::TypeReference {
                     name, type_args, ..
                 } = dt
@@ -550,8 +550,9 @@ impl Simulator {
         for (cn, per_class) in prop_updates {
             if let Some(cd) = module.classes.get_mut(&cn) {
                 let cd_mut = std::sync::Arc::make_mut(cd);
+                let props = std::sync::Arc::make_mut(&mut cd_mut.property_types);
                 for (prop, dt) in per_class {
-                    cd_mut.property_types.insert(prop, dt);
+                    props.insert(prop, dt);
                 }
             }
         }
@@ -580,8 +581,9 @@ impl Simulator {
         for (cn, per_class) in updates {
             if let Some(cd) = module.classes.get_mut(&cn) {
                 let cd_mut = std::sync::Arc::make_mut(cd);
+                let targets = std::sync::Arc::make_mut(&mut cd_mut.typedef_targets);
                 for (tn, dt) in per_class {
-                    cd_mut.typedef_targets.insert(tn, dt);
+                    targets.insert(tn, dt);
                 }
             }
         }
@@ -672,10 +674,10 @@ impl Simulator {
                 continue;
             };
             let mut entries: Vec<(String, DataType)> = Vec::new();
-            for (prop, dt) in &cd.property_types {
+            for (prop, dt) in cd.property_types.iter() {
                 entries.push((format!("{cn}::{prop}"), dt.clone()));
             }
-            for (td, dt) in &cd.typedef_targets {
+            for (td, dt) in cd.typedef_targets.iter() {
                 if matches!(dt, DataType::Struct(_)) {
                     entries.push((format!("{cn}::{td}"), dt.clone()));
                 }
@@ -737,7 +739,7 @@ impl Simulator {
                     let Some(cdef) = module.classes.get(cname) else {
                         continue;
                     };
-                    for (pn, pdefault) in &cdef.param_defaults {
+                    for (pn, pdefault) in cdef.param_defaults.iter() {
                         if let Some(init) = pdefault {
                             let env = super::elaborate::ParamEnv::Overlay {
                                 base: &module.parameters,
@@ -925,8 +927,8 @@ impl Simulator {
                 continue;
             }
             if let Some(cd) = module.classes.get_mut(&cn).map(std::sync::Arc::make_mut) {
-                cd.property_types.extend(props);
-                cd.typedef_targets.extend(tds);
+                std::sync::Arc::make_mut(&mut cd.property_types).extend(props);
+                std::sync::Arc::make_mut(&mut cd.typedef_targets).extend(tds);
             }
         }
     }
@@ -1444,6 +1446,9 @@ impl Simulator {
                             || base.array_of_coll_properties.contains_key(p))
                     {
                         hidden.push((base.name.clone(), p.clone()));
+                        if let Some((origin, _)) = base.name.split_once('#') {
+                            hidden.push((origin.to_string(), p.clone()));
+                        }
                     }
                 }
                 cur = base.extends.as_deref();
@@ -1472,13 +1477,13 @@ impl Simulator {
                         .iter()
                         .filter_map(|(k, v)| renamed(k).map(|n| (n, v.clone())))
                         .collect();
-                    cd.$f.extend(add);
+                    std::sync::Arc::make_mut(&mut cd.$f).extend(add);
                 )*};
             }
             macro_rules! alias_set {
                 ($($f:ident),* $(,)?) => {$(
                     let add: Vec<String> = cd.$f.iter().filter_map(|k| renamed(k)).collect();
-                    cd.$f.extend(add);
+                    std::sync::Arc::make_mut(&mut cd.$f).extend(add);
                 )*};
             }
             alias_map!(
@@ -1545,7 +1550,7 @@ impl Simulator {
             };
             // (prop, width, is_static, dims), gathered immutably first.
             let mut found: Vec<(String, u32, bool, Vec<UD>)> = Vec::new();
-            for (pname, sig) in &cd.properties {
+            for (pname, sig) in cd.properties.iter() {
                 if cd.queue_properties.contains_key(pname)
                     || cd.assoc_properties.contains_key(pname)
                     || cd.array_properties.contains_key(pname)
@@ -1579,10 +1584,10 @@ impl Simulator {
                 if is_static {
                     match dims.first() {
                         Some(UD::Associative { .. }) => {
-                            cd.static_collections.push((pname, true, w));
+                            std::sync::Arc::make_mut(&mut cd.static_collections).push((pname, true, w));
                         }
                         Some(UD::Queue { .. }) | Some(UD::Unsized(_)) => {
-                            cd.static_collections.push((pname, false, w));
+                            std::sync::Arc::make_mut(&mut cd.static_collections).push((pname, false, w));
                         }
                         // Fixed-size static array reached through a typedef
                         // (`typedef int arr_t[3]; static arr_t S;`) — same
@@ -1593,7 +1598,7 @@ impl Simulator {
                                 super::elaborate::const_eval_i64_with_params(expr, Some(params))
                             {
                                 if n > 0 {
-                                    cd.static_fixed_arrays.push((pname, 0, n - 1, w));
+                                    std::sync::Arc::make_mut(&mut cd.static_fixed_arrays).push((pname, 0, n - 1, w));
                                 }
                             }
                         }
@@ -1602,7 +1607,7 @@ impl Simulator {
                                 super::elaborate::const_eval_i64_with_params(left, Some(params)),
                                 super::elaborate::const_eval_i64_with_params(right, Some(params)),
                             ) {
-                                cd.static_fixed_arrays.push((pname, l.min(r), l.max(r), w));
+                                std::sync::Arc::make_mut(&mut cd.static_fixed_arrays).push((pname, l.min(r), l.max(r), w));
                             }
                         }
                         _ => {}
@@ -1635,7 +1640,7 @@ impl Simulator {
                         })
                         .collect();
                     if let Some(shape) = shape {
-                        cd.array_nd_properties.insert(pname, (shape, w));
+                        std::sync::Arc::make_mut(&mut cd.array_nd_properties).insert(pname, (shape, w));
                         continue;
                     }
                 }
@@ -1652,28 +1657,28 @@ impl Simulator {
                                 }
                             )
                         });
-                        cd.assoc_properties.insert(pname, is_string_key);
+                        std::sync::Arc::make_mut(&mut cd.assoc_properties).insert(pname, is_string_key);
                     }
                     Some(UD::Queue { max_size, .. }) => {
-                        cd.queue_property_names.insert(pname.clone());
+                        std::sync::Arc::make_mut(&mut cd.queue_property_names).insert(pname.clone());
                         let cap = max_size
                             .as_ref()
                             .and_then(|e| {
                                 super::elaborate::const_eval_i64_with_params(e, Some(params))
                             })
                             .map(|n| (n + 1).max(1) as u32);
-                        cd.queue_properties.insert(pname, (w, cap));
+                        std::sync::Arc::make_mut(&mut cd.queue_properties).insert(pname, (w, cap));
                     }
                     Some(UD::Unsized(_)) => {
-                        cd.queue_properties.insert(pname, (w, None));
+                        std::sync::Arc::make_mut(&mut cd.queue_properties).insert(pname, (w, None));
                     }
                     Some(UD::Expression { expr, .. }) => {
                         match super::elaborate::const_eval_i64_with_params(expr, Some(params)) {
                             Some(n) if n > 0 => {
-                                cd.array_properties.insert(pname, (0, n - 1, w));
+                                std::sync::Arc::make_mut(&mut cd.array_properties).insert(pname, (0, n - 1, w));
                             }
                             _ => {
-                                cd.queue_properties.insert(pname, (w, None));
+                                std::sync::Arc::make_mut(&mut cd.queue_properties).insert(pname, (w, None));
                             }
                         }
                     }
@@ -1682,7 +1687,7 @@ impl Simulator {
                             super::elaborate::const_eval_i64_with_params(left, Some(params)),
                             super::elaborate::const_eval_i64_with_params(right, Some(params)),
                         ) {
-                            cd.array_properties.insert(pname, (l.min(r), l.max(r), w));
+                            std::sync::Arc::make_mut(&mut cd.array_properties).insert(pname, (l.min(r), l.max(r), w));
                         }
                     }
                     _ => {}
@@ -5298,7 +5303,10 @@ impl Simulator {
                 }
                 let name_ref: &str = name.as_ref();
                 let (leaf, base) = leaf_and_base(name_ref);
-                if want_two_state && (two_state_has(name_ref) || two_state_has(base)) {
+                let in_subr_scope = name_ref[..name_ref.len() - leaf.len()].contains("::");
+                if want_two_state
+                    && (two_state_has(name_ref) || (!in_subr_scope && two_state_has(base)))
+                {
                     signal_two_state[id] = true;
                 }
                 if want_string && (string_has(name_ref) || string_has(leaf) || string_has(base)) {
@@ -5313,8 +5321,9 @@ impl Simulator {
             for (base_name, &(first_id, lo, hi)) in array_first_id.iter() {
                 let base_ref: &str = base_name.as_ref();
                 let leaf = base_ref.rsplit('.').next().unwrap_or(base_ref);
+                let in_subr_scope = base_ref[..base_ref.len() - leaf.len()].contains("::");
                 if module.two_state_signals.contains(base_ref)
-                    || module.two_state_signals.contains(leaf)
+                    || (!in_subr_scope && module.two_state_signals.contains(leaf))
                 {
                     let n = (hi - lo + 1).max(0) as usize;
                     for id in first_id..(first_id + n).min(num_signals) {
@@ -5328,8 +5337,9 @@ impl Simulator {
                 }
                 let base_ref: &str = base_name.as_ref();
                 let leaf = base_ref.rsplit('.').next().unwrap_or(base_ref);
+                let in_subr_scope = base_ref[..base_ref.len() - leaf.len()].contains("::");
                 if module.two_state_signals.contains(base_ref)
-                    || module.two_state_signals.contains(leaf)
+                    || (!in_subr_scope && module.two_state_signals.contains(leaf))
                 {
                     let n = shape.iter().fold(1usize, |acc, &(lo, hi)| {
                         acc.saturating_mul((hi - lo + 1).max(0) as usize)
@@ -5813,7 +5823,7 @@ impl Simulator {
             refresh_scratch_a: Vec::new(),
             refresh_scratch_b: Vec::new(),
             comb_writer_index: None,
-            prop_raw_ty_cache: std::cell::RefCell::new(HashMap::default()),
+            prop_raw_ty_cache: std::cell::RefCell::new(Vec::new()),
             typedef_target_cache: std::cell::RefCell::new(HashMap::default()),
             collection_dim_cache: std::cell::RefCell::new(HashMap::default()),
             csp_cache: std::cell::RefCell::new(HashMap::default()),
@@ -5829,7 +5839,7 @@ impl Simulator {
             proc_assign_exprs: Vec::new(),
             proc_assign_refresh_done_gen: 0,
             unresolved_proc_assign_count: 0,
-            class_coll_index: std::cell::RefCell::new(HashMap::default()),
+            class_coll_index: std::cell::RefCell::new(Vec::new()),
             class_non_member_cache: std::cell::RefCell::new(HashMap::default()),
             member_coll_cache: std::cell::RefCell::new(HashMap::default()),
             class_prop_struct_neg: std::cell::RefCell::new(HashMap::default()),
@@ -6150,6 +6160,7 @@ impl Simulator {
                 heap
             },
             class_gc_heap_len: 0,
+            class_gc_allocs: 0,
             class_gc_survivors: Vec::new(),
             class_gc_scan_from: 0,
             local_meta_owner: HashMap::default(),
@@ -6346,6 +6357,7 @@ impl Simulator {
             this_stack: vec![],
             local_stack: vec![],
             block_scope_saves: Vec::new(),
+            local_typedef_undo: Vec::new(),
             hoisted_scope: (0, 0),
             trampolined_pids: HashSet::default(),
             cont_pids: HashSet::default(),
@@ -6442,6 +6454,7 @@ impl Simulator {
             rng: SvRng::from_seed(SvRng::DEFAULT_SEED),
             proc_rng: HashMap::default(),
             obj_rng: HashMap::default(),
+            obj_default_rng: HashMap::default(),
             obj_rng_stack: Vec::new(),
             rand_receiver: None,
             rand_receiver_base: 0,
@@ -6709,7 +6722,6 @@ impl Simulator {
             interface_resolve_cache: std::cell::RefCell::new(HashMap::default()),
             spec_sig_cache: std::cell::RefCell::new(Default::default()),
             has_any_array_nd_properties: std::cell::Cell::new(None),
-            has_method_cache: std::cell::RefCell::new(HashMap::default()),
             covergroup_leaf_names: std::cell::OnceCell::new(),
             class_string_props: std::cell::RefCell::new(HashMap::default()),
             class_enclosing_cache: std::cell::RefCell::new(HashMap::default()),
@@ -6717,7 +6729,7 @@ impl Simulator {
             coll_member_names: std::cell::RefCell::new(None),
             queue_key_scratch: String::new(),
             prop_owner_index: std::cell::RefCell::new(HashMap::default()),
-            prop_width_memo: std::cell::RefCell::new(HashMap::default()),
+            prop_width_memo: std::cell::RefCell::new(Vec::new()),
             struct_member_offset_memo: std::cell::RefCell::new(HashMap::default()),
             instance_packed_types: std::cell::RefCell::new((0, HashMap::default())),
             top_packed_types: std::cell::RefCell::new((0, HashMap::default())),

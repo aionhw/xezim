@@ -81,7 +81,7 @@ impl Simulator {
         // An extends argument is written in the class declaration, outside
         // the constructor's formal-argument scope.
         self.with_class_initialization_scope(handle, class, |sim| {
-            sim.exec_method_in_class_hierarchy(handle, &base, "new", &cd.extends_args);
+            sim.exec_method_in_class_hierarchy(handle, &base, "new", &cd.extends_ctor_args);
         });
     }
 
@@ -104,7 +104,7 @@ impl Simulator {
             return None;
         }
         if let Some(base) = &cd.extends {
-            if cd.extends_args.is_empty() {
+            if cd.extends_ctor_args.is_empty() {
                 // Preserve the caller's scope while binding forwarded actuals.
                 self.exec_method_in_class_hierarchy(handle, base, "new", args);
             } else {
@@ -130,13 +130,13 @@ impl Simulator {
         // stale fields; replaying readers also repeats their side effects.
         let mut ordered: Vec<(String, &Expression)> =
             Vec::with_capacity(cdef.property_inits.len());
-        for name in &cdef.property_order {
+        for name in cdef.property_order.iter() {
             if let Some(expr) = cdef.property_inits.get(name) {
                 ordered.push((name.clone(), expr));
             }
         }
         if ordered.len() < cdef.property_inits.len() {
-            for (name, expr) in &cdef.property_inits {
+            for (name, expr) in cdef.property_inits.iter() {
                 if !cdef.property_order.iter().any(|p| p == name) {
                     ordered.push((name.clone(), expr));
                 }

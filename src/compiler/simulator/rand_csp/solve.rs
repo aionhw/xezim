@@ -884,7 +884,7 @@ impl Simulator {
             "|s:{:?}|t:{:?}|cs:{}",
             inst.spec(), binds, inst.creation_scope()
         );
-        let own: HashSet<String> = inst.prop_keys().into_iter().map(str::to_string).collect();
+        let own: HashSet<String> = inst.prop_keys().map(str::to_string).collect();
         let mut ext: Vec<&Expression> = Vec::new();
         let mut locals: Vec<String> = Vec::new();
         let params = &self.module.parameters;

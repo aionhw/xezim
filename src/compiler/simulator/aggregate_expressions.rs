@@ -692,7 +692,7 @@ impl Simulator {
         if lsb + out_w as u64 > elem.width as u64 {
             return None;
         }
-        let piece = val.resize(out_w);
+        let piece = val.resize_for_assign(out_w);
         let mut nv = elem.clone();
         for i in 0..(out_w as usize) {
             nv.set_bit(lsb as usize + i, piece.get_bit(i));
@@ -820,6 +820,14 @@ impl Simulator {
             Some(&[(l, r)]) if l.abs_diff(r) + 1 == u64::from(cur.width) => Some((l, r)),
             Some(_) => None,
         }
+    }
+
+    /// Whether the frame variable `name` is a multi-dimension packed array
+    /// (has a registered element width), so its element selects keep packed
+    /// geometry even though it is frame-bound and would otherwise hide a
+    /// same-named design vector with its own geometry (P2 #3039).
+    pub(super) fn frame_packed_array(&self, name: &str) -> bool {
+        self.module.packed_signal_elem_widths.contains_key(name)
     }
 
     /// Whether the frame variable `name` has a 2-state declared type
@@ -2036,9 +2044,42 @@ impl Simulator {
             .as_ref()?
             .class_name
             .to_string();
-        let layout = self.class_elem_layout(&cn, Some(handle), None, &prop)?;
         let unpacked_dims = self.class_store_dims(&store_name, &cn, &prop)?;
-        self.class_elem_access(store_name, unpacked_dims, &layout, below)
+        if let Some(layout) = self.class_elem_layout(&cn, Some(handle), None, &prop) {
+            return self.class_elem_access(store_name, unpacked_dims, &layout, below);
+        }
+        // §7.2, §7.5, §7.10: a class queue, dynamic array, associative array,
+        // or fixed array whose element is an unpacked struct (`item_t q[$]`
+        // with `hdr_t hdr`) keeps packed-struct fields below each element's
+        // leaf signal (`<h>#q[i].hdr.len`). Only enter when there is at least
+        // one packed member/select below the struct member (`below > unpacked + 1`).
+        let unpacked = unpacked_dims.len();
+        if below > unpacked + 1
+            && (self.has_dynamic_array(&store_name) || self.is_associative_array(&store_name))
+            && let Some(su) = self.collection_elem_struct(handle, &prop)
+            && Self::spreads_member_wise(&su)
+        {
+            return Some(DeclaredPackedAccess {
+                storage: store_name,
+                params: None,
+                is_signed: false,
+                static_target: None,
+                assoc_target: None,
+                assoc_struct_owner: None,
+                unpacked_dims,
+                unpacked_struct: Some(su.clone()),
+                offset: 0,
+                width: 0,
+                elem_width: 0,
+                dimensions: Vec::new(),
+                element_type: std::rc::Rc::new(DataType::Struct(su)),
+                unpacked,
+                invalid: false,
+                from_unpacked: true,
+                has_packed_or_member: false,
+            });
+        }
+        None
     }
 
     /// The access of the unindexed collection `storage` of `layout` elements.
@@ -3206,9 +3247,16 @@ impl Simulator {
                         for d in &m.declarators {
                             if d.name.name == member.name {
                                 // Whole members of fixed or sequential struct
-                                // elements retain their own port and net storage.
+                                // elements (and class collection elements)
+                                // retain their own port and net storage.
                                 // Only descend into their layout for a further select.
-                                if below == 0 && access.assoc_struct_owner.is_none() {
+                                if below == 0
+                                    && (access.assoc_struct_owner.is_none()
+                                        || access.storage.contains('#'))
+                                {
+                                    return None;
+                                }
+                                if !d.dimensions.is_empty() && access.storage.contains('#') {
                                     return None;
                                 }
                                 // Typedef-owned unpacked bounds are resolved by
@@ -4261,6 +4309,66 @@ impl Simulator {
     /// specialization or a typedef of one, nested classes included —
     /// `C#(6)::td`, `C#(.W(6))::Inner::td`, `alias_t::td`,
     /// `alias_t::Inner::td`. None for any other member chain.
+    /// §8.25.1: width of `ClassName::TypeParam` under the active specialization
+    /// (when compatible with `ClassName`) or `ClassName`'s default.
+    pub(super) fn class_scoped_type_param_width(
+        &self,
+        cls_name: &str,
+        tp_name: &str,
+    ) -> Option<u32> {
+        let cd = self.module.classes.get(cls_name)?;
+        if !cd.type_param_names.iter().any(|t| t == tp_name) {
+            return None;
+        }
+        let spec = match &self.current_spec {
+            Some((b, sig)) if b == cls_name => Some((cls_name.to_string(), sig.clone())),
+            Some((b, sig)) if self.class_extends(b, cls_name) => self
+                .ancestor_spec(b, sig, cls_name)
+                .map(|s| (cls_name.to_string(), s)),
+            _ => Some((
+                cls_name.to_string(),
+                self.canonicalize_spec_sig(cls_name, ""),
+            )),
+        };
+        let concrete = self.resolve_type_param_with(tp_name, &spec)?;
+        atom_type_keyword_width(&concrete)
+            .or_else(|| vector_fragment_width(&concrete))
+            .or_else(|| self.module.typedefs.get(&concrete).copied())
+            .or_else(|| self.concrete_type_width(&concrete))
+    }
+
+    /// Does the active specialization's class reach `target` through the class
+    /// hierarchy (itself, an `extends` ancestor, or an `implements` interface,
+    /// transitively)? A `::`-qualified type name rooted at such a class must be
+    /// resolved against the active specialization rather than the module-level
+    /// default width (§8.25.1).
+    fn current_spec_covers(&self, target: &str) -> bool {
+        let Some((base, _)) = &self.current_spec else {
+            return false;
+        };
+        if base == target || self.class_extends(base, target) {
+            return true;
+        }
+        let mut queue: Vec<String> = vec![base.clone()];
+        let mut seen: HashSet<String> = HashSet::default();
+        while let Some(cn) = queue.pop() {
+            if !seen.insert(cn.clone()) {
+                continue;
+            }
+            let Some(cd) = self.module.classes.get(&cn) else {
+                continue;
+            };
+            if cd.implements.iter().any(|i| i == target) || cd.extends.as_deref() == Some(target) {
+                return true;
+            }
+            queue.extend(cd.implements.iter().cloned());
+            if let Some(e) = cd.extends.as_deref() {
+                queue.push(e.to_string());
+            }
+        }
+        false
+    }
+
     pub(super) fn spec_scoped_type_width(&mut self, e: &Expression) -> Option<u32> {
         let mut links: Vec<&str> = Vec::new();
         let mut root = e;
@@ -4269,19 +4377,92 @@ impl Simulator {
             root = expr;
         }
         links.reverse();
+        // `ClassName::TypeParam` (§8.25.1): inside or outside the class, a
+        // scoped type parameter resolves against the active specialization
+        // (when compatible with `ClassName`) or the class's default.
+        if let ExprKind::Ident(h) = &root.kind
+            && links.is_empty()
+            && h.path.len() == 2
+            && h.root.is_none()
+            && h.path.iter().all(|s| s.selects.is_empty())
+            && !self.signal_name_to_id.contains_key(h.path[0].name.name.as_str())
+            && let Some(w) =
+                self.class_scoped_type_param_width(&h.path[0].name.name, &h.path[1].name.name)
+        {
+            return Some(w);
+        }
         // `alias_t::td` also parses as one scoped identifier.
+        if let ExprKind::Ident(h) = &root.kind
+            && links.is_empty()
+            && h.path.len() == 1
+            && h.root.is_none()
+            && h.path[0].selects.is_empty()
+            && h.path[0].name.name.contains("::")
+        {
+            let parts: Vec<&str> = h.path[0].name.name.split("::").collect();
+            if parts.len() >= 2
+                // A `::`-qualified MEMBER-typedef access inside a parameterized
+                // class method (`$bits(r)` for `typedef logic [W-1:0] r` is
+                // canonicalized to `P::r`) must resolve against the ACTIVE
+                // specialization, not the module-level default width — defer to
+                // the specialization-aware fall-through when `parts[0]` is the
+                // current class or one of its (extends/implements) ancestors.
+                && !self.current_spec_covers(parts[0])
+                && !self.signal_name_to_id.contains_key(parts[0])
+                && !self.var_class_types.contains_key(parts[0])
+                && self.local_class_type_of(parts[0]).is_none()
+                && (self.module.typedef_types.contains_key(parts[0])
+                    || self.module.classes.contains_key(parts[0])
+                    || (parts.len() >= 3
+                        && self
+                            .module
+                            .classes
+                            .contains_key(&format!("{}::{}", parts[0], parts[1]))))
+            {
+                let ident = |n: &str| crate::ast::Identifier {
+                    name: n.to_string(),
+                    span: crate::ast::Span::dummy(),
+                };
+                let tn = crate::ast::types::TypeName {
+                    scopes: parts[..parts.len() - 1]
+                        .iter()
+                        .map(|p| crate::ast::types::TypeScope {
+                            name: ident(p),
+                            type_args: Vec::new(),
+                        })
+                        .collect(),
+                    name: ident(parts[parts.len() - 1]),
+                    span: crate::ast::Span::dummy(),
+                    bound: Default::default(),
+                };
+                if let Some(w) = super::elaborate::specialized_class_scope_width(&tn, &self.module)
+                {
+                    return Some(w);
+                }
+            }
+        }
         if let ExprKind::Ident(h) = &root.kind
             && links.is_empty()
             && h.path.len() >= 2
             && h.root.is_none()
             && h.path.iter().all(|s| s.selects.is_empty())
-            && self
+            && !self.signal_name_to_id.contains_key(h.path[0].name.name.as_str())
+            && (h.path[1..].iter().any(|s| s.scoped)
+                || (!self.var_class_types.contains_key(&h.path[0].name.name)
+                    && self.local_class_type_of(&h.path[0].name.name).is_none()))
+            && (self
                 .module
                 .typedef_types
                 .contains_key(h.path[0].name.name.as_str())
-            && !self
-                .signal_name_to_id
-                .contains_key(h.path[0].name.name.as_str())
+                || self
+                    .module
+                    .classes
+                    .contains_key(h.path[0].name.name.as_str())
+                || (h.path.len() >= 3
+                    && self.module.classes.contains_key(&format!(
+                        "{}::{}",
+                        h.path[0].name.name, h.path[1].name.name
+                    ))))
         {
             let n = h.path.len();
             let tn = crate::ast::types::TypeName {
@@ -4296,7 +4477,9 @@ impl Simulator {
                 span: crate::ast::Span::dummy(),
                 bound: Default::default(),
             };
-            return super::elaborate::specialized_class_scope_width(&tn, &self.module);
+            if let Some(w) = super::elaborate::specialized_class_scope_width(&tn, &self.module) {
+                return Some(w);
+            }
         }
         let leaf = links.pop()?;
         match &root.kind {
@@ -4309,6 +4492,31 @@ impl Simulator {
                 let saved = self.current_spec.replace((base.clone(), sig.clone()));
                 let bound = self.class_spec_value_params().unwrap_or_default();
                 self.current_spec = saved;
+                if links.is_empty()
+                    && let Some(cd) = self.module.classes.get(&base)
+                    && let Some(DataType::TypeReference { name: tn, dimensions, .. }) =
+                        cd.typedef_targets.get(leaf)
+                    && !tn.has_scope()
+                    && cd.type_param_names.iter().any(|p| p == &tn.name.name)
+                    && let Some(concrete) =
+                        self.resolve_type_param_with(&tn.name.name, &Some((base.clone(), sig.clone())))
+                    && let Some(elem_w) = atom_type_keyword_width(&concrete)
+                        .or_else(|| vector_fragment_width(&concrete))
+                        .or_else(|| self.module.typedefs.get(&concrete).copied())
+                {
+                    let mult: u64 = dimensions
+                        .iter()
+                        .filter_map(|d| match d {
+                            crate::ast::types::PackedDimension::Range { left, right, .. } => {
+                                let l = super::elaborate::const_eval_i64_with_params(left, None)?;
+                                let r = super::elaborate::const_eval_i64_with_params(right, None)?;
+                                Some(l.abs_diff(r) + 1)
+                            }
+                            _ => None,
+                        })
+                        .product();
+                    return u32::try_from(u64::from(elem_w).saturating_mul(mult)).ok();
+                }
                 super::elaborate::class_scope_typedef_width(
                     &base,
                     &bound,
@@ -4331,12 +4539,36 @@ impl Simulator {
                 })
             }
             ExprKind::Ident(h)
+                if links.is_empty()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && !self.signal_name_to_id.contains_key(h.path[0].name.name.as_str())
+                    && self
+                        .class_scoped_type_param_width(&h.path[0].name.name, leaf)
+                        .is_some() =>
+            {
+                self.class_scoped_type_param_width(&h.path[0].name.name, leaf)
+            }
+            ExprKind::Ident(h)
                 if h.path.len() == 1
                     && h.path[0].selects.is_empty()
-                    && self
+                    && (self
                         .module
                         .typedef_types
-                        .contains_key(h.path[0].name.name.as_str()) =>
+                        .contains_key(h.path[0].name.name.as_str())
+                        || (!self.signal_name_to_id.contains_key(h.path[0].name.name.as_str())
+                            && !self.var_class_types.contains_key(&h.path[0].name.name)
+                            && self.local_class_type_of(&h.path[0].name.name).is_none()
+                            && (self
+                                .module
+                                .classes
+                                .contains_key(h.path[0].name.name.as_str())
+                                || links.first().is_some_and(|l| {
+                                    self.module.classes.contains_key(&format!(
+                                        "{}::{}",
+                                        h.path[0].name.name, l
+                                    ))
+                                })))) =>
             {
                 let ident = |n: &str| crate::ast::Identifier {
                     name: n.to_string(),
@@ -5461,6 +5693,15 @@ impl Simulator {
                         // [W-1:0]`), which likewise sizes from W.
                         let resolved_dt = self.class_type_param_default(dt);
                         let target = resolved_dt.as_ref().unwrap_or(dt);
+                        if let DataType::TypeReference { name, .. } = target
+                            && name.has_scope()
+                            && let Some(w) = super::elaborate::specialized_class_scope_width(
+                                name,
+                                &self.module,
+                            )
+                        {
+                            return Value::from_u64(w as u64, 32);
+                        }
                         let spec = self.class_type_env(target);
                         let params = self.spec_param_env(&spec);
                         let w = super::elaborate::resolve_type_width_with_typedef_dims(
@@ -6955,43 +7196,51 @@ impl Simulator {
                 // the `six_t` typedef both give `bit[5:0]`).
                 let mut key: u64 = 0;
                 if let Some(arg) = args.first() {
-                    // Mix a self-referential TypeReference the shape
-                    // `resolve_type_op_datatype` unboxes (§10.9).
-                    let ty_ref = DataType::TypeReference {
-                        name: Box::new(crate::ast::types::TypeName {
-                            scopes: Vec::new(),
-                            name: crate::ast::Identifier {
-                                name: "$__xz_type_op".to_string(),
+                    if let Some(ckey) = self.type_op_class_key(arg) {
+                        key = ckey;
+                    } else {
+                        // Mix a self-referential TypeReference the shape
+                        // `resolve_type_op_datatype` unboxes (§10.9).
+                        let ty_ref = DataType::TypeReference {
+                            name: Box::new(crate::ast::types::TypeName {
+                                scopes: Vec::new(),
+                                name: crate::ast::Identifier {
+                                    name: "$__xz_type_op".to_string(),
+                                    span: expr.span,
+                                },
                                 span: expr.span,
-                            },
+                                bound: Default::default(),
+                            }),
+                            dimensions: Vec::new(),
+                            type_args: vec![arg.clone()],
                             span: expr.span,
-                            bound: Default::default(),
-                        }),
-                        dimensions: Vec::new(),
-                        type_args: vec![arg.clone()],
-                        span: expr.span,
-                    };
-                    let dt = self
-                        .resolve_type_op_datatype(&ty_ref)
-                        .or_else(|| match &arg.kind {
-                            ExprKind::TypeLiteral(dt) => Some((**dt).clone()),
-                            // §6.23: `type(my_t)` naming a typedef directly.
-                            ExprKind::Ident(h)
-                                if h.root.is_none() && h.path.len() == 1 =>
-                            {
-                                let nm = &h.path[0].name.name;
-                                self.module.typedef_types.get(nm.as_str()).cloned()
+                        };
+                        let dt = self
+                            .resolve_type_op_datatype(&ty_ref)
+                            .or_else(|| match &arg.kind {
+                                ExprKind::TypeLiteral(dt) => Some((**dt).clone()),
+                                // §6.23: `type(my_t)` naming a typedef directly.
+                                ExprKind::Ident(h)
+                                    if h.root.is_none() && h.path.len() == 1 =>
+                                {
+                                    let nm = &h.path[0].name.name;
+                                    self.module.typedef_types.get(nm.as_str()).cloned()
+                                }
+                                _ => None,
+                            });
+                        if let Some(dt) = dt {
+                            // Fully expand typedef chains so `type(my_t)` and
+                            // `type(bit [5:0])` resolve to the same concrete form.
+                            let concrete = self.typedef_chain_scoped(&dt);
+                            if let Some(ckey) = self.type_op_class_key_from_dt(concrete) {
+                                key = ckey;
+                            } else {
+                                key = super::elaborate::type_op_key(
+                                    concrete,
+                                    &self.module.typedef_types,
+                                );
                             }
-                            _ => None,
-                        });
-                    if let Some(dt) = dt {
-                        // Fully expand typedef chains so `type(my_t)` and
-                        // `type(bit [5:0])` resolve to the same concrete form.
-                        let concrete = self.typedef_chain_scoped(&dt);
-                        key = super::elaborate::type_op_key(
-                            concrete,
-                            &self.module.typedef_types,
-                        );
+                        }
                     }
                 }
                 Value::from_u64(key & 0x1_ffff_ffff_ffff, 53)
@@ -7202,6 +7451,23 @@ impl Simulator {
                             return Value::from_string("logic");
                         }
                     }
+                    // §20.6.1: a function/method CALL result takes its
+                    // declared return type — `$typename(mklong())` is
+                    // "longint" for `function longint mklong()`, and the
+                    // builtin `weak_reference::get_id` likewise returns
+                    // `longint`. `call_return_type` resolves both.
+                    if let ExprKind::Call(bx_call4) = &arg.kind {
+                        let ret = self.call_return_type(&bx_call4.func);
+                        if let Some(ref ret) = ret
+                            && matches!(
+                                ret,
+                                crate::ast::types::DataType::IntegerVector { .. }
+                                    | crate::ast::types::DataType::IntegerAtom { .. }
+                            )
+                        {
+                            return Value::from_string(&self.typename_of_dt(ret));
+                        }
+                    }
                 }
                 Value::from_string("logic")
             }
@@ -7409,6 +7675,148 @@ impl Simulator {
         let mut xv = Value::new(32);
         xv.is_signed = true;
         xv
+    }
+
+    fn hash_class_type_key(canonical_class: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in canonical_class.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x1000_0000_01b3);
+        }
+        (7u64 << 44) | (h & 0x0f_ffff_ffff)
+    }
+
+    /// Canonical 53-bit `$__xz_type_op` fingerprint when `arg` denotes a class,
+    /// specialization, `this`, or class-scoped typedef (including `typedef
+    /// type(this) self_t`). Returns `None` for non-class operands.
+    fn type_op_class_key(&self, arg: &Expression) -> Option<u64> {
+        match &arg.kind {
+            ExprKind::Paren(inner) => self.type_op_class_key(inner),
+            ExprKind::This => {
+                // §6.23 / §8.11: `this` has the lexical enclosing class type
+                // (and active specialization if parameterized), not the
+                // dynamic derived class.
+                let cls = self.class_context_stack.last().and_then(|c| c.as_deref())?;
+                let spec_sig = self
+                    .current_spec
+                    .as_ref()
+                    .filter(|(b, s)| !s.is_empty() && self.class_names_alias(b, cls))
+                    .map(|(_, s)| self.canonicalize_spec_sig(cls, s))
+                    .or_else(|| {
+                        self.this_stack
+                            .last()
+                            .copied()
+                            .flatten()
+                            .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
+                            .and_then(|i| i.spec())
+                            .filter(|(b, s)| !s.is_empty() && self.class_names_alias(b, cls))
+                            .map(|(_, s)| self.canonicalize_spec_sig(cls, &s))
+                    });
+                let key = match spec_sig {
+                    Some(s) if !s.is_empty() => format!("{cls}#({s})"),
+                    _ => cls.to_string(),
+                };
+                Some(Self::hash_class_type_key(&key))
+            }
+            ExprKind::Specialization(spec) => {
+                let base = Self::class_scope_chain(&spec.base)?;
+                let (cls, _) = self.resolve_class_scope_prefix(&base)?;
+                let sig = self.canonicalize_spec_sig(&cls, &spec.type_args_text);
+                let key = if sig.is_empty() {
+                    cls
+                } else {
+                    format!("{cls}#({sig})")
+                };
+                Some(Self::hash_class_type_key(&key))
+            }
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                let nm = h.path[0].name.name.as_str();
+                if self.local_stack.last().is_some_and(|l| l.contains_key(nm))
+                    || self.signal_name_to_id.contains_key(nm)
+                    || self.sig_contains_key(nm)
+                {
+                    return None;
+                }
+                if let Some(bound) = self.resolve_type_param_binding(nm) {
+                    if let Some((cls, sig)) = self.extract_spec_from_string(&bound) {
+                        let csig = self.canonicalize_spec_sig(&cls, &sig);
+                        let key = if csig.is_empty() { cls } else { format!("{cls}#({csig})") };
+                        return Some(Self::hash_class_type_key(&key));
+                    }
+                    if self.module.classes.contains_key(&bound) {
+                        return Some(Self::hash_class_type_key(&bound));
+                    }
+                }
+                if self.module.classes.contains_key(nm) {
+                    return Some(Self::hash_class_type_key(nm));
+                }
+                None
+            }
+            _ => {
+                if let Some(qname) =
+                    crate::compiler::packed_assignment_pattern_plan::scoped_name_key(arg)
+                {
+                    let mut parts: Vec<&str> = qname.split("::").collect();
+                    if let Some(leaf) = parts.pop() {
+                        let tn = crate::ast::types::TypeName {
+                            scopes: parts
+                                .iter()
+                                .map(|s| crate::ast::types::TypeScope {
+                                    name: crate::ast::Identifier {
+                                        name: (*s).to_string(),
+                                        span: arg.span,
+                                    },
+                                    type_args: Vec::new(),
+                                })
+                                .collect(),
+                            name: crate::ast::Identifier {
+                                name: leaf.to_string(),
+                                span: arg.span,
+                            },
+                            span: arg.span,
+                            bound: Default::default(),
+                        };
+                        if let Some(dt) = self.class_scope_typedef_target(&tn) {
+                            let resolved = self.typedef_chain_scoped(dt);
+                            if let DataType::TypeReference { name, type_args, .. } = resolved
+                                && name.name.name == "$__xz_type_op"
+                                && type_args.len() == 1
+                                && matches!(type_args[0].kind, ExprKind::This)
+                                && let Some(link) = parts.last()
+                                && let Some((cls, _)) = self.resolve_class_scope_prefix(link)
+                            {
+                                return Some(Self::hash_class_type_key(&cls));
+                            }
+                            return self.type_op_class_key_from_dt(resolved);
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn type_op_class_key_from_dt(&self, dt: &DataType) -> Option<u64> {
+        let DataType::TypeReference { name, dimensions, type_args, .. } = dt else {
+            return None;
+        };
+        if !dimensions.is_empty() {
+            return None;
+        }
+        let q = name.qualified();
+        let (cls, _) = self.resolve_class_scope_prefix(&q)?;
+        if type_args.is_empty() {
+            Some(Self::hash_class_type_key(&cls))
+        } else {
+            let frags: Vec<String> = type_args
+                .iter()
+                .filter_map(|e| self.expr_to_spec_fragment(e))
+                .collect();
+            let raw = frags.join(",");
+            let sig = self.canonicalize_spec_sig(&cls, &raw);
+            let key = if sig.is_empty() { cls } else { format!("{cls}#({sig})") };
+            Some(Self::hash_class_type_key(&key))
+        }
     }
 
     fn unwrap_type_op(mut arg: &Expression) -> &Expression {

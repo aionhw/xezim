@@ -1322,20 +1322,25 @@ impl Simulator {
         // §8.14: a hidden base property has a qualified storage key.
         let storage_prop = prop;
         let (class_name, prop) = prop.rsplit_once("::").unwrap_or((class_name, prop));
+        let cid = self.exact_class_meta_id(class_name)?;
+        let cid_idx = cid as usize;
         let memo = self
             .prop_width_memo
             .borrow()
-            .get(class_name)
+            .get(cid_idx)
+            .and_then(|o| o.as_ref())
             .and_then(|m| m.get(prop))
             .copied();
         let fixed = match memo {
             Some(v) => v,
             None => {
                 let v = self.class_prop_width_fixed(class_name, prop);
-                self.prop_width_memo
-                    .borrow_mut()
-                    .entry(class_name.to_string())
-                    .or_default()
+                let mut cache = self.prop_width_memo.borrow_mut();
+                if cache.len() <= cid_idx {
+                    cache.resize_with(cid_idx + 1, || None);
+                }
+                cache[cid_idx]
+                    .get_or_insert_with(HashMap::default)
                     .insert(prop.to_string(), v);
                 v
             }
@@ -1909,7 +1914,7 @@ impl Simulator {
     pub(super) fn collect_class_real_props(module: &ElaboratedModule) -> HashSet<String> {
         let mut out = HashSet::default();
         for cd in module.classes.values() {
-            for (name, dt) in &cd.property_types {
+            for (name, dt) in cd.property_types.iter() {
                 let real = match dt {
                     DataType::TypeReference { name: tn, .. } => {
                         cd.type_param_names.iter().any(|t| *t == tn.name.name)

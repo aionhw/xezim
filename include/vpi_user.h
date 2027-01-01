@@ -270,6 +270,7 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiAutomatic          50
 #define vpiResolvedNetType    61
 #define vpiLocalParam         70
+#define vpiVirtual            81   /* method/param is virtual (0 = non-virtual §8.20) */
 #define vpiModPathHasIfNone   71
 #define vpiIsMemory           73
 #define vpiIsProtected        74

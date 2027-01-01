@@ -1111,6 +1111,20 @@ pub(super) struct ClassLayout {
     pub(super) write_keys: Vec<NameKey>,
     /// Precomputed coercion metadata for slot `i`, parallel to `keys`.
     pub(super) fits: Vec<SlotFit>,
+    /// Slot indices whose declared type can statically hold a handle (class
+    /// handle, typedef/struct/etc., or unknown) — traced unconditionally in GC
+    /// mark.
+    #[serde(default)]
+    pub(super) handle_slots: Box<[u16]>,
+    /// Slot indices whose declared type is an unqualified type parameter of
+    /// the declaring class — resolved per-instance via `type_bindings` in GC
+    /// mark.
+    #[serde(default)]
+    pub(super) type_param_slots: Box<[u16]>,
+    /// True if any class in the hierarchy declares type parameters (gates
+    /// the per-property type-param scan in `method_string_frame_begin`).
+    #[serde(default)]
+    pub(super) has_type_param_props: bool,
     /// Slotted per-object collection members (associative arrays, plain 1-D
     /// queues/dynamic arrays, and plain 1-D fixed arrays), indexed by dense
     /// `u16` slot in `ClassInstance::collections`.
@@ -1123,16 +1137,44 @@ pub(super) struct ClassLayout {
     /// Lazy `ClassMeta` table ID (`0` = uncomputed, `id + 1` = cached, `u32::MAX` = none).
     #[serde(skip)]
     pub(super) meta_id: std::cell::Cell<u32>,
+    /// O(1) lookup index for `keys` when `keys.len() > SLOT_INDEX_THRESHOLD`.
+    #[serde(skip)]
+    pub(super) slot_index: std::cell::OnceCell<HashMap<Box<str>, u16>>,
+    /// O(1) lookup index for `coll_slots` when `coll_slots.len() > SLOT_INDEX_THRESHOLD`.
+    #[serde(skip)]
+    pub(super) coll_slot_index: std::cell::OnceCell<HashMap<Box<str>, u16>>,
 }
+
+const SLOT_INDEX_THRESHOLD: usize = 24;
 
 impl ClassLayout {
     #[inline]
     pub(super) fn slot_of(&self, key: &str) -> Option<u16> {
+        if self.keys.len() > SLOT_INDEX_THRESHOLD {
+            let idx = self.slot_index.get_or_init(|| {
+                self.keys
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| (k.as_str().into(), i as u16))
+                    .collect()
+            });
+            return idx.get(key).copied();
+        }
         self.keys.iter().position(|k| k == key).map(|i| i as u16)
     }
 
     #[inline]
     pub(super) fn coll_slot_of(&self, name: &str) -> Option<u16> {
+        if self.coll_slots.len() > SLOT_INDEX_THRESHOLD {
+            let idx = self.coll_slot_index.get_or_init(|| {
+                self.coll_slots
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (c.name.as_str().into(), i as u16))
+                    .collect()
+            });
+            return idx.get(name).copied();
+        }
         self.coll_slots
             .iter()
             .position(|c| c.name == name)
@@ -1981,51 +2023,40 @@ impl ClassInstance {
         note_store_write(NameKey::ANY);
     }
 
+    /// Unslotted side-map `(key, &value)` entries (and all entries for a
+    /// `layout == None` shell), zero-allocation.
+    #[inline]
+    pub(super) fn unslotted_props(&self) -> impl Iterator<Item = (&str, &Value)> + '_ {
+        self.properties.as_deref().into_iter().flat_map(move |props| {
+            props.iter().filter_map(move |(k, v)| {
+                let shadowed = self
+                    .layout
+                    .as_deref()
+                    .is_some_and(|l| l.slot_of(k).is_some());
+                (!shadowed).then_some((k.as_str(), v))
+            })
+        })
+    }
+
     /// Yield every `(key, &value)` property the instance owns, in slot order
     /// for slotted scalar properties followed by the unslotted side-map entries
     /// (unslotted struct cells, value/localparams, and `layout == None`
-    /// shells).
+    /// shells). Zero-allocation iterator.
     #[inline]
-    pub(super) fn iter_props(&self) -> Vec<(&str, &Value)> {
-        let map_len = self.properties.as_deref().map_or(0, |p| p.len());
-        let mut out = Vec::with_capacity(self.fields.len() + map_len);
-        if let Some(l) = self.layout.as_ref() {
-            for (i, k) in l.keys.iter().enumerate() {
-                out.push((k.as_str(), &self.fields[i]));
-            }
-            if let Some(props) = self.properties.as_deref() {
-                for (k, v) in props.iter() {
-                    if l.slot_of(k).is_none() {
-                        out.push((k.as_str(), v));
-                    }
-                }
-            }
-        } else if let Some(props) = self.properties.as_deref() {
-            for (k, v) in props.iter() {
-                out.push((k.as_str(), v));
-            }
-        }
-        out
+    pub(super) fn iter_props(&self) -> impl Iterator<Item = (&str, &Value)> + '_ {
+        let slotted = self.layout.as_deref().into_iter().flat_map(move |l| {
+            l.keys
+                .iter()
+                .enumerate()
+                .map(move |(i, k)| (k.as_str(), &self.fields[i]))
+        });
+        slotted.chain(self.unslotted_props())
     }
 
     /// The keys of every property the instance owns (see `iter_props`).
     #[inline]
-    pub(super) fn prop_keys(&self) -> Vec<&str> {
-        if let Some(l) = self.layout.as_ref() {
-            let mut out: Vec<&str> = l.keys.iter().map(String::as_str).collect();
-            if let Some(props) = self.properties.as_deref() {
-                for (k, _) in props.iter() {
-                    if l.slot_of(k).is_none() {
-                        out.push(k.as_str());
-                    }
-                }
-            }
-            out
-        } else if let Some(props) = self.properties.as_deref() {
-            props.keys().map(String::as_str).collect()
-        } else {
-            Vec::new()
-        }
+    pub(super) fn prop_keys(&self) -> impl Iterator<Item = &str> + '_ {
+        self.iter_props().map(|(k, _)| k)
     }
 
     /// Write instance property `key`.
@@ -2152,7 +2183,10 @@ pub(super) struct InstTemplate {
     pub(super) chain: Vec<Arc<crate::compiler::elaborate::ElaboratedClass>>,
     /// Pre-seeded scalar/handle property map for the chain (cloned in one
     /// allocation per `new()` instead of inserting property-by-property).
-    pub(super) base_props: HashMap<String, Value>,
+    /// Populated only when `property_seed_keys.is_some()` (classes where a
+    /// descendant property hides an ancestor parameter); otherwise `layout`
+    /// holds all keys and defaults.
+    pub(super) base_props: Option<HashMap<String, Value>>,
     /// Per-class keys into `base_props` when a descendant property hides an
     /// ancestor parameter. Such chains need property/parameter interleaving.
     pub(super) property_seed_keys: Option<Vec<Vec<String>>>,
@@ -2399,9 +2433,14 @@ mod tests {
                 name_key("v"),
             ],
             fits: vec![SlotFit::Dynamic; 4],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
+            has_type_param_props: false,
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
+            slot_index: std::cell::OnceCell::new(),
+            coll_slot_index: std::cell::OnceCell::new(),
         };
         // Shadowed Base::v must wake the SAME waiters as the unqualified name.
         assert_eq!(layout.write_keys[1], name_key("v"));
@@ -2438,9 +2477,14 @@ mod tests {
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_keys: vec![name_key("x"), name_key("w")],
             fits: vec![SlotFit::Dynamic; 2],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
+            has_type_param_props: false,
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
+            slot_index: std::cell::OnceCell::new(),
+            coll_slot_index: std::cell::OnceCell::new(),
         };
         // A real object: layout attached, fields seeded from the defaults.
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
@@ -2481,9 +2525,14 @@ mod tests {
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_keys: vec![name_key("x"), name_key("w")],
             fits: vec![SlotFit::Dynamic; 2],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
+            has_type_param_props: false,
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
+            slot_index: std::cell::OnceCell::new(),
+            coll_slot_index: std::cell::OnceCell::new(),
         });
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();
@@ -2586,9 +2635,14 @@ mod tests {
                 },
                 SlotFit::Dynamic,
             ],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
+            has_type_param_props: false,
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
+            slot_index: std::cell::OnceCell::new(),
+            coll_slot_index: std::cell::OnceCell::new(),
         });
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();
@@ -2658,9 +2712,14 @@ mod tests {
                     is_two_state: true,
                 },
             ],
+            handle_slots: Box::new([]),
+            type_param_slots: Box::new([]),
+            has_type_param_props: false,
             coll_slots: Vec::new(),
             coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
+            slot_index: std::cell::OnceCell::new(),
+            coll_slot_index: std::cell::OnceCell::new(),
         });
         let mut obj = ClassInstance::shell(layout.class_name.clone(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();
