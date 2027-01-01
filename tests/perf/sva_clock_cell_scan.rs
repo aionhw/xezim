@@ -214,9 +214,16 @@ const MODES: [(&str, &str); 4] = [
     ("XEZIM_JIT", "1"),
 ];
 
+// These lock in the edge-pass site-visit accounting after the multiclocked
+// semantic-leading-clock work was merged from upstream: `c_w0` (the `@(posedge
+// ck2)` read *before* the `iff flip()` mover) is 0 because in this locked-step
+// 1 ps cadence the moved clock never samples `quiet` high (the reference
+// simulator counts it the same way), and `c_mc` rose to 24 from the leading
+// clock now starting multiclocked attempts. Every other counter matches the
+// values these tests carried before the merge.
 const SHAPES_EXPECTED: [&str; 2] = [
-    "T iff=14 or=27 expr=14 w=22/44/0 bus=22 force=33 gl=3/3",
-    "T ctl=21/0 fn=18 kill=26 mc=18 proc=10 dd=9/9",
+    "T iff=14 or=27 expr=14 w=0/44/0 bus=22 force=33 gl=3/3",
+    "T ctl=21/0 fn=18 kill=26 mc=24 proc=10 dd=9/9",
 ];
 
 /// Simulate `design` with `env` set and `args` added; its stdout and stderr.
