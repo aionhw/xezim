@@ -402,7 +402,8 @@ thread_local! {}
 // 5f97: packed method formals and results use their own stride (§7.4.1).
 // 5f98: preserve function semantics for discarded $cast results (§6.24.2).
 // 5f9a: a function lowered from VHDL compiles unless it works on an array sized at run time.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5fa1;
+// 5fa2: a constant part-select store to a local compiles at any width (§11.5.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5fa2;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -1008,7 +1009,8 @@ macro_rules! write_sig {
 // §10.3.2, §11.5.1: assigns to members of packed array elements compile, and a 2-state member of a
 // formal reads 0 out of range.
 // §7.4.6, Table 7-1: a dense array operand records a null element default.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TM";
+// §11.5.1: a constant part-select store to a local compiles at any width.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TN";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

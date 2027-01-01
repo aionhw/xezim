@@ -2098,15 +2098,22 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
         };
-        if fw > 64 {
+        // A constant field moves by selects and a concatenation, which take
+        // any width; a run-time one is spliced in at most 64 bits.
+        let max_fw = if lo_const.is_some() {
+            i64::from(u32::MAX)
+        } else {
+            64
+        };
+        if fw > max_fw {
             return None;
         }
-        let fw = fw as u32;
         match (lo_const, lo_expr) {
             (Some(lo), _) => {
                 // Clip the field to the local's bits: below 0 drops the
                 // value's low bits, above N-1 its high bits.
-                let (mut lo, mut fw, mut vshift) = (lo, fw as i64, 0i64);
+                let full = fw;
+                let (mut lo, mut fw, mut vshift) = (lo, fw, 0i64);
                 if lo < 0 {
                     vshift = -lo;
                     fw += lo;
@@ -2119,6 +2126,12 @@ impl<'a> BytecodeCompiler<'a> {
                 let lo = lo as u32;
                 let vex = self.alloc_reg();
                 self.emit(Insn::Move(vex, val_reg));
+                // §13.5.3, §10.7: the value of an output argument still has
+                // its formal's type. Convert it to the whole select before
+                // dropping bits, so that its sign and a real's value survive.
+                if i64::from(fw) < full {
+                    self.emit(Insn::Resize(vex, full as u32));
+                }
                 if vshift > 0 {
                     let k = self.alloc_reg();
                     self.emit(Insn::LoadConst(
@@ -2137,6 +2150,7 @@ impl<'a> BytecodeCompiler<'a> {
                 Some(true)
             }
             (None, Some(ix)) => {
+                let fw = fw as u32;
                 let signed = self.expr_signedness(ix)?;
                 // A negative part-select base may still overlap the local.
                 if signed && fw != 1 {

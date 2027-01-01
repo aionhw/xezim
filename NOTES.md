@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — A store to a constant part-select of a local or of a
+  function's result (`out[92:1] = in[91:0];`) is compiled at any width. One of
+  more than 64 bits left the whole statement that calls the function to the
+  interpreter, where x and z bits of a recursive call's operands could spread
+  to known bits (§11.5.1).
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).
