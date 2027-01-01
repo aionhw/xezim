@@ -106,8 +106,9 @@ pub(super) fn bytecode_array_first_id(
     }
 }
 
-/// §7.4.5: whether an out-of-range or x/z-index read of `array` returns 0
-/// (2-state element type) instead of x (4-state element type).
+/// §7.4.5 / §7.4.6 Table 7-1: whether an out-of-range or x/z-index read of
+/// `array` returns 0 (2-state element type or null-defaulting handle type)
+/// instead of x (4-state element type).
 #[inline(always)]
 pub(super) fn bytecode_array_is_two_state(
     array: &super::bytecode::ArrayOperand,
@@ -115,7 +116,11 @@ pub(super) fn bytecode_array_is_two_state(
     signal_two_state: Option<&[bool]>,
 ) -> bool {
     match array {
-        super::bytecode::ArrayOperand::Dense { elem_two_state, .. } => *elem_two_state,
+        super::bytecode::ArrayOperand::Dense {
+            elem_two_state,
+            elem_null_handle,
+            ..
+        } => *elem_two_state || *elem_null_handle,
         super::bytecode::ArrayOperand::Named(name) => signal_two_state
             .and_then(|ts| {
                 array_first_id

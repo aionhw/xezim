@@ -3518,6 +3518,7 @@ mod enabled {
                     elem_w,
                     elem_signed,
                     elem_two_state,
+                    elem_null_handle,
                     ..
                 } = arr.as_ref()
                 else {
@@ -3578,8 +3579,8 @@ mod enabled {
                 let minus1 = builder.ins().iconst(types::I64, -1);
                 let inb_mask = builder.ins().select(inb, minus1, zero);
                 let v = builder.ins().band(ev, inb_mask);
-                // Miss: 0 for 2-state element type (§7.4.5), all-x for 4-state.
-                let xall_bits = if *elem_two_state {
+                // Miss: 0 for 2-state element type or null handle (§7.4.5, §7.4.6), all-x for 4-state.
+                let xall_bits = if *elem_two_state || *elem_null_handle {
                     0
                 } else {
                     width_mask_i64(*width)
@@ -4035,6 +4036,7 @@ mod enabled {
                     lo,
                     hi,
                     elem_two_state,
+                    elem_null_handle,
                     ..
                 } = arr.as_ref()
                 else {
@@ -4073,9 +4075,9 @@ mod enabled {
                 let minus1 = builder.ins().iconst(types::I64, -1);
                 let inb_mask = builder.ins().select(inb, minus1, zero);
                 let v = builder.ins().band(val, inb_mask);
-                // Miss: 0 for 2-state element type (§7.4.5), all-x for 4-state.
+                // Miss: 0 for 2-state element type or null handle (§7.4.5, §7.4.6), all-x for 4-state.
                 let dw = reg_w.get(*d as usize).copied().unwrap_or(0);
-                let xall_bits = if *elem_two_state {
+                let xall_bits = if *elem_two_state || *elem_null_handle {
                     0
                 } else {
                     width_mask_i64(dw)

@@ -29,6 +29,7 @@ impl<'a> BytecodeCompiler<'a> {
             let elem_w = self.arrays.get(&name).map_or(0, |&(_, _, w)| w);
             let elem_signed = self.array_elem_signed(&name, first_id);
             let elem_two_state = self.array_elem_two_state(&name, first_id);
+            let elem_null_handle = self.array_elem_null_handle(&name);
             return Some(Box::new(ArrayOperand::Dense {
                 name,
                 first_id,
@@ -37,6 +38,7 @@ impl<'a> BytecodeCompiler<'a> {
                 elem_w,
                 elem_signed,
                 elem_two_state,
+                elem_null_handle,
             }));
         }
         let lo = self.arrays.get(&name).map_or(0, |&(lo, _, _)| lo);
@@ -879,6 +881,7 @@ impl<'a> BytecodeCompiler<'a> {
         ));
         self.insns[br] = Insn::BranchIfFalse(ok, oob);
         let elem_two_state = self.array_elem_two_state(&key, first_id);
+        let elem_null_handle = self.array_elem_null_handle(&key);
         Some((
             Box::new(ArrayOperand::Dense {
                 name: key,
@@ -888,19 +891,15 @@ impl<'a> BytecodeCompiler<'a> {
                 elem_w,
                 elem_signed,
                 elem_two_state,
+                elem_null_handle,
             }),
             flat,
         ))
     }
 
-    pub(super) fn array_elem_signed(&self, name: &str, first_id: usize) -> bool {
-        if let Some(&sg) = self.signal_signed.get(first_id) {
-            return sg;
-        }
-        let Some(types) = self.var_decl_types else {
-            return false;
-        };
-        let dt = types.get(name).or_else(|| {
+    fn array_decl_type(&self, name: &str) -> Option<&crate::ast::types::DataType> {
+        let types = self.var_decl_types?;
+        types.get(name).or_else(|| {
             let mut b = name;
             while let Some(p) = b.rfind('[') {
                 b = &b[..p];
@@ -909,11 +908,50 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             None
-        });
-        dt.is_some_and(|dt| match self.typedef_types {
+        })
+    }
+
+    pub(super) fn array_elem_signed(&self, name: &str, first_id: usize) -> bool {
+        if let Some(&sg) = self.signal_signed.get(first_id) {
+            return sg;
+        }
+        self.array_decl_type(name).is_some_and(|dt| match self.typedef_types {
             Some(tt) => crate::compiler::elaborate::is_type_signed_resolved(dt, tt),
             None => crate::compiler::elaborate::is_type_signed(dt),
         })
+    }
+
+    /// §7.4.6 Table 7-1: whether an unpacked array's element type is a handle
+    /// whose invalid-index default is `null` (class/interface-class handle,
+    /// `chandle`, or `virtual interface`).
+    pub(super) fn array_elem_null_handle(&self, name: &str) -> bool {
+        use crate::ast::types::{DataType, SimpleType};
+        let Some(dt) = self.array_decl_type(name) else {
+            return false;
+        };
+        let scope = name.rsplit_once('.').map(|(s, _)| s);
+        let resolved = self.resolved_decl_type(dt, scope);
+        match resolved {
+            DataType::Simple {
+                kind: SimpleType::Chandle,
+                ..
+            }
+            | DataType::Interface { .. } => true,
+            DataType::TypeReference { name: tn, .. } => {
+                let class_known = self.classes.is_some_and(|c| {
+                    c.contains_key(&tn.name.name) || c.contains_key(&tn.qualified())
+                });
+                let std_builtin = matches!(
+                    tn.name.name.as_str(),
+                    "mailbox" | "semaphore" | "process"
+                ) && tn.scopes.iter().all(|s| s.name.name == "std")
+                    && !self
+                        .typedef_types
+                        .is_some_and(|tt| tt.contains_key(&tn.name.name));
+                class_known || std_builtin
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn array_elem_two_state(&self, name: &str, first_id: usize) -> bool {

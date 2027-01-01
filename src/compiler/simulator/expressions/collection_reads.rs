@@ -88,11 +88,14 @@ impl Simulator {
         // general fixed-array read below.
         let value = self.eval_expr(index);
         let Some(i) = value.to_index().filter(|_| !value.has_xz()) else {
-            return Some(Value::new(width));
+            return Some(
+                self.coll_missing_elem_value(&name)
+                    .unwrap_or_else(|| Value::new(width)),
+            );
         };
         if !(lo..=hi).contains(&i) {
             return Some(
-                self.assoc_missing_elem_value(&name)
+                self.coll_missing_elem_value(&name)
                     .unwrap_or_else(|| Value::new(width)),
             );
         }
@@ -523,7 +526,7 @@ impl Simulator {
                 if !self.has_dynamic_array(&*name) {
                     if let Some(ew) = self.array_bounds_opt(&*name).map(|a| a.2) {
                         return self
-                            .assoc_missing_elem_value(&name)
+                            .coll_missing_elem_value(&name)
                             .unwrap_or_else(|| Value::new(ew.max(1)));
                     }
                 }

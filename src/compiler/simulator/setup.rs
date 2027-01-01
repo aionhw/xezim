@@ -4144,10 +4144,11 @@ impl Simulator {
                     lo,
                     hi,
                     elem_two_state,
+                    elem_null_handle,
                     ..
                 } => {
                     let next = map.len() as u32;
-                    (*map.entry(*first_id).or_insert(next), *lo, *hi, *elem_two_state)
+                    (*map.entry(*first_id).or_insert(next), *lo, *hi, *elem_two_state || *elem_null_handle)
                 }
                 ArrayOperand::Named(n) => {
                     // Name-keyed arrays canonicalize by first-use order too.

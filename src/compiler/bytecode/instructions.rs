@@ -2250,6 +2250,8 @@ pub enum ArrayOperand {
         elem_signed: bool,
         #[serde(default)]
         elem_two_state: bool,
+        #[serde(default)]
+        elem_null_handle: bool,
     },
     Named(String),
 }
@@ -2265,6 +2267,20 @@ impl ArrayOperand {
     pub fn elem_two_state(&self) -> bool {
         match self {
             Self::Dense { elem_two_state, .. } => *elem_two_state,
+            Self::Named(_) => false,
+        }
+    }
+
+    /// §7.4.5 / §7.4.6 Table 7-1: whether an invalid-index read yields all-zero
+    /// (2-state integral element or null-defaulting handle element).
+    #[inline(always)]
+    pub fn elem_miss_zero(&self) -> bool {
+        match self {
+            Self::Dense {
+                elem_two_state,
+                elem_null_handle,
+                ..
+            } => *elem_two_state || *elem_null_handle,
             Self::Named(_) => false,
         }
     }

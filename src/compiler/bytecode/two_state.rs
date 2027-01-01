@@ -6966,7 +6966,7 @@ impl<'a> TsLoweringState<'a> {
                     s: *d as u16,
                     w: ew,
                     mask: 0,
-                    two_state: array.elem_two_state(),
+                    two_state: array.elem_miss_zero(),
                     journal: false,
                 });
                 out.push(if wide {
@@ -7180,7 +7180,7 @@ impl<'a> TsLoweringState<'a> {
                         hi,
                         idx_sig: isig as u32,
                         w: *w,
-                        two_state: array.elem_two_state(),
+                        two_state: array.elem_miss_zero(),
                     })));
                     continue;
                 }
@@ -7225,7 +7225,7 @@ impl<'a> TsLoweringState<'a> {
                     hi,
                     idx_sig: isig as u32,
                     w: *w,
-                    two_state: array.elem_two_state(),
+                    two_state: array.elem_miss_zero(),
                 })));
             }
             Insn::Mul(d, a, b) => {

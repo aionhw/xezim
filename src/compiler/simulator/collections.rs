@@ -322,12 +322,57 @@ impl Simulator {
         sized.then(|| self.get_queue_size(name))
     }
 
-    /// §7.10.1, §8.4: a read of a queue or dynamic-array element that does
-    /// not exist yields the element type's default — null for a class
-    /// handle, otherwise as `assoc_missing_elem_value`.
-    pub(super) fn coll_missing_elem_value(&self, name: &str) -> Option<Value> {
+    /// Whether `dt` (after resolving typedefs) is a handle type whose
+    /// default / invalid-index value is `null` (all bits zero): a class or
+    /// interface-class handle, a `chandle`, or a `virtual interface`.
+    pub(super) fn dt_is_null_handle(dt: &DataType, module: &ElaboratedModule) -> bool {
+        Self::dt_is_class_handle(dt, module)
+            || Self::dt_is_virtual_iface(dt, module)
+            || matches!(
+                super::elaborate::resolve_typedef_chain(dt, &module.typedef_types),
+                DataType::Simple {
+                    kind: crate::ast::types::SimpleType::Chandle,
+                    ..
+                }
+            )
+    }
+
+    /// Whether the elements of collection `name` are null-defaulting handle
+    /// types (class/interface-class handle, `chandle`, or `virtual interface`).
+    pub(super) fn coll_elem_is_null_handle(&self, name: &str) -> bool {
         if self.coll_elem_is_class_handle(name) {
-            return Some(Value::zero(32));
+            return true;
+        }
+        let leaf = name.rsplit('.').next().unwrap_or(name);
+        let root = name.split('[').next().unwrap_or(name);
+        let dt = self
+            .module
+            .var_decl_types
+            .get(name)
+            .or_else(|| self.module.var_decl_types.get(leaf))
+            .or_else(|| self.module.var_decl_types.get(root));
+        if dt.is_some_and(|d| Self::dt_is_null_handle(d, &self.module)) {
+            return true;
+        }
+        self.class_member_coll_type(name)
+            .is_some_and(|d| Self::dt_is_null_handle(d, &self.module))
+    }
+
+    /// §7.10.1, §8.4, §7.4.6 Table 7-1: a read of a queue, dynamic-array, or
+    /// fixed-array element at an invalid index yields the element type's
+    /// default — `null` (all zeros) for a class/interface-class handle,
+    /// `chandle`, or `virtual interface`, otherwise as `assoc_missing_elem_value`.
+    pub(super) fn coll_missing_elem_value(&self, name: &str) -> Option<Value> {
+        if self.coll_elem_is_null_handle(name) {
+            let w = self
+                .array_bounds_opt(name)
+                .map(|a| a.2)
+                .or_else(|| self.module.arrays_2d.get(name).map(|a| a.2))
+                .or_else(|| self.module.arrays_nd.get(name).map(|a| a.1))
+                .or_else(|| self.width_get(name))
+                .unwrap_or(32)
+                .max(1);
+            return Some(Value::zero(w));
         }
         self.assoc_missing_elem_value(name)
     }
