@@ -20,8 +20,8 @@ rand = "0.8"
 # `./scripts/use-local-core.sh` once (or use scripts/cargo-local.sh per
 # invocation) and plain `cargo build` uses it — no network, no git dep.
 # See "Working on xezim-core" in docs/building.md and AGENTS.md.
-xezim-core = { git = "https://github.com/aionhw/xezim-core.git", rev = "24adb63cf93c39210bd909d3424c1f3f5cc2a1e8" }
-sv-parser = { git = "https://github.com/aionhw/xezim-core.git", rev = "24adb63cf93c39210bd909d3424c1f3f5cc2a1e8" }
+xezim-core = { git = "https://github.com/aionhw/xezim-core.git", rev = "9a4449784f6535284a0fe1f965d1d02bcc9cfc99" }
+sv-parser = { git = "https://github.com/aionhw/xezim-core.git", rev = "9a4449784f6535284a0fe1f965d1d02bcc9cfc99" }
 libloading = "0.8"
 libffi = "3"
 libc = "0.2"
