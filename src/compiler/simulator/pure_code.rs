@@ -1305,11 +1305,17 @@ impl Simulator {
                 None
             }
             ExprKind::Index { expr, index } => {
+                if self.sva_leaf_is_package_constant(expr) {
+                    return Err("scoped_name");
+                }
                 self.sva_leaf_flat(expr, reads)?;
                 self.sva_leaf_index(index, reads)?;
                 None
             }
             ExprKind::RangeSelect(r) => {
+                if self.sva_leaf_is_package_constant(&r.expr) {
+                    return Err("scoped_name");
+                }
                 self.sva_leaf_flat(&mut r.expr, reads)?;
                 self.sva_leaf_index(&mut r.left, reads)?;
                 self.sva_leaf_index(&mut r.right, reads)?;
@@ -1502,6 +1508,23 @@ impl Simulator {
         Ok(super::vpi_model::ident_expr(name))
     }
 
+    /// §26.3: the name that a program reads for the constant or enumeration
+    /// label `pkg::NAME`. An imported name has this form too where several
+    /// packages declare it. None for a real or a string, and for any other
+    /// name.
+    fn sva_package_constant(&self, h: &HierarchicalIdentifier) -> Option<String> {
+        let key = self.package_constant_name(h)?;
+        let string = self.string_signals.contains(h.path[1].name.name.as_str());
+        let real = self.module.parameters.get(key.as_str())?.is_real;
+        (!string && !real).then_some(key)
+    }
+
+    /// Whether `e` names a constant of a package with its package: a select of
+    /// one stays with the interpreter.
+    fn sva_leaf_is_package_constant(&self, e: &Expression) -> bool {
+        matches!(&e.kind, ExprKind::Ident(h) if self.sva_package_constant(h).is_some())
+    }
+
     /// Check the name `h`, and give the flat name to read instead when the
     /// assertion's scope resolves it elsewhere than the flat namespace does.
     fn sva_leaf_name(
@@ -1521,9 +1544,15 @@ impl Simulator {
         {
             return Err("name_select");
         }
+        if let Some(key) = self.sva_package_constant(h) {
+            return Ok(Some(super::vpi_model::ident_expr(&key)));
+        }
         let name = self.resolve_hier_name(h);
         let name = name.as_ref();
         self.sva_leaf_path(h, name)?;
+        if self.scope_is_lost(h, name) {
+            return Err("scoped_name");
+        }
         if self.string_signals.contains(name) {
             return Err("string");
         }

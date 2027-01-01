@@ -4750,7 +4750,7 @@ fn check_subroutine_range_idents(
     if !is_top {
         return;
     }
-    let check = |sub: &str, dts: Vec<&DataType>, body: &[Statement], errs: &mut Vec<String>| {
+    let check = |owner: Option<&str>, sub: &str, dts: Vec<&DataType>, body: &[Statement], errs: &mut Vec<String>| {
         let mut locals = HashSet::new();
         for st in body {
             if let StatementKind::VarDecl { declarators, .. }
@@ -4759,12 +4759,28 @@ fn check_subroutine_range_idents(
                 locals.extend(declarators.iter().map(|d| d.name.name.as_str()));
             }
         }
+        // §8.24: an out-of-block declaration uses its owning class scope.
+        let mut constants = HashSet::new();
+        if let Some(name) = owner {
+            for item in items {
+                if let ModuleItem::ClassDeclaration(c) = item && c.name.name == name {
+                    for p in &c.params {
+                        note_param_names(p, &mut constants);
+                    }
+                    for member in &c.items {
+                        if let ClassItem::Parameter(p) = member {
+                            note_param_names(p, &mut constants);
+                        }
+                    }
+                }
+            }
+        }
         let mut ids = Vec::new();
         for dt in dts {
             dim_idents(dt, &mut ids);
         }
         for id in ids {
-            if !locals.contains(id.as_str()) && !pkg_names.contains(&id) && !top_declares(&id, elab)
+            if !constants.contains(&id) && !locals.contains(id.as_str()) && !pkg_names.contains(&id) && !top_declares(&id, elab)
             {
                 errs.push(format!(
                     "'{sub}': range refers to undeclared identifier '{id}' (LRM 1800-2017 §13.4)"
@@ -4778,11 +4794,11 @@ fn check_subroutine_range_idents(
                 let dts = std::iter::once(&f.return_type)
                     .chain(f.ports.iter().map(|p| &p.data_type))
                     .collect();
-                check(&f.name.name.name, dts, &f.items, errs);
+                check(f.name.scopes.last().map(|s| s.name.name.as_str()), &f.name.name.name, dts, &f.items, errs);
             }
             ModuleItem::TaskDeclaration(t) => {
                 let dts = t.ports.iter().map(|p| &p.data_type).collect();
-                check(&t.name.name.name, dts, &t.items, errs);
+                check(t.name.scopes.last().map(|s| s.name.name.as_str()), &t.name.name.name, dts, &t.items, errs);
             }
             _ => {}
         }

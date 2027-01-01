@@ -316,7 +316,7 @@ impl Simulator {
         // LRM §9.2.3 — `final` procedures run after the event loop terminates
         // but BEFORE any trace flush. May not contain time-consuming
         // statements (no `#`, `@`, `wait`). We honor that by running each
-        // body through `run_process_stmts` with `finished` momentarily
+        // body through `run_process_to_wait` with `finished` momentarily
         // cleared; if a final block tries to suspend it will simply terminate
         // when the runtime next checks `finished`.
         let finals = std::mem::take(&mut self.module.final_blocks);
@@ -358,7 +358,7 @@ impl Simulator {
                 if let Some(l) = label {
                     self.process_m_label.insert(pid, l);
                 }
-                self.run_process_stmts(pid, &ProcCont::from_vec(stmts.into_vec()));
+                self.run_process_to_wait(pid, &ProcCont::from_vec(stmts.into_vec()));
                 // IEEE 1800-2023 §9.2.3: "$finish ... from within a final
                 // procedure shall cause the simulation to end immediately."
                 if self.finished {

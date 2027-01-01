@@ -1060,7 +1060,20 @@ impl Simulator {
                         .clocking_blocks
                         .get(block)
                         .and_then(|cd| cd.skew_clock.as_ref())
-                        .and_then(|clock| self.signal_name_to_id.get(clock.name.as_str()))
+                        .and_then(|clock| {
+                            // §23.6: as for the block clock, a hierarchical
+                            // skew clock (`top.clk`) keys bare at the root.
+                            let mut name = clock.name.as_str();
+                            loop {
+                                if let Some(id) = self.signal_name_to_id.get(name) {
+                                    break Some(id);
+                                }
+                                match name.split_once('.') {
+                                    Some((_, rest)) => name = rest,
+                                    None => break None,
+                                }
+                            }
+                        })
                         .map(|&sid| (sid, Self::clocking_level(&self.signal_table[sid])));
                     ClockingTick {
                         skew,

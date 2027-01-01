@@ -246,7 +246,7 @@ fn design_cache_key_for(
     // diagnostics (§3.13, §6.18, §25.3, §26.2) were added.
     hash.text("qualified-package-array-storage-and-pr-validation-v3");
     // §6.20.2, §27.5: preserve resolved parameter bounds and generated types.
-    hash.text("scoped-value-parameter-types-v3");
+    hash.text("scoped-value-parameter-types-v4");
     // §11.2.1/§27.5: validate folded indices in package parameter generate conditions.
     hash.text("scoped-generate-constant-selects-v1");
     hash.text("constant-methods-v1");
@@ -364,7 +364,7 @@ fn design_cache_key_for(
         hash.text(dir);
     }
     for (name, value) in defines {
-        pp.define(
+        pp.define_command_line(
             name.clone(),
             preprocessor::MacroDef {
                 name: name.clone(),
@@ -416,7 +416,7 @@ fn design_cache_key_for(
     let inherited = if macro_carry == xezim_core::LibraryMacroCarry::None {
         let mut cli_pp = preprocessor::Preprocessor::new();
         for (name, value) in defines {
-            cli_pp.define(
+            cli_pp.define_command_line(
                 name.clone(),
                 preprocessor::MacroDef {
                     name: name.clone(),
@@ -1239,7 +1239,7 @@ fn reinstall_ooc_constraint_bodies(
         pp.add_include_dir(std::path::PathBuf::from(dir));
     }
     for (name, val) in defines {
-        pp.define(
+        pp.define_command_line(
             name.clone(),
             preprocessor::MacroDef {
                 name: name.clone(),

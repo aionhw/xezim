@@ -3059,7 +3059,25 @@ impl Simulator {
                         continue;
                     }
                     let Some(pw) = (if is_type_param_formal {
-                        Some(0)
+                        // A packed type parameter needs a sized register so
+                        // element selects can use its declared stride (§7.4.1).
+                        // Other bindings retain the frame value unchanged.
+                        let width = match &port.data_type {
+                            DT::TypeReference { name, dimensions, .. }
+                                if dimensions.is_empty() && !name.has_scope() =>
+                            {
+                                self.obj_type_param(handle, cname, &name.name.name)
+                                    .and_then(|binding| {
+                                        let dt = self.resolve_type_binding_dt(&binding)?;
+                                        crate::compiler::elaborate::packed_full_dims_chained(
+                                            &dt, &self.module.parameters, &self.module.typedef_types,
+                                        )?;
+                                        self.concrete_type_width(&binding)
+                                    })
+                            }
+                            _ => None,
+                        };
+                        Some(width.unwrap_or(0))
                     } else {
                         self.scalar_formal_integral(&port.data_type).map(|(w, _)| w)
                     }) else {

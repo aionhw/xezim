@@ -396,6 +396,15 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some((width, _)) = self.fixed_element(e) {
             return width;
         }
+        if let ExprKind::MemberAccess(member) = &e.kind
+            && let ExprKind::Ident(base) = &member.expr.kind
+            && base.path.len() == 1 && base.path[0].selects.is_empty()
+            && !self.local_var_regs.contains_key(&base.path[0].name.name)
+            && let Some(id) = self.lookup_signal_id_by_name(
+                &format!("{}.{}", base.path[0].name.name, member.member.name))
+        {
+            return self.signal_widths[id];
+        }
         super::elaborate::expression_self_width(e, self)
     }
 

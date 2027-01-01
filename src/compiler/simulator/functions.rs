@@ -2625,6 +2625,16 @@ impl Simulator {
                 );
                 for mdecl in &m.declarators {
                     let key = format!("{}.{}", name, mdecl.name.name);
+                    // §7.2: a packed member of an unpacked formal is a
+                    // frame cell with its own field offsets.
+                    if !su.packed
+                        && let Some(fields) = self.packed_struct_layout_in_ctx(&m.data_type)
+                        && !fields.is_empty()
+                    {
+                        self.note_formal_meta_key(name, &key);
+                        self.meta_note(&key);
+                        class_metadata!(self.module.packed_struct_fields, insert(key.clone(), fields));
+                    }
                     if ew.is_some() || fd.is_some() {
                         self.note_formal_meta_key(name, &key);
                     }
@@ -3696,6 +3706,13 @@ impl Simulator {
         let mut static_outputs = Vec::new();
         let mut leaf_aliases: Vec<(String, String)> = Vec::new();
         for (i, port) in td.ports.iter().enumerate() {
+            // §8.25: use the receiver when sizing a suspending method's
+            // formals, before the caller's frame is replaced.
+            let method_width = match &default_receiver {
+                Some((Some(handle), class)) if port.dimensions.is_empty() =>
+                    self.method_formal_param_width(*handle, class, &port.data_type),
+                _ => None,
+            };
             // A type-parameter formal's bound type: a typedef (an unpacked
             // struct binds member-wise below) or a class.
             let bound = bound_types[i].as_deref();
@@ -3924,7 +3941,7 @@ impl Simulator {
                                 Some(&self.module.parameters),
                                 Some(&self.module.typedefs),
                             );
-                            self.formal_type_default(dt, width.max(1))
+                            self.formal_type_default(dt, method_width.unwrap_or(width).max(1))
                         };
                         // §13.3.2: all invocations of a static task share the
                         // formal. An NBA to it may mature after the copy-out.
@@ -3989,7 +4006,7 @@ impl Simulator {
                             Value::zero(32)
                         }
                     };
-                    let val = self.fit_scalar_formal_seed(port, val);
+                    let val = self.fit_formal_with_width(port, val, method_width);
                     locals.insert(port.name.name.clone(), val);
                     if let Some(a) = actual.filter(|a| arg_supplied(i) || Self::is_lvalue_expr(a)) {
                         if arg_supplied(i) {
@@ -4084,7 +4101,7 @@ impl Simulator {
                         let width = if method_ctx.is_none() {
                             self.free_actual_context_width(port)
                         } else {
-                            self.actual_context_width(port)
+                            method_width.or_else(|| self.actual_context_width(port))
                         };
                         let value = match self.formal_pattern_value(port, &args[i]) {
                             Some(v) => v,
@@ -4132,7 +4149,7 @@ impl Simulator {
                     } else {
                         Value::zero(32)
                     };
-                    val = self.fit_scalar_formal_seed(port, val);
+                    val = self.fit_formal_with_width(port, val, method_width);
                     // Preserve runtime-bound type-parameter signing, without
                     // resolving its width through a module default.
                     if !Self::type_is_plain_scalar(&port.data_type)

@@ -2266,6 +2266,10 @@ impl Simulator {
                         {
                             clocked = self.sva_semantic_leading_clock(&resolved_expr);
                         }
+                        if clocked.is_none() {
+                            clocked = self.sva_leading_embedded_clock(&resolved_expr)
+                                .map(|events| (events, resolved_expr.clone()));
+                        }
                     }
                     if clocked.is_none() {
                         clocked = match &resolved_expr.kind {

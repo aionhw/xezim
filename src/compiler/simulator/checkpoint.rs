@@ -135,7 +135,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.25: the widths of properties per specialization are no longer saved.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
 // §9.4.3, §14.13: Simulator::cond_waiter_polled and ::cond_waiter_checks.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc2";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc3";
 
 #[derive(Default)]
 struct Session {
@@ -1319,6 +1319,11 @@ impl Simulator {
         // §16.5.1: the restored samples are compared with every cell at the
         // next slot (the watch flags are not saved).
         self.sva_preponed_watched = false;
+        // §16.5.1: the saved slot has settled. Its pre-NBA edge baseline
+        // must not become the first sample of the following slot.
+        for i in 0..self.preponed_ids.len() {
+            self.seed_prev_from_current(self.preponed_ids[i]);
+        }
         // Caches keyed by an address in the run that wrote the checkpoint.
         self.recv_call_memo.clear();
         // §23.10: the scopes that have parameters come from the restored table.
@@ -2084,6 +2089,7 @@ checkpoint_state!(
     sva_preponed,
     sva_preponed_names,
     sva_preponed_slot,
+    has_guarded_assertion_clock,
     sva_sites,
     sync_name_pool,
     t0_delay_deferred,

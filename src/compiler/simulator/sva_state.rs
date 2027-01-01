@@ -518,6 +518,11 @@ pub(super) enum SvaNode {
     Eventually(Expression),
     /// §16.12.6 `s_always e`: fails the first tick `e` samples false.
     Always(Expression),
+    /// §16.13.2 `always p` with `p` multiclocked: an evaluation of `p`
+    /// starts at every leading tick; the attempt fails when one fails.
+    AlwaysProp(Box<SvaNode>),
+    /// §16.13.2 `s_eventually p` with `p` multiclocked.
+    EventuallyProp(Box<SvaNode>),
     /// §16.12.14 `accept_on (cond) body` / `reject_on (cond) body`
     /// (`accept`), and their `sync_` forms (`sync`): `cond` holding during
     /// the evaluation of `body` aborts it, with success or failure.
@@ -614,6 +619,10 @@ pub(super) enum SvaState {
     },
     /// `s_eventually` / `s_always`, with the attempt's local variables.
     Leaf(SvaEnv),
+    /// `always p` / `s_eventually p` over a multiclocked `p`: the
+    /// evaluations of `p` still in flight, and the local variables each
+    /// new one starts with.
+    PropRuns { env: SvaEnv, runs: Vec<SvaState> },
     /// An abort property's evaluation; `started`: its first tick is past;
     /// `aborted`: its condition settled it.
     Abort {
@@ -1034,6 +1043,7 @@ pub(super) struct SampledWatch {
     pub(super) edge: EdgeKind,
     /// A union, guarded, or expression-valued implicit assertion clock.
     pub(super) clock_events: Vec<SvaClockEvent>,
+    pub(super) clock_guard: Option<Expression>,
     /// Simple-signal operand: sampled PREPONED via the prev-value snapshot.
     pub(super) sig_id: Option<usize>,
     /// General operand, evaluated using the slot-entry snapshot.

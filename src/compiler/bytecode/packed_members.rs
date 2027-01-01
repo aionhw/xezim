@@ -1699,10 +1699,14 @@ impl<'a> BytecodeCompiler<'a> {
         reg: RegId,
         dt: &crate::ast::types::DataType,
     ) {
+        let binding = self.local_packed_binding(dt).cloned();
+        let dt = binding.as_ref().unwrap_or(dt);
         self.note_local_decl_type(reg, dt);
-        let (Some(params), Some(types)) = (self.params, self.typedef_types) else {
+        let Some(types) = self.typedef_types else {
             return;
         };
+        let empty = HashMap::default();
+        let params = self.params.unwrap_or(&empty);
         // §6.11.1, §7.2.1: a 2-state type keeps no x or z (`emit_local_fit`).
         if crate::compiler::elaborate::is_type_two_state_resolved(dt, types)
             && !matches!(dt, crate::ast::types::DataType::Real { .. })

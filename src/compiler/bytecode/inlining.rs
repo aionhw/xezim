@@ -970,6 +970,9 @@ impl<'a> BytecodeCompiler<'a> {
         if matches!(self.inline_pkg_stack.last(), Some(Some(_))) {
             return self.inlined_body_callee(bare);
         }
+        if self.inline_pkg_stack.is_empty() && let Some((pkg, _)) = &self.method_pkg {
+            return self.pkg_body_callee(pkg, bare);
+        }
         let free_fn_pkg = self
             .method_class
             .as_deref()
@@ -1006,6 +1009,7 @@ impl<'a> BytecodeCompiler<'a> {
     fn inlined_body_callee(&self, bare: String) -> Option<String> {
         match self.inline_pkg_stack.last() {
             Some(Some(pkg)) => self.pkg_body_callee(pkg, bare),
+            None if self.method_pkg.is_some() => self.scoped_callee_name(bare),
             _ => Some(bare),
         }
     }
@@ -1016,8 +1020,12 @@ impl<'a> BytecodeCompiler<'a> {
             self.functions.is_some_and(|f| f.contains_key(key))
                 || self.tasks.is_some_and(|t| t.contains_key(key))
         };
+        let own = format!("{pkg}::{bare}");
+        if declared(&own) {
+            return Some(own);
+        }
         if let Some(key) = self
-            .pkg_imports
+            .pkg_imports.or(self.method_pkg_imports)
             .and_then(|all| super::package_subroutine_key(all, declared, pkg, &bare))
         {
             return Some(key);

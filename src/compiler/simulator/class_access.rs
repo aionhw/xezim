@@ -586,6 +586,85 @@ impl Simulator {
         (geometry && storage).then_some(q)
     }
 
+    /// §26.3: the name in the parameter table of the constant or enumeration
+    /// label that `h` writes with its package (`pkg::NAME`).
+    /// `resolve_hier_name` drops the package, and the bare name can be the
+    /// constant of another package that some module imports, or no name at
+    /// all. None for an unpacked array, whose elements have names of their own
+    /// (`pkg_qual_collection_key`), and for any other name.
+    pub(super) fn package_constant_name(&self, h: &HierarchicalIdentifier) -> Option<String> {
+        let [pkg, name] = h.path.as_slice() else {
+            return None;
+        };
+        if !name.scoped || h.path.iter().any(|seg| !seg.selects.is_empty()) {
+            return None;
+        }
+        self.package_parameter(&pkg.name.name, &name.name.name)
+    }
+
+    /// §26.3: the constant or enumeration label that `h` writes with its
+    /// package, or the member of a struct constant (`pkg::S.m`). It decides
+    /// the sign, the width and the type of the operand (§11.6.1, §11.8.1):
+    /// the bare name that `resolve_hier_name` gives can be a constant of
+    /// another type, of another package or of the module.
+    pub(super) fn package_constant_value(&self, h: &HierarchicalIdentifier) -> Option<&Value> {
+        let [pkg, name, members @ ..] = h.path.as_slice() else {
+            return None;
+        };
+        if !name.scoped || h.path.iter().any(|seg| !seg.selects.is_empty()) {
+            return None;
+        }
+        let mut key = self.package_parameter(&pkg.name.name, &name.name.name)?;
+        for member in members {
+            key.push('.');
+            key.push_str(&member.name.name);
+        }
+        self.module
+            .parameters
+            .get(key.as_str())
+            .filter(|v| v.width > 0)
+    }
+
+    /// `pkg::name`, if the package `pkg` has a constant `name` that is no
+    /// unpacked array.
+    fn package_parameter(&self, pkg: &str, name: &str) -> Option<String> {
+        if !self.module.packages.contains(pkg) {
+            return None;
+        }
+        let key = format!("{pkg}::{name}");
+        (self.module.parameters.contains_key(key.as_str())
+            && !(self.has_array_entry(&key)
+                || self.has_array_2d_or_nd(&key)
+                || self.has_dynamic_array(&key)
+                || self.has_assoc_entry(&key)))
+        .then_some(key)
+    }
+
+    /// Whether `name`, which `resolve_hier_name` gives for `h`, may be another
+    /// variable than the one `h` writes with its package or class: the search
+    /// drops `pkg::` and `C::`. The bare name is known to be the package's own
+    /// variable when no other package and no module declares it (§26.3); a
+    /// variable whose name is shared is stored as `pkg::name`
+    /// (`pkg_var_storage`).
+    pub(super) fn scope_is_lost(&self, h: &HierarchicalIdentifier, name: &str) -> bool {
+        if !h.path.iter().any(|seg| seg.scoped) || name.contains("::") {
+            return false;
+        }
+        let [pkg, var, ..] = h.path.as_slice() else {
+            return true;
+        };
+        let (pkg, var) = (pkg.name.name.as_str(), var.name.name.as_str());
+        let own = self.module.packages.contains(pkg)
+            && self
+                .module
+                .pkg_var_decls
+                .contains_key(format!("{pkg}::{var}").as_str())
+            && self.pkg_var_storage(pkg, var).is_none()
+            && name
+                .strip_prefix(var)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']));
+        !own
+    }
 
     pub(super) fn resolve_hier_name<'h>(
         &self,

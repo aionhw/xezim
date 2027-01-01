@@ -135,10 +135,11 @@ impl Simulator {
         // it just as much.
         self.reset_hint_to_process_scope();
         // Track run_process_stmts recursion depth so the suspend-aware loop
-        // handlers (While/For/Repeat below) can trampoline through the event
-        // queue instead of recursing when a synchronous loop body never
-        // suspends — otherwise a multi-iteration loop of non-blocking task calls
-        // recurses deeply and overflows the stack cloning the continuation.
+        // handlers (While/For/Repeat below) can trampoline through
+        // `run_process_to_wait` instead of recursing when a synchronous loop
+        // body never suspends — otherwise a multi-iteration loop of
+        // non-blocking task calls recurses deeply and overflows the stack
+        // cloning the continuation.
         // The Cell/guard is always on (a few ns per call); overflow-prevention
         // is not debug-only.
         let depth = RPS_DEPTH.with(|c| {
@@ -157,7 +158,8 @@ impl Simulator {
         // zero-delay livelock limit. A re-entrant call (depth > 0) is a
         // synchronous sub-invocation fired from within this same activation —
         // e.g. a function/task the process called, or a trampolined
-        // while/for/repeat body that re-entered run_process_stmts. Such
+        // while/for/repeat body that re-entered run_process_stmts (its turns
+        // are counted in `run_on_to_wait`). Such
         // recursion is bounded (it returns) and is NOT the process re-arming
         // itself via a #0 / event wait, so inflating `stall_pid_hits` with it
         // would conflate ordinary recursion with genuine zero-delay livelock
@@ -1039,7 +1041,8 @@ impl Simulator {
                                 // A parked continuation is still executing
                                 // inside its innermost task frame. Snapshot
                                 // that binding; ScopePop restores the caller.
-                                if !self.is_pid_suspended(pid) {
+                                // One put aside while the stack unwinds is too.
+                                if self.run_on.is_none() && !self.is_pid_suspended(pid) {
                                     self.current_spec = saved_spec;
                                 }
                                 return;

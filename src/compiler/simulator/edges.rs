@@ -984,19 +984,14 @@ impl Simulator {
                 .or(Some(usize::MAX));
         }
         if edge_code.is_none() {
-            // Procedural context + default clocking: infer from it.
-            // No default clocking: fall back to the clock inferred from the
-            // enclosing always block. Without this, procedural `$rose(a)`
-            // inside `always @(posedge clk)` had no history at all — `prev`
-            // defaulted to `cur`, so $rose/$fell were ALWAYS 0 and $stable
-            // ALWAYS 1, silently.
-            if !self.clocking_meta.contains_key("__xz_default_clocking") {
-                let (ec, cid) = Self::sampled_site_lookup(
-                    &self.sampled_site_clock,
-                    expr.span.start as usize,
-                    self.activation_scope.borrow().as_deref().unwrap_or(""),
-                    !self.sampled_registering,
-                )?;
+            // §16.9.3: infer from the enclosing event before consulting
+            // a default clock. An unrelated clocking block cannot override it.
+            if let Some((ec, cid)) = Self::sampled_site_lookup(
+                &self.sampled_site_clock,
+                expr.span.start as usize,
+                self.activation_scope.borrow().as_deref().unwrap_or(""),
+                !self.sampled_registering,
+            ) {
                 edge_code = Some(ec);
                 clk_id = Some(cid);
             }
@@ -1151,7 +1146,7 @@ impl Simulator {
             // an `always_comb` or continuous assignment writing one at time
             // 0 tells the two apart, and copying such a memory is not free.
             let leaf = name.rsplit(['.', ':']).next().unwrap_or_default();
-            if !names.contains(leaf.split('[').next().unwrap_or_default()) {
+            if !names.contains(name.as_ref()) && !names.contains(leaf.split('[').next().unwrap_or_default()) {
                 continue;
             }
             if let Some(v) = self.signal_table.get(id) {
@@ -1629,15 +1624,38 @@ impl Simulator {
         // block's statement (the registration below needs `&mut self`).
         let blocks = Arc::clone(&self.edge_blocks);
         for b in blocks.iter() {
-            let clk = b.resolved_sensitivities.iter().find_map(|s| match s.edge {
-                EdgeKind::Posedge => Some((1u8, s.signal_id)),
-                EdgeKind::Negedge => Some((2u8, s.signal_id)),
-                _ => None,
-            });
-            if let Some((ec, cid)) = clk {
-                *self.activation_scope.borrow_mut() = Some(b.scope.clone());
-                self.record_sampled_sites(&b.stmt, ec, cid);
-                self.scan_sampled_stmt(&b.stmt);
+            let mut edges = b.resolved_sensitivities.iter()
+                .filter(|s| matches!(s.edge, EdgeKind::Posedge | EdgeKind::Negedge));
+            let Some(mut clk) = edges.next() else { continue };
+            *self.activation_scope.borrow_mut() = Some(b.scope.clone());
+            // §16.14.6: exclude events tested by the leading reset branch.
+            if b.resolved_sensitivities.len() > 1 {
+                let mut stmt = &b.stmt;
+                while let StatementKind::SeqBlock { stmts, .. } = &stmt.kind
+                    && stmts.len() == 1
+                {
+                    stmt = &stmts[0];
+                }
+                if let StatementKind::If { condition, .. } = &stmt.kind {
+                    let mut ids = Vec::new();
+                    self.collect_sva_signal_ids(condition, &mut ids);
+                    if ids.contains(&clk.signal_id)
+                        && let Some(other) = edges.find(|s| !ids.contains(&s.signal_id))
+                    {
+                        clk = other;
+                    }
+                }
+            }
+            let ec = if matches!(clk.edge, EdgeKind::Posedge) { 1 } else { 2 };
+            self.record_sampled_sites(&b.stmt, ec, clk.signal_id);
+            let start = self.sampled_watches.len();
+            self.scan_sampled_stmt(&b.stmt);
+            if let Some(guard) = clk.iff.as_deref() {
+                for watch in &mut self.sampled_watches[start..] {
+                    if watch.clk_id == clk.signal_id && watch.clock_events.is_empty() {
+                        watch.clock_guard = Some(guard.clone());
+                    }
+                }
             }
         }
         for (st, scope, ec, cid) in std::mem::take(&mut self.proc_sampled_blocks) {
@@ -2430,6 +2448,7 @@ impl Simulator {
             clk_id,
             edge,
             clock_events,
+            clock_guard: None,
             sig_id,
             expr: operand.clone(),
             hist: std::collections::VecDeque::new(),
@@ -2546,6 +2565,11 @@ impl Simulator {
                 fired
             };
             if !fired {
+                continue;
+            }
+            if let Some(guard) = self.sampled_watches[i].clock_guard.clone()
+                && !self.eval_expr(&guard).is_true()
+            {
                 continue;
             }
             let mut saved = self.sampled_watches[i].slot_values.clone();
@@ -3028,6 +3052,10 @@ impl Simulator {
         let outermost_pass = !self.in_edge_block;
         if self.event_measure {
             self.event_phase += 1; // flop SAMPLE phase
+        }
+        // §9.4.2.3: capture a guarded assertion event before NBA updates.
+        if self.has_guarded_assertion_clock {
+            self.note_sva_edges();
         }
         // §16.9.3 sampled-value histories advance FIRST — a waiter
         // continuation resumed on this same clock edge reads the
