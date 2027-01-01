@@ -1057,6 +1057,7 @@ mod struct_nested_member_write;
 mod struct_pattern_args;
 mod struct_row_writes;
 mod typedef_array_formals;
+mod typedef_class_handle_waits;
 mod local_struct_hides_collection;
 
 mod declaration_and_selects;
