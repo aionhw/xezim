@@ -7117,43 +7117,51 @@ impl Simulator {
                 // the `six_t` typedef both give `bit[5:0]`).
                 let mut key: u64 = 0;
                 if let Some(arg) = args.first() {
-                    // Mix a self-referential TypeReference the shape
-                    // `resolve_type_op_datatype` unboxes (§10.9).
-                    let ty_ref = DataType::TypeReference {
-                        name: Box::new(crate::ast::types::TypeName {
-                            scopes: Vec::new(),
-                            name: crate::ast::Identifier {
-                                name: "$__xz_type_op".to_string(),
+                    if let Some(ckey) = self.type_op_class_key(arg) {
+                        key = ckey;
+                    } else {
+                        // Mix a self-referential TypeReference the shape
+                        // `resolve_type_op_datatype` unboxes (§10.9).
+                        let ty_ref = DataType::TypeReference {
+                            name: Box::new(crate::ast::types::TypeName {
+                                scopes: Vec::new(),
+                                name: crate::ast::Identifier {
+                                    name: "$__xz_type_op".to_string(),
+                                    span: expr.span,
+                                },
                                 span: expr.span,
-                            },
+                                bound: Default::default(),
+                            }),
+                            dimensions: Vec::new(),
+                            type_args: vec![arg.clone()],
                             span: expr.span,
-                            bound: Default::default(),
-                        }),
-                        dimensions: Vec::new(),
-                        type_args: vec![arg.clone()],
-                        span: expr.span,
-                    };
-                    let dt = self
-                        .resolve_type_op_datatype(&ty_ref)
-                        .or_else(|| match &arg.kind {
-                            ExprKind::TypeLiteral(dt) => Some((**dt).clone()),
-                            // §6.23: `type(my_t)` naming a typedef directly.
-                            ExprKind::Ident(h)
-                                if h.root.is_none() && h.path.len() == 1 =>
-                            {
-                                let nm = &h.path[0].name.name;
-                                self.module.typedef_types.get(nm.as_str()).cloned()
+                        };
+                        let dt = self
+                            .resolve_type_op_datatype(&ty_ref)
+                            .or_else(|| match &arg.kind {
+                                ExprKind::TypeLiteral(dt) => Some((**dt).clone()),
+                                // §6.23: `type(my_t)` naming a typedef directly.
+                                ExprKind::Ident(h)
+                                    if h.root.is_none() && h.path.len() == 1 =>
+                                {
+                                    let nm = &h.path[0].name.name;
+                                    self.module.typedef_types.get(nm.as_str()).cloned()
+                                }
+                                _ => None,
+                            });
+                        if let Some(dt) = dt {
+                            // Fully expand typedef chains so `type(my_t)` and
+                            // `type(bit [5:0])` resolve to the same concrete form.
+                            let concrete = self.typedef_chain_scoped(&dt);
+                            if let Some(ckey) = self.type_op_class_key_from_dt(concrete) {
+                                key = ckey;
+                            } else {
+                                key = super::elaborate::type_op_key(
+                                    concrete,
+                                    &self.module.typedef_types,
+                                );
                             }
-                            _ => None,
-                        });
-                    if let Some(dt) = dt {
-                        // Fully expand typedef chains so `type(my_t)` and
-                        // `type(bit [5:0])` resolve to the same concrete form.
-                        let concrete = self.typedef_chain_scoped(&dt);
-                        key = super::elaborate::type_op_key(
-                            concrete,
-                            &self.module.typedef_types,
-                        );
+                        }
                     }
                 }
                 Value::from_u64(key & 0x1_ffff_ffff_ffff, 53)
@@ -7588,6 +7596,148 @@ impl Simulator {
         let mut xv = Value::new(32);
         xv.is_signed = true;
         xv
+    }
+
+    fn hash_class_type_key(canonical_class: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in canonical_class.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x1000_0000_01b3);
+        }
+        (7u64 << 44) | (h & 0x0f_ffff_ffff)
+    }
+
+    /// Canonical 53-bit `$__xz_type_op` fingerprint when `arg` denotes a class,
+    /// specialization, `this`, or class-scoped typedef (including `typedef
+    /// type(this) self_t`). Returns `None` for non-class operands.
+    fn type_op_class_key(&self, arg: &Expression) -> Option<u64> {
+        match &arg.kind {
+            ExprKind::Paren(inner) => self.type_op_class_key(inner),
+            ExprKind::This => {
+                // §6.23 / §8.11: `this` has the lexical enclosing class type
+                // (and active specialization if parameterized), not the
+                // dynamic derived class.
+                let cls = self.class_context_stack.last().and_then(|c| c.as_deref())?;
+                let spec_sig = self
+                    .current_spec
+                    .as_ref()
+                    .filter(|(b, s)| !s.is_empty() && self.class_names_alias(b, cls))
+                    .map(|(_, s)| self.canonicalize_spec_sig(cls, s))
+                    .or_else(|| {
+                        self.this_stack
+                            .last()
+                            .copied()
+                            .flatten()
+                            .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
+                            .and_then(|i| i.spec())
+                            .filter(|(b, s)| !s.is_empty() && self.class_names_alias(b, cls))
+                            .map(|(_, s)| self.canonicalize_spec_sig(cls, &s))
+                    });
+                let key = match spec_sig {
+                    Some(s) if !s.is_empty() => format!("{cls}#({s})"),
+                    _ => cls.to_string(),
+                };
+                Some(Self::hash_class_type_key(&key))
+            }
+            ExprKind::Specialization(spec) => {
+                let base = Self::class_scope_chain(&spec.base)?;
+                let (cls, _) = self.resolve_class_scope_prefix(&base)?;
+                let sig = self.canonicalize_spec_sig(&cls, &spec.type_args_text);
+                let key = if sig.is_empty() {
+                    cls
+                } else {
+                    format!("{cls}#({sig})")
+                };
+                Some(Self::hash_class_type_key(&key))
+            }
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                let nm = h.path[0].name.name.as_str();
+                if self.local_stack.last().is_some_and(|l| l.contains_key(nm))
+                    || self.signal_name_to_id.contains_key(nm)
+                    || self.sig_contains_key(nm)
+                {
+                    return None;
+                }
+                if let Some(bound) = self.resolve_type_param_binding(nm) {
+                    if let Some((cls, sig)) = self.extract_spec_from_string(&bound) {
+                        let csig = self.canonicalize_spec_sig(&cls, &sig);
+                        let key = if csig.is_empty() { cls } else { format!("{cls}#({csig})") };
+                        return Some(Self::hash_class_type_key(&key));
+                    }
+                    if self.module.classes.contains_key(&bound) {
+                        return Some(Self::hash_class_type_key(&bound));
+                    }
+                }
+                if self.module.classes.contains_key(nm) {
+                    return Some(Self::hash_class_type_key(nm));
+                }
+                None
+            }
+            _ => {
+                if let Some(qname) =
+                    crate::compiler::packed_assignment_pattern_plan::scoped_name_key(arg)
+                {
+                    let mut parts: Vec<&str> = qname.split("::").collect();
+                    if let Some(leaf) = parts.pop() {
+                        let tn = crate::ast::types::TypeName {
+                            scopes: parts
+                                .iter()
+                                .map(|s| crate::ast::types::TypeScope {
+                                    name: crate::ast::Identifier {
+                                        name: (*s).to_string(),
+                                        span: arg.span,
+                                    },
+                                    type_args: Vec::new(),
+                                })
+                                .collect(),
+                            name: crate::ast::Identifier {
+                                name: leaf.to_string(),
+                                span: arg.span,
+                            },
+                            span: arg.span,
+                            bound: Default::default(),
+                        };
+                        if let Some(dt) = self.class_scope_typedef_target(&tn) {
+                            let resolved = self.typedef_chain_scoped(dt);
+                            if let DataType::TypeReference { name, type_args, .. } = resolved
+                                && name.name.name == "$__xz_type_op"
+                                && type_args.len() == 1
+                                && matches!(type_args[0].kind, ExprKind::This)
+                                && let Some(link) = parts.last()
+                                && let Some((cls, _)) = self.resolve_class_scope_prefix(link)
+                            {
+                                return Some(Self::hash_class_type_key(&cls));
+                            }
+                            return self.type_op_class_key_from_dt(resolved);
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn type_op_class_key_from_dt(&self, dt: &DataType) -> Option<u64> {
+        let DataType::TypeReference { name, dimensions, type_args, .. } = dt else {
+            return None;
+        };
+        if !dimensions.is_empty() {
+            return None;
+        }
+        let q = name.qualified();
+        let (cls, _) = self.resolve_class_scope_prefix(&q)?;
+        if type_args.is_empty() {
+            Some(Self::hash_class_type_key(&cls))
+        } else {
+            let frags: Vec<String> = type_args
+                .iter()
+                .filter_map(|e| self.expr_to_spec_fragment(e))
+                .collect();
+            let raw = frags.join(",");
+            let sig = self.canonicalize_spec_sig(&cls, &raw);
+            let key = if sig.is_empty() { cls } else { format!("{cls}#({sig})") };
+            Some(Self::hash_class_type_key(&key))
+        }
     }
 
     fn unwrap_type_op(mut arg: &Expression) -> &Expression {

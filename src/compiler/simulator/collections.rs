@@ -2510,6 +2510,16 @@ impl Simulator {
             if !type_args.is_empty() {
                 return (cur != name).then_some(cur);
             }
+            if !tn.scopes.is_empty() {
+                let qual = tn.qualified();
+                if self.module.classes.contains_key(&qual) {
+                    return Some(qual);
+                }
+                if qual != cur && self.lookup_typedef_target(&qual).is_some() {
+                    cur = qual;
+                    continue;
+                }
+            }
             let next = tn.name.name;
             if self.module.classes.contains_key(&next) {
                 return Some(next);
