@@ -2327,6 +2327,17 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("bit_sel_base_maps");
                     return None;
                 }
+                if self.method_mode
+                    && let ExprKind::MemberAccess(m) = &expr.kind
+                    && !m.scoped
+                    && self.vif_read_plan(&m.expr, &m.member.name).is_some()
+                {
+                    if let Some(r) = self.emit_expr_fallback(whole, ctx_width, "vif_index") {
+                        return Some(r);
+                    }
+                    self.bail("vif_index");
+                    return None;
+                }
                 let base_start = self.insns.len();
                 let base_reg = self.next_reg;
                 let base = self.compile_expr(expr, 0)?;

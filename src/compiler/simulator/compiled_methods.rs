@@ -3963,6 +3963,17 @@ impl Simulator {
                                 Some((f.clone(), range))
                             })
                             .collect();
+                        let indexed: HashMap<String, u32> = widths
+                            .keys()
+                            .filter_map(|f| {
+                                let (ew, ..) =
+                                    self.class_prop_packed_shape_for_class(class, f)?;
+                                (ew > 1).then(|| (f.clone(), ew))
+                            })
+                            .collect();
+                        if !indexed.is_empty() {
+                            facts.instance_indexed_fields.insert(class.clone(), indexed);
+                        }
                         facts.instance_field_ranges.insert(class.clone(), ranges);
                         facts.instance_field_widths.insert(class.clone(), widths);
                         if let Some(cd) = self.module.classes.get(class.as_str()) {

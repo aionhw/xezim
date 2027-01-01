@@ -147,6 +147,10 @@ pub(crate) struct MethodAdmission {
     pub struct_parameters: HashSet<(String, String)>,
     pub struct_shapes: HashMap<String, HashMap<String, StructShape>>,
     pub instance_struct_cell_widths: HashMap<String, HashMap<String, (u32, bool)>>,
+    /// §7.4.1: element width (> 1) of each multi-dimensional packed-vector
+    /// instance field per declared class, for element reads/writes through a
+    /// handle (`h.m[i]`).
+    pub instance_indexed_fields: HashMap<String, HashMap<String, u32>>,
     /// Precomputed `ClassLayout` slot index per `(declared_class, field_name)`
     /// for O(1) hinted `LoadClassMember` / `StoreClassMember`.
     pub instance_field_slots: HashMap<String, HashMap<String, u16>>,

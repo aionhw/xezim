@@ -198,10 +198,29 @@ impl BytecodeCompiler<'_> {
                     3u8,
                 )
             } else if memory.is_some() {
-                let &(lo, _, w) = self.arrays.get(&name)?;
-                let id = *self.signal_name_to_id.get(&format!("{name}[{lo}]")[..])?;
-                access = VifAccess::Memory(0);
-                (w, self.signal_signed[id], 0, 4u8)
+                if let Some(&(lo, _, w)) = self.arrays.get(&name) {
+                    let id = *self.signal_name_to_id.get(&format!("{name}[{lo}]")[..])?;
+                    access = VifAccess::Memory(0);
+                    (w, self.signal_signed[id], 0, 4u8)
+                } else if let Some(&id) = self.signal_name_to_id.get(name.as_str()) {
+                    if self.signal_real.is_some_and(|r| r[id])
+                        || self.string_signals.is_some_and(|s| s.contains(&name))
+                    {
+                        return None;
+                    }
+                    let dim = *self
+                        .packed_full_dims
+                        .and_then(|d| d.get(name.as_str()))?
+                        .first()?;
+                    let ew = self
+                        .packed_elem_widths
+                        .and_then(|m| self.packed_shape_at(m, &name).copied())
+                        .unwrap_or(1);
+                    access = VifAccess::PackedElem(0, ew, dim);
+                    (ew, false, 0, 5u8)
+                } else {
+                    return None;
+                }
             } else if let Some(&id) = self.signal_name_to_id.get(name.as_str()) {
                 if self.signal_real.is_some_and(|r| r[id])
                     || self.string_signals.is_some_and(|s| s.contains(&name))
@@ -360,7 +379,12 @@ impl BytecodeCompiler<'_> {
             VifSource::Instance
         };
         let access = if let Some(index) = plan.memory {
-            VifAccess::Memory(self.compile_expr(index, 0)?)
+            match plan.access {
+                VifAccess::PackedElem(_, ew, dim) => {
+                    VifAccess::PackedElem(self.compile_expr(index, 0)?, ew, dim)
+                }
+                _ => VifAccess::Memory(self.compile_expr(index, 0)?),
+            }
         } else {
             plan.access
         };

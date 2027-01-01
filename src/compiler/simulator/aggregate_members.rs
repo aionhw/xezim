@@ -6511,6 +6511,23 @@ impl Simulator {
         prop: &str,
     ) -> Option<(u32, u32, i64, i64)> {
         let inst = self.heap.get(handle)?.as_ref()?;
+        self.class_prop_packed_shape_inner(&inst.class_name, Some(inst), prop)
+    }
+
+    pub(super) fn class_prop_packed_shape_for_class(
+        &self,
+        class_name: &str,
+        prop: &str,
+    ) -> Option<(u32, u32, i64, i64)> {
+        self.class_prop_packed_shape_inner(class_name, None, prop)
+    }
+
+    fn class_prop_packed_shape_inner(
+        &self,
+        class_name: &str,
+        inst: Option<&ClassInstance>,
+        prop: &str,
+    ) -> Option<(u32, u32, i64, i64)> {
         // Class value parameters are instance properties (§8.25), so they can
         // size the range; fall back to module scope for everything else.
         //
@@ -6523,7 +6540,7 @@ impl Simulator {
         // const-evaluating, and is BORROWED outright when the class chain
         // contributes no overrides (the common case).
         let mut param_overrides: Vec<(String, Value)> = Vec::new();
-        let mut cur = Some(inst.class_name.to_string());
+        let mut cur = Some(class_name.to_string());
         let mut seen: HashSet<String> = HashSet::default();
         let mut decl: Option<&crate::ast::types::DataType> = None;
         // The declaring class, whose local typedefs an ALIAS-typed property
@@ -6552,9 +6569,11 @@ impl Simulator {
             {
                 return None;
             }
-            for (pname, _) in cd.param_defaults.iter() {
-                if let Some(v) = inst.get_unslotted_prop(pname) {
-                    param_overrides.push((pname.clone(), v.clone()));
+            if let Some(inst) = inst {
+                for (pname, _) in cd.param_defaults.iter() {
+                    if let Some(v) = inst.get_unslotted_prop(pname) {
+                        param_overrides.push((pname.clone(), v.clone()));
+                    }
                 }
             }
             if let Some(dt) = cd.property_types.get(prop) {

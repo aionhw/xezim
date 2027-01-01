@@ -8,6 +8,7 @@ pub(super) struct Leaf<'a> {
     field: String,
     pub width: u32,
     signed: bool,
+    receiver: Option<&'a Expression>,
 }
 
 impl BytecodeCompiler<'_> {
@@ -106,11 +107,12 @@ impl BytecodeCompiler<'_> {
         let &(width, signed, spread) = self.scalar_fields.get(&(name.clone(), field.clone()))?;
         Some(Leaf {
             name,
-            index: receiver,
+            index: None,
             storage: CellStorage::ScalarField(spread),
             field,
             width,
             signed,
+            receiver,
         })
     }
 
@@ -154,10 +156,55 @@ impl BytecodeCompiler<'_> {
                             field: members[1..].join("."),
                             width,
                             signed: false,
+                            receiver: None,
                         });
                     }
                 }
+            } else if matches!(base.kind, ExprKind::This)
+                // §8.7: an explicit `this.` name's the receiver's own stored
+                // member, so `this.m[i]` must select its packed element with the
+                // same width as the bare `m[i]`. The MemberAccess walk above
+                // already collected the field names (e.g. `m`); the base is the
+                // receiver, not an identifier, so the bare-name arm never ran
+                // and the element collapsed to a single bit.
+                && !members.is_empty()
+                && let Some(&width) = self.indexed_fields.get(&members.join("."))
+            {
+                let name = members[0].to_owned();
+                return Some(Leaf {
+                    name,
+                    index: Some(index),
+                    storage: CellStorage::IndexedField,
+                    field: members[1..].join("."),
+                    width,
+                    signed: false,
+                    receiver: None,
+                });
             }
+        }
+        if self.inlining_stack.is_empty()
+            && let ExprKind::Index { expr, index } = &e.kind
+            && let ExprKind::MemberAccess(m) = &expr.kind
+            && !m.scoped
+            && !matches!(m.expr.kind, ExprKind::This)
+            && self.method_handle_chain_ok(&m.expr)
+            && self.method_instance_field_ok(&m.expr, &m.member.name)
+            && let Some(cls) = self.method_handle_chain_class(&m.expr)
+            && let Some(&width) = self
+                .method_admission
+                .as_ref()
+                .and_then(|facts| facts.instance_indexed_fields.get(&cls))
+                .and_then(|fields| fields.get(&m.member.name))
+        {
+            return Some(Leaf {
+                name: m.member.name.clone(),
+                index: Some(index),
+                storage: CellStorage::IndexedField,
+                field: String::new(),
+                width,
+                signed: false,
+                receiver: Some(&m.expr),
+            });
         }
         let (base, idx) = match &e.kind {
             ExprKind::Index { expr, index } if matches!(expr.kind, ExprKind::MemberAccess(_)) => {
@@ -196,21 +243,20 @@ impl BytecodeCompiler<'_> {
             field,
             width: *width,
             signed: *signed,
+            receiver: None,
         })
     }
 
     fn emit_cell(
         &mut self,
         leaf: Leaf<'_>,
+        receiver_reg: Option<RegId>,
         index: Option<RegId>,
         src: Option<RegId>,
     ) -> Option<RegId> {
-        let receiver = if matches!(leaf.storage, CellStorage::ScalarField(_))
-            && let Some(recv) = leaf.index
-        {
-            self.method_member_handle_reg(recv)?
-        } else {
-            self.method_this_reg?
+        let receiver = match receiver_reg {
+            Some(r) => r,
+            None => self.method_this_reg?,
         };
         let reg = src.unwrap_or_else(|| self.alloc_reg());
         let (r0, r1) = if src.is_some() {
@@ -241,12 +287,18 @@ impl BytecodeCompiler<'_> {
         leaf: Leaf<'_>,
         src: Option<RegId>,
     ) -> Option<RegId> {
+        let receiver_reg = match leaf.receiver {
+            Some(recv) => Some(
+                self.method_member_handle_reg(recv)
+                    .or_else(|| self.compile_expr(recv, 0))?,
+            ),
+            None => None,
+        };
         let index = match leaf.index {
-            _ if matches!(leaf.storage, CellStorage::ScalarField(_)) => None,
             Some(e) => Some(self.compile_expr(e, 0)?),
             None => None,
         };
-        self.emit_cell(leaf, index, src)
+        self.emit_cell(leaf, receiver_reg, index, src)
     }
 
     pub(super) fn compile_struct_assignment(
@@ -342,11 +394,15 @@ impl BytecodeCompiler<'_> {
                 Some(e) => Some(self.compile_expr(e, 0)?),
                 None => None,
             };
+            let peer_reg = match peer {
+                Some(m) => Some(self.method_member_handle_reg(&m.expr)?),
+                None => None,
+            };
             for ((field, width, signed), val) in ds.fields.into_iter().zip(values) {
                 self.emit_cell(
                     Leaf {
                         name: dn.clone(),
-                        index: peer.map(|m| m.expr.as_ref()),
+                        index: None,
                         storage: if peer.is_some() {
                             CellStorage::ScalarField(true)
                         } else {
@@ -355,7 +411,9 @@ impl BytecodeCompiler<'_> {
                         field,
                         width,
                         signed,
+                        receiver: None,
                     },
+                    peer_reg,
                     di,
                     Some(val),
                 )?;
@@ -444,7 +502,9 @@ impl BytecodeCompiler<'_> {
                         field,
                         width,
                         signed,
+                        receiver: None,
                     },
+                    None,
                     Some(index),
                     None,
                 )?);
@@ -471,7 +531,9 @@ impl BytecodeCompiler<'_> {
                     field,
                     width,
                     signed,
+                    receiver: None,
                 },
+                None,
                 si,
                 None,
             )?);
@@ -504,7 +566,9 @@ impl BytecodeCompiler<'_> {
                         field,
                         width,
                         signed,
+                        receiver: None,
                     },
+                    None,
                     Some(idx),
                     Some(v),
                 )?;
@@ -724,7 +788,9 @@ impl<'a> BytecodeCompiler<'a> {
                 field: field.to_string(),
                 width: *width,
                 signed: *signed,
+                receiver: None,
             },
+            None,
             None,
             None,
         )

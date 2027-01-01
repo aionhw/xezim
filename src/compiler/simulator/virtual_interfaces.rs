@@ -6341,10 +6341,29 @@ impl Simulator {
             return Some(Value::zero(1));
         }
         let value = &self.signal_table[id];
-        Some(if let VifAccess::Packed(off, w) = read.access {
-            value.range_select((off + w - 1) as usize, off as usize)
-        } else {
-            value.clone()
+        Some(match read.access {
+            VifAccess::Packed(off, w) => {
+                value.range_select((off + w - 1) as usize, off as usize)
+            }
+            VifAccess::PackedElem(reg, ew, (left, right)) => {
+                let Some(idx) = self.vm_regs[reg as usize].to_index() else {
+                    return Some(Value::new(ew));
+                };
+                if idx < left.min(right) || idx > left.max(right) {
+                    return Some(Value::new(ew));
+                }
+                let slot = if left >= right {
+                    idx - right
+                } else {
+                    right - idx
+                };
+                let off = (slot as usize).checked_mul(ew as usize)?;
+                if off + ew as usize > value.width as usize {
+                    return Some(Value::new(ew));
+                }
+                value.range_select(off + ew as usize - 1, off)
+            }
+            _ => value.clone(),
         })
     }
 }

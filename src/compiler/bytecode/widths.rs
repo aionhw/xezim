@@ -1694,6 +1694,11 @@ impl<'a> BytecodeCompiler<'a> {
                         .get(&member.name)
                         .map(|dims| dims.iter().map(|(l, r)| (l - r).abs() as u32 + 1).product())
                         .or_else(|| self.member_elem_plan_width(&member.name, true))
+                        .or_else(|| {
+                            self.method_mode
+                                .then(|| self.struct_leaf(expr).map(|l| l.width))
+                                .flatten()
+                        })
                         .unwrap_or(1)
                 }
                 // A collection reached through a handle has the element
@@ -1703,6 +1708,15 @@ impl<'a> BytecodeCompiler<'a> {
                 ExprKind::MemberAccess(_bx_member_access11) => self
                     .member_coll_elem_width(base)
                     .or_else(|| self.member_chain_width(expr))
+                    .or_else(|| {
+                        self.method_mode
+                            .then(|| {
+                                self.struct_leaf(expr)
+                                    .map(|l| l.width)
+                                    .or_else(|| self.vif_expr_plan(expr).map(|p| p.width))
+                            })
+                            .flatten()
+                    })
                     .unwrap_or(1),
                 _ => 1,
             },
