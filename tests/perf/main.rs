@@ -54,6 +54,7 @@ mod parked_waiter_index;
 mod delayed_queue_scans;
 mod timescale_scope_memo;
 mod queue_shift_counters;
+mod struct_member_receivers;
 mod select_store_counters;
 mod timing_check_conditions;
 mod struct_formal_member_calls;
