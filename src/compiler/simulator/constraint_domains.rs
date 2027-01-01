@@ -5581,7 +5581,10 @@ impl Simulator {
                 frame.insert(nm.clone(), Self::signed_loop_val(idx[k]));
             }
             self.push_local_frame(frame);
-            let ok = self.item_holds(handle, &body);
+            // §18.5.8.1: an out-of-bounds index into the iterated array
+            // is not eliminated (see `foreach_body_index_oob`).
+            let ok = !self.foreach_body_index_oob(handle, &arr_name, &dims, &body)
+                && self.item_holds(handle, &body);
             self.pop_local_frame();
             if !ok {
                 return Some(false);
@@ -6644,6 +6647,164 @@ impl Simulator {
         }
     }
 
+    /// §18.5.8.1: an out-of-bounds index into the array a `foreach`
+    /// iterates is not automatically eliminated — the user must guard it
+    /// with a predicate. Judged with the loop variables bound: a reference
+    /// `A[k + 1]` at the last `k` names no element, so the candidate
+    /// cannot satisfy the item (the phantom element read as the type
+    /// default and the constraint passed on values chosen around it).
+    /// Only an unpacked member (fixed, dynamic or queue) is judged this
+    /// way; a packed bit-select out of bounds reads x (§11.5.1). A guard
+    /// (`(k < A.size - 1) -> …`, an if/else branch not taken) excludes the
+    /// reference, as §18.5.13 requires.
+    pub(super) fn foreach_body_index_oob(
+        &mut self,
+        handle: usize,
+        name: &str,
+        dims: &[(i64, i64)],
+        body: &ConstraintItem,
+    ) -> bool {
+        if !self.member_is_unpacked_array(handle, name) {
+            return false;
+        }
+        self.constraint_item_index_oob(name, dims, body)
+    }
+
+    fn member_is_unpacked_array(&self, handle: usize, name: &str) -> bool {
+        let mut cur = self
+            .heap
+            .get(handle)
+            .and_then(|o| o.as_ref())
+            .map(|i| i.class_name.to_string());
+        while let Some(cn) = cur {
+            let Some(cd) = self.module.classes.get(&cn) else {
+                return false;
+            };
+            if cd.queue_properties.contains_key(name)
+                || cd.array_properties.contains_key(name)
+                || cd.array_nd_properties.contains_key(name)
+            {
+                return true;
+            }
+            if Self::class_declares_member(cd, name) {
+                return false;
+            }
+            cur = cd.extends.clone();
+        }
+        false
+    }
+
+    pub(super) fn constraint_item_index_oob(
+        &mut self,
+        name: &str,
+        dims: &[(i64, i64)],
+        item: &ConstraintItem,
+    ) -> bool {
+        match item {
+            ConstraintItem::Expr(e) | ConstraintItem::DisableSoft { expr: e, .. } => {
+                self.expr_index_oob(name, dims, e)
+            }
+            ConstraintItem::Inside { expr, range, .. } => {
+                self.expr_index_oob(name, dims, expr)
+                    || range.iter().any(|r| match r {
+                        ConstraintRange::Value(v) => self.expr_index_oob(name, dims, v),
+                        ConstraintRange::Range { lo, hi } => {
+                            self.expr_index_oob(name, dims, lo)
+                                || self.expr_index_oob(name, dims, hi)
+                        }
+                    })
+            }
+            ConstraintItem::Implication {
+                condition,
+                constraint,
+                ..
+            } => {
+                self.eval_expr(condition).is_true()
+                    && self.constraint_item_index_oob(name, dims, constraint)
+            }
+            ConstraintItem::IfElse {
+                condition,
+                then_item,
+                else_item,
+                ..
+            } => {
+                if self.eval_expr(condition).is_true() {
+                    self.constraint_item_index_oob(name, dims, then_item)
+                } else {
+                    else_item
+                        .as_ref()
+                        .is_some_and(|e| self.constraint_item_index_oob(name, dims, e))
+                }
+            }
+            ConstraintItem::Block(items) => items
+                .iter()
+                .any(|it| self.constraint_item_index_oob(name, dims, it)),
+            ConstraintItem::Soft(inner) => self.constraint_item_index_oob(name, dims, inner),
+            ConstraintItem::Unique { exprs, .. } => {
+                exprs.iter().any(|e| self.expr_index_oob(name, dims, e))
+            }
+            // A nested foreach binds its own variables and is judged by
+            // its own checker arm.
+            _ => false,
+        }
+    }
+
+    fn expr_index_oob(&mut self, name: &str, dims: &[(i64, i64)], e: &Expression) -> bool {
+        // Collect the index lists of every reference to `name` first:
+        // evaluating an index needs `&mut self`, the walk borrows `e`.
+        let mut refs: Vec<Vec<Expression>> = Vec::new();
+        Self::walk_operands(e, &mut |x| match &x.kind {
+            ExprKind::Ident(h) => {
+                if let Some(seg) = h.path.last()
+                    && seg.name.name == name
+                    && !seg.selects.is_empty()
+                    && (h.path.len() == 1
+                        || (h.path.len() == 2 && h.path[0].name.name == "this"))
+                {
+                    refs.push(seg.selects.clone());
+                }
+            }
+            ExprKind::Index { .. } => {
+                let mut indices = Vec::new();
+                let mut cur = x;
+                while let ExprKind::Index { expr, index } = &cur.kind {
+                    indices.push((**index).clone());
+                    cur = expr;
+                }
+                indices.reverse();
+                let base_is_name = match &cur.kind {
+                    ExprKind::Ident(h) => h
+                        .path
+                        .last()
+                        .is_some_and(|s| s.name.name == name && s.selects.is_empty()),
+                    ExprKind::MemberAccess(bx) => bx.member.name == name,
+                    _ => false,
+                };
+                if base_is_name {
+                    refs.push(indices);
+                }
+            }
+            _ => {}
+        });
+        for indices in &refs {
+            for (index, &(lo, hi)) in indices.iter().zip(dims) {
+                if matches!(index.kind, ExprKind::Range(..)) {
+                    continue;
+                }
+                let v = self.eval_expr(index);
+                if v.has_xz() || v.is_real {
+                    continue;
+                }
+                if let Some(i) = v.to_i64()
+                    && (i < lo || i > hi)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// §18.5.8.1: `foreach (m[i…]) body` over a plain member of the object
     /// being checked (`this_stack`), judged element by element: an unpacked
     /// fixed array, a packed vector, a queue or a dynamic array. A loop
@@ -6700,7 +6861,8 @@ impl Simulator {
                 }
             }
             self.push_local_frame(frame);
-            let ok = self.check_constraint_item_impl(body);
+            let ok = !self.foreach_body_index_oob(handle, &name, &dims, body)
+                && self.check_constraint_item_impl(body);
             self.pop_local_frame();
             if !ok {
                 return false;

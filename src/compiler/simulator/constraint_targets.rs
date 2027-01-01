@@ -4529,7 +4529,10 @@ impl Simulator {
                         }
                     }
                     self.push_local_frame(frame);
-                    let good = self.item_holds(handle, body);
+                    // §18.5.8.1: an out-of-bounds index into the iterated
+                    // array is not eliminated (see `foreach_body_index_oob`).
+                    let good = !self.constraint_item_index_oob(&c.prop, &dims, body)
+                        && self.item_holds(handle, body);
                     self.pop_local_frame();
                     if !good {
                         return false;
@@ -4570,7 +4573,10 @@ impl Simulator {
                             }
                         }
                         self.push_local_frame(frame);
-                        let good = self.item_holds(handle, body);
+                        // §18.5.8.1: see the row-tail arm above.
+                        let dims = [(0, outer - 1)];
+                        let good = !self.constraint_item_index_oob(&c.prop, &dims, body)
+                            && self.item_holds(handle, body);
                         self.pop_local_frame();
                         if !good {
                             ok = false;

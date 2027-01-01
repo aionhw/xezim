@@ -8,6 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — An unguarded out-of-bounds index in a `foreach`
+  constraint body (`foreach (A[k]) A[k+1] > A[k]`, §18.5.8.1) fails
+  the solve instead of passing on a phantom element; the guarded
+  form still solves.
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).
