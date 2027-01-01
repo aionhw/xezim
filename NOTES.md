@@ -8,6 +8,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — An untagged union streams as its first-declared member
+  only, including in a design with no unpacked struct (§11.4.14.1).
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).
