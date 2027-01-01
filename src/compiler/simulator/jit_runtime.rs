@@ -763,6 +763,9 @@ impl Simulator {
                 {
                     return Some(v.width);
                 }
+                if let Some(v) = self.package_constant_value(h) {
+                    return Some(v.width);
+                }
                 let n = self.resolve_hier_name(h);
                 if let Some(w) = self
                     .lookup_signal_width(&n)
@@ -1008,6 +1011,20 @@ impl Simulator {
                 if !Self::expr_contains_call(expr) {
                     if let Some(w) = self.struct_member_declared_width(expr) {
                         return Some(w);
+                    }
+                    // §11.4.11: sizing a nested property must not dereference
+                    // a receiver in the unselected arm of a conditional.
+                    if matches!(_bx_member_access.expr.kind, ExprKind::MemberAccess(_))
+                        && let Some((dt, dims)) = self.operand_path_decl(expr)
+                        && dims.is_empty()
+                    {
+                        if let DataType::TypeReference { name, .. } = &dt
+                            && self.module.classes.contains_key(&name.name.name)
+                        {
+                            return None;
+                        }
+                        let w = self.struct_or_type_bits(&dt);
+                        if w > 0 { return u32::try_from(w).ok(); }
                     }
                     if let Some((handle, prop)) = self.class_prop_receiver(expr) {
                         if let Some(w) = self.class_prop_width_of(handle, &prop) {
@@ -2353,6 +2370,9 @@ impl Simulator {
                     && let Some((by, holds)) = self.root_member_size(h, expr.span)
                 {
                     return (self.infer_width_walk(&by).0, holds);
+                }
+                if let Some(v) = self.package_constant_value(h) {
+                    return (v.width, true);
                 }
                 let n = self.resolve_hier_name(h);
                 // The resolution is node-stable only once the resolver has

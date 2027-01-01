@@ -5,6 +5,158 @@ use super::*;
 use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
+    fn plain_scalar_item(item: &ConstraintItem) -> bool {
+        match item {
+            ConstraintItem::Expr(_) | ConstraintItem::Inside { is_dist: false, .. } => true,
+            ConstraintItem::Implication { constraint, .. } => Self::plain_scalar_item(constraint),
+            _ => false,
+        }
+    }
+
+    // Probe boundary values when blind draws miss sparse bit or arithmetic
+    // relations. Every assignment is checked against all original constraints.
+    fn try_scalar_tuples(
+        &mut self,
+        handle: usize,
+        class: &str,
+        constraints: &[ClassConstraint],
+        props: &[(String, u32)],
+        sparse: bool,
+    ) -> bool {
+        fn literals(sim: &mut Simulator, e: &Expression, out: &mut Vec<u64>) {
+            match &e.kind {
+                ExprKind::Number(_) => {
+                    if let Some(v) = sim.eval_expr(e).to_u64() {
+                        out.push(v);
+                    }
+                }
+                ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => literals(sim, x, out),
+                ExprKind::Binary { left, right, .. } => {
+                    literals(sim, left, out);
+                    literals(sim, right, out);
+                }
+                _ => {}
+            }
+        }
+        let mut domain = Vec::new();
+        if sparse {
+            let width = props.iter().map(|p| p.1).max().unwrap();
+            let mask = u64::MAX >> (64 - width);
+            let mut constants = Vec::new();
+            for c in constraints {
+                for it in &c.items {
+                    if let ConstraintItem::Expr(e) = it {
+                        literals(self, e, &mut constants);
+                    }
+                }
+            }
+            // Give actual bounds and inverse operations priority over
+            // generic bit patterns when the tuple budget is limited.
+            let mut bounds = Vec::new();
+            for item in constraints.iter().flat_map(|c| &c.items) {
+                if let ConstraintItem::Expr(e) = item
+                    && let ExprKind::Inside(inside) = &e.kind
+                {
+                    for r in &inside.ranges {
+                        if let ExprKind::Range(lo, hi) = &r.kind {
+                            literals(self, lo, &mut bounds);
+                            literals(self, hi, &mut bounds);
+                        } else {
+                            literals(self, r, &mut bounds);
+                        }
+                    }
+                }
+                if let ConstraintItem::Inside { range, .. } = item {
+                    for r in range {
+                        match r {
+                            ConstraintRange::Value(x) => literals(self, x, &mut bounds),
+                            ConstraintRange::Range { lo, hi } => {
+                                literals(self, lo, &mut bounds);
+                                literals(self, hi, &mut bounds);
+                            }
+                        }
+                    }
+                }
+            }
+            domain.extend(0..8);
+            domain.push(mask);
+            domain.extend(constants.iter().copied());
+            domain.extend(bounds.iter().copied());
+            domain.extend(constants.iter().map(|n| n.isqrt()));
+            for &v in constants.iter().take(8) {
+                for &d in constants.iter().take(8).filter(|&&d| d > 0) {
+                    if d < width as u64 {
+                        domain.push(((v >> d) | (v << (width as u64 - d))) & mask);
+                    }
+                }
+            }
+            // Invert integer division for divisors at range boundaries.
+            for &d in bounds.iter().take(8) {
+                for &q in constants.iter().take(8) {
+                    for &r in constants.iter().take(8) {
+                        if d > r && let Some(a) = q.checked_mul(d).and_then(|p| p.checked_add(r)) {
+                            domain.push(a);
+                        }
+                    }
+                }
+            }
+            for &v in constants.iter().take(16) {
+                domain.extend([
+                    v,
+                    v.wrapping_sub(1),
+                    v.wrapping_add(1),
+                    v.isqrt(),
+                    !v & mask,
+                ]);
+                for &d in constants.iter().take(16).filter(|&&d| d > 0) {
+                    domain.push(v / d);
+                }
+            }
+            for k in 0..if props.len() == 1 { width } else { 5 } {
+                domain.push(1u64 << k);
+                domain.push((1u64 << k) - 1);
+            }
+            let mut seen = HashSet::default();
+            domain.retain(|v| seen.insert(*v));
+            use rand::seq::SliceRandom;
+            // Keep a two-variable Cartesian product below the default
+            // trial budget, leaving room for the ordinary search.
+            domain.truncate(if props.len() == 1 { 128 } else { 30 });
+            domain.shuffle(self.cur_rng());
+        }
+        let saved = self.heap[handle].as_ref().unwrap().snapshot_props();
+        let count = if sparse {
+            domain.len().pow(props.len() as u32)
+        } else {
+            32
+        };
+        for i in 0..count {
+            if interrupt_requested() || !self.take_randomize_budget(handle, class, constraints, &[])
+            {
+                break;
+            }
+            for (j, (name, w)) in props.iter().enumerate() {
+                let bits = if sparse {
+                    domain[if j == 0 {
+                        i % domain.len()
+                    } else {
+                        i / domain.len()
+                    }]
+                } else {
+                    rand::Rng::r#gen::<u64>(self.cur_rng())
+                };
+                self.heap[handle]
+                    .as_mut()
+                    .unwrap()
+                    .write_prop(name, Value::from_u64(bits, *w));
+            }
+            if self.rand_items_accept(handle, constraints, &[], &mut false) {
+                return true;
+            }
+        }
+        self.heap[handle].as_mut().unwrap().restore_props(&saved);
+        false
+    }
     /// §18.5.14.1–2: remove lower-priority preferences before any solver
     /// or domain narrowing sees them. Walk inline, derived and then base
     /// blocks, in reverse declaration order within each level. Preserve
@@ -1739,6 +1891,23 @@ impl Simulator {
         // The joint solver proved that the set has no solution.
         let mut csp_unsat = false;
         let has_soft = Self::rand_has_soft(&constraints);
+        let scalar_search = csp_ok && !rand_props.is_empty() && !constraints.is_empty()
+            && rand_colls.is_empty() && rand_obj_props.is_empty()
+            && unpacked_agg_props.is_empty() && packed_agg_props.is_empty()
+            && enum_prop_types.is_empty() && signed_rand_props.is_empty()
+            && rand_props.iter().all(|(_, w)| (1..=64).contains(w))
+            && constraints.iter().flat_map(|c| &c.items).all(Self::plain_scalar_item)
+            && !rand_props.iter().any(|(n, _)| self.prop_maybe_shadowed(n));
+        // §18.5.10: full-domain draws conditioned on acceptance give each
+        // legal tuple equal weight. Leave sparse domains to the joint solver.
+        if scalar_search && rand_props.len() > 1
+            && rand_props.iter().map(|(_, w)| *w as u64).sum::<u64>() <= 16
+            && self.try_scalar_tuples(handle, &class_name, &constraints, &rand_props, false)
+        {
+            return self.finish_randomize_success(
+                handle, nested_under, deferred_entry_len, has_post, has_rand_children,
+            );
+        }
         if csp_ok
             && rand_obj_props.is_empty()
             && !rand_colls.iter().any(|c| c.kind == CollKind::Dyn)
@@ -1844,12 +2013,17 @@ impl Simulator {
         // whole type and repair those a constraint rejects, and draw those of
         // a dynamic array without a cycle. So the joint solve comes first
         // when either can happen: it repeats no value of an element's cycle.
-        let randc_arrays_first = randc_joint
-            && rand_colls.iter().any(|c| {
-                Self::randc_coll(c, &randc_set)
-                    && (c.kind != CollKind::Fixed || !constraints.is_empty())
-            });
-        if randc_arrays_first
+        // §18.4.2: a constrained small scalar must cycle over the
+        // satisfying domain, including holes left by exclusions.
+        let randc_joint_first = randc_joint
+            && ((!constraints.is_empty()
+                && rand_colls.is_empty()
+                && rand_props.iter().all(|(_, w)| *w <= 16))
+                || rand_colls.iter().any(|c| {
+                    Self::randc_coll(c, &randc_set)
+                        && (c.kind != CollKind::Fixed || !constraints.is_empty())
+                }));
+        if randc_joint_first
             && !self.randomize_budget_exhausted
             && !interrupt_requested()
             && self.randc_joint_solve(
@@ -1891,6 +2065,13 @@ impl Simulator {
             }
             if let Some(saved) = prior_props.take() {
                 self.restore_instance_props(handle, saved);
+            }
+            if trial == 32 && scalar_search && rand_props.len() <= 2
+                && self.try_scalar_tuples(handle, &class_name, &constraints, &rand_props, true)
+            {
+                return self.finish_randomize_success(
+                    handle, nested_under, deferred_entry_len, has_post, has_rand_children,
+                );
             }
             if trial > 0 && trial < REDEAL_TRIALS {
                 for (k, ds) in self.dist_decks.iter_mut().filter(|(k, _)| k.0 == handle) {
@@ -3470,7 +3651,7 @@ impl Simulator {
         // it is otherwise one the joint solver models, is solved there with
         // each randc variable held to its cycle's unused values.
         if randc_joint
-            && !randc_arrays_first
+            && !randc_joint_first
             && !self.randomize_budget_exhausted
             && !interrupt_requested()
             && self.randc_joint_solve(

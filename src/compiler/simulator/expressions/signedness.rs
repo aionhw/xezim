@@ -319,6 +319,9 @@ impl super::elaborate::TypeEnv for Simulator {
                 | NumberLiteral::UnbasedUnsized(_) => false,
             }),
             ExprKind::Ident(h) => {
+                if let Some(v) = self.package_constant_value(h) {
+                    return Some(v.is_signed);
+                }
                 // Cheap borrow-only signedness probe (no `Value` is built or
                 // cloned); the declared-signedness fallbacks below run only
                 // when the name is not a plain local/property read.

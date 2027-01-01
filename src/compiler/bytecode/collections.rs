@@ -1282,6 +1282,9 @@ impl<'a> BytecodeCompiler<'a> {
         if !self.method_mode {
             return None;
         }
+        if args.is_empty() && self.is_frame_array_size_call(func) {
+            return Some((32, true));
+        }
         let (recv, method) = Self::coll_call_receiver(func)?;
         match (method, args.len()) {
             ("size" | "num", 0) => {

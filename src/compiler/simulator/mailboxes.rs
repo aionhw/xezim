@@ -661,7 +661,9 @@ impl Simulator {
         } else {
             self.mbx_assign_delivered(lvalue, &v, consume, kind);
         }
-        if !cont.is_empty() {
+        // §9.3.2: even a terminal get must pass through the fork-frame
+        // merge before join observes the captured output variable.
+        if !cont.is_empty() || self.fork_baselines.contains_key(&pid) {
             self.wake_now(pid, cont);
         } else {
             self.child_finished(pid);

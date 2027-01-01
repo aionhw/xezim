@@ -157,6 +157,7 @@ mod typedef_static_call_actual;
 mod compiled_method_string_coll_member_assign;
 mod compiled_method_queue_literal_arg;
 mod compiled_method_coll_formal_actual;
+mod compiled_call_unpacked_struct_actual;
 mod static_collection_through_handle;
 
 mod compiled_method_void;

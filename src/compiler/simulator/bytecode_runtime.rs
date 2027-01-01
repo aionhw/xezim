@@ -997,6 +997,7 @@ impl Simulator {
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
+                | Insn::FrameArray(..)
                 | Insn::BlockingAssign(..)
                 | Insn::BlockingAssignDelayed(..)
                 | Insn::BlockingAssignDelayedReg(..)
@@ -1654,6 +1655,7 @@ impl Simulator {
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
+                | Insn::FrameArray(..)
                 | Insn::CovHit(..)
                 | Insn::AssertImm(..)
                 | Insn::QualViolation(..)
@@ -3268,8 +3270,10 @@ impl Simulator {
                     .map(|key| {
                         if is_str {
                             Self::name_key_value(key)
+                        } else if kw > 64 {
+                            Value::from_str_radix(key, 16, kw)
                         } else {
-                            let mut v = Value::from_u64(key.parse::<i64>().unwrap_or(0) as u64, kw);
+                            let mut v = Value::from_u64(key.parse::<i128>().unwrap_or(0) as u64, kw);
                             v.is_signed = ks_sign;
                             v
                         }
@@ -4901,6 +4905,7 @@ impl Simulator {
                     let v = self.load_dyn_elem(op, *idx_reg);
                     self.vm_regs[*dest as usize] = v;
                 }
+                Insn::FrameArray(op) => self.exec_frame_array(op),
                 Insn::QueuePop(dest, queue, front) => {
                     let method = if *front { "pop_front" } else { "pop_back" };
                     self.vm_regs[*dest as usize] = self

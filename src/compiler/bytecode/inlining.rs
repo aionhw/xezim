@@ -970,6 +970,9 @@ impl<'a> BytecodeCompiler<'a> {
         if matches!(self.inline_pkg_stack.last(), Some(Some(_))) {
             return self.inlined_body_callee(bare);
         }
+        if self.inline_pkg_stack.is_empty() && let Some((pkg, _)) = &self.method_pkg {
+            return self.pkg_body_callee(pkg, bare);
+        }
         let free_fn_pkg = self
             .method_class
             .as_deref()
@@ -989,7 +992,12 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         let qualified = format!("{pkg}{suffix}");
-        f.contains_key(&qualified).then_some(qualified)
+        if f.contains_key(&qualified) {
+            return Some(qualified);
+        }
+        // §26.3: a name the package does not declare binds to the one it
+        // imports, as in the body of an inlined package subroutine.
+        self.pkg_body_callee(pkg, bare)
     }
 
     /// §26.3: the table key of a function or task that the inlined body of a
@@ -1001,6 +1009,7 @@ impl<'a> BytecodeCompiler<'a> {
     fn inlined_body_callee(&self, bare: String) -> Option<String> {
         match self.inline_pkg_stack.last() {
             Some(Some(pkg)) => self.pkg_body_callee(pkg, bare),
+            None if self.method_pkg.is_some() => self.scoped_callee_name(bare),
             _ => Some(bare),
         }
     }
@@ -1011,8 +1020,12 @@ impl<'a> BytecodeCompiler<'a> {
             self.functions.is_some_and(|f| f.contains_key(key))
                 || self.tasks.is_some_and(|t| t.contains_key(key))
         };
+        let own = format!("{pkg}::{bare}");
+        if declared(&own) {
+            return Some(own);
+        }
         if let Some(key) = self
-            .pkg_imports
+            .pkg_imports.or(self.method_pkg_imports)
             .and_then(|all| super::package_subroutine_key(all, declared, pkg, &bare))
         {
             return Some(key);
@@ -2619,9 +2632,20 @@ impl<'a> BytecodeCompiler<'a> {
             }
             binds.push((p.name.name.clone(), (slot, w)));
             self.note_formal_actual(slot, p, a, &items);
-            if let Some(fields) =
-                self.packed_formal_layout(Self::port_effective_type(&fd.ports, i), w)
-            {
+            // Nothing in the body changes a formal that is only read, under
+            // its own name or the instance-qualified one (`u0.c`).
+            let qualified = name
+                .rsplit_once('.')
+                .map(|(pfx, _)| cat_dot(pfx, &p.name.name));
+            let only_read = !impure_inline
+                && !self.unresolved_drivers
+                && matches!(p.direction, PortDirection::Input)
+                && p.dimensions.is_empty()
+                && std::iter::once(&p.name.name)
+                    .chain(&qualified)
+                    .all(|n| super::locals::pure_body_never_writes(&items, n));
+            let eff_dt = Self::port_effective_type(&fd.ports, i);
+            if let Some(fields) = self.packed_layout_of(eff_dt, w, only_read) {
                 struct_binds.push((p.name.name.clone(), (slot, fields)));
             }
             let formal_elems =
@@ -3054,6 +3078,15 @@ impl<'a> BytecodeCompiler<'a> {
         lifetime: &Option<crate::ast::types::Lifetime>,
         decl: &crate::ast::stmt::VarDeclarator,
     ) -> bool {
+        // §6.21: a declaration hiding a frame array of an enclosing scope
+        // keeps the body on the interpreter.
+        if self.frame_array_vars.contains_key(decl.name.name.as_str()) {
+            self.bail("frame_array_shadowed");
+            return false;
+        }
+        if let Some(done) = self.compile_frame_array_decl(data_type, lifetime, decl) {
+            return done;
+        }
         if self.method_mode
             && decl.dimensions.is_empty()
             && decl.init.is_none()
@@ -3763,8 +3796,8 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// §11.3, §11.4.7, §11.4.11: every call in `e` is evaluated exactly once
     /// and in left-to-right order when `e` runs: none sits in an arm of a
-    /// conditional (a condition with x/z evaluates both arms) or in a system
-    /// call's arguments. The right operand of `&&`, `||` and `->` qualifies:
+    /// conditional (a condition with x/z evaluates both arms) or in the
+    /// arguments of a system call other than a cast. The right operand of `&&`, `||` and `->` qualifies:
     /// it is lowered once, under the left operand's branch.
     pub(super) fn calls_evaluated_once(e: &Expression) -> bool {
         match &e.kind {
@@ -3785,6 +3818,15 @@ impl<'a> BytecodeCompiler<'a> {
             }
             ExprKind::Index { expr, index } => {
                 Self::calls_evaluated_once(expr) && Self::calls_evaluated_once(index)
+            }
+            // §6.24.1: a cast evaluates its operand once.
+            ExprKind::SystemCall(c)
+                if matches!(
+                    c.name.as_str(),
+                    "$__xz_size_cast" | "$__xz_type_cast" | "$__xz_named_cast" | "$signed" | "$unsigned"
+                ) =>
+            {
+                c.args.iter().all(Self::calls_evaluated_once)
             }
             _ => !Self::expr_has_effect(e),
         }

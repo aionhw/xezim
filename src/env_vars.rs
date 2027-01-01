@@ -260,6 +260,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Print per-phase compilation timing breakdown",
     ),
     (
+        "XEZIM_COND_GATE",
+        "Scheduling: 0 re-checks a wait on a clocking input or on a task's own queue at every scheduling pass, as before; 2 evaluates it wherever it is skipped and stops if it is true (default 1)",
+    ),
+    (
         "XEZIM_CONE",
         "Debug: dump the fan-in cone of a named signal",
     ),

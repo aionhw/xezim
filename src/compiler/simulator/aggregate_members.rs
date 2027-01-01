@@ -1055,6 +1055,12 @@ impl Simulator {
                 span,
             });
         }
+        // A flat width loses the stride and direction of each packed dimension.
+        if b.matches('[').count() > 1
+            && let Some(dt @ DataType::IntegerVector { .. }) = self.resolve_type_binding_dt(b)
+        {
+            return Some(dt);
+        }
         let w = self.concrete_type_width(b)?;
         let num = |v: u32| {
             Box::new(Expression::new(
@@ -1096,6 +1102,11 @@ impl Simulator {
     /// type is sized from the binding directly).
     pub(super) fn bound_typedef_dt(&self, b: &str) -> Option<DataType> {
         let b = b.trim();
+        // §6.20.3: a literal multidimensional packed argument supplies
+        // the same layout as a typedef naming that array.
+        if b.matches('[').count() > 1 {
+            return self.bound_type_dt(b);
+        }
         if !self.module.typedef_types.contains_key(b) || self.module.classes.contains_key(b) {
             return None;
         }

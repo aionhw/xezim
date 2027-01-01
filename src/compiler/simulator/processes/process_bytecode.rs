@@ -5,27 +5,100 @@ use super::*;
 impl Simulator {
     /// Continue executing `cont` for `pid`. Normally recurses (fast path), but
     /// when the `run_process_stmts` recursion is deep — a long synchronous loop
-    /// whose body never actually suspends — TRAMPOLINE through the event queue
-    /// at the current simulation time to bound the stack. Same time + same
-    /// continuation ⇒ identical semantics: `is_pid_suspended` sees the scheduled
-    /// entry (via `event_queue.has_pid`) and `run_scheduled_process` snapshots /
-    /// restores the process context, exactly as an immediate `@event` re-arm.
+    /// whose body never actually suspends — TRAMPOLINE through
+    /// `run_process_to_wait` to bound the stack. The caller returns at once
+    /// either way.
     pub(in crate::compiler::simulator) fn continue_stmts_or_trampoline(
         &mut self,
         pid: usize,
         cont: ProcCont,
     ) {
         if RPS_DEPTH.with(|c| c.get()) > RPS_TRAMPOLINE_DEPTH {
-            self.cont_pids.insert(pid);
-            // The context stays live; mark the entry as this pid's own
-            // continuation (see `run_scheduled_process_inner`).
-            if !self.local_stack.is_empty() || !self.this_stack.is_empty() {
-                self.trampolined_pids.insert(pid);
-            }
-            self.event_queue.schedule(self.time, pid, cont);
+            self.run_on_after_unwind(pid, cont);
         } else {
             self.run_process_stmts(pid, &cont);
         }
+    }
+
+    /// Put the rest of the running process `pid` aside until its nested frames
+    /// have returned to `run_process_to_wait`, which goes on with it. Only for
+    /// a caller in tail position: nothing of the process may run in between.
+    ///
+    /// The process keeps running: it did not wait. Going through the event
+    /// queue instead let every process queued for this time run in the middle
+    /// of the loop. §4.7 allows a simulator to interleave processes like that,
+    /// but testbenches rely on a process running until it waits, and a
+    /// `fork...join_none` child must not start before its parent blocks or
+    /// ends (§9.3.2).
+    pub(in crate::compiler::simulator) fn run_on_after_unwind(
+        &mut self,
+        pid: usize,
+        cont: ProcCont,
+    ) {
+        debug_assert!(self.run_on.is_none(), "a process is already put aside");
+        self.run_on = Some((pid, cont));
+    }
+
+    /// Run process `pid` from `pc` until it waits or ends. The one entry from
+    /// outside a process's own frames: a process that runs nested in another
+    /// one's frames (`run_events_until`, a DPI export) enters here too, so it
+    /// finishes its own put-aside continuation before the outer one goes on.
+    pub(in crate::compiler::simulator) fn run_process_to_wait(
+        &mut self,
+        pid: usize,
+        pc: &ProcCont,
+    ) {
+        debug_assert!(self.run_on.is_none(), "another process is put aside");
+        self.run_process_stmts(pid, pc);
+        if self.run_on.is_some() {
+            self.run_on_to_wait(pid);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn run_on_to_wait(&mut self, pid: usize) {
+        while let Some((owner, cont)) = self.run_on.take() {
+            debug_assert_eq!(owner, pid, "the put-aside process is another one");
+            if loop_stop_requested() {
+                self.take_interrupt();
+            }
+            if self.finished || self.killed_pids.contains(&pid) {
+                return;
+            }
+            // A loop that never waits must still be found. Count this turn as
+            // an activation of the process, as the check at depth 0 in
+            // `run_process_stmts_inner` counts the ones from the event loop.
+            if self.stall_limit > 0 && self.stall_pid_tripped(pid, Some(&cont)) {
+                // It may be polling for what a process still queued for this
+                // time does: let those run before the event loop moves the
+                // slot's work to the next event or reports a stall.
+                self.requeue_running_process(pid, cont);
+                return;
+            }
+            // Below the top level, so that the check there does not count
+            // this turn again.
+            RPS_DEPTH.with(|c| c.set(c.get() + 1));
+            self.run_process_stmts(pid, &cont);
+            RPS_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
+        }
+    }
+
+    /// Queue the rest of the running process behind the others of this time.
+    /// It resumes as the same activation (§16.4.2), and its context may stay
+    /// live on the simulator meanwhile.
+    fn requeue_running_process(&mut self, pid: usize, cont: ProcCont) {
+        self.cont_pids.insert(pid);
+        // The context stays live; mark the entry as this pid's own
+        // continuation (see `run_scheduled_process_inner`).
+        if !self.local_stack.is_empty() || !self.this_stack.is_empty() {
+            self.trampolined_pids.insert(pid);
+        }
+        // §9.6.2: the next entry clears the flags of a `disable` under way.
+        if let Some(t) = self.disable_target.clone() {
+            self.pending_block_disable.insert(pid, t);
+        }
+        self.event_queue.schedule(self.time, pid, cont);
     }
 
     /// Phase 2 (§9.3.3 `break`/`continue` in suspend-aware loops): when a

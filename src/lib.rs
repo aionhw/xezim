@@ -246,7 +246,7 @@ fn design_cache_key_for(
     // diagnostics (§3.13, §6.18, §25.3, §26.2) were added.
     hash.text("qualified-package-array-storage-and-pr-validation-v3");
     // §6.20.2, §27.5: preserve resolved parameter bounds and generated types.
-    hash.text("scoped-value-parameter-types-v2");
+    hash.text("scoped-value-parameter-types-v4");
     // §11.2.1/§27.5: validate folded indices in package parameter generate conditions.
     hash.text("scoped-generate-constant-selects-v1");
     hash.text("constant-methods-v1");
@@ -368,7 +368,7 @@ fn design_cache_key_for(
         hash.text(dir);
     }
     for (name, value) in defines {
-        pp.define(
+        pp.define_command_line(
             name.clone(),
             preprocessor::MacroDef {
                 name: name.clone(),
@@ -417,10 +417,10 @@ fn design_cache_key_for(
     // function-like definitions). Under `--carry-lib-macros` it also starts
     // from the macros of the library files read before it, in an order only
     // elaboration knows; this text leaves those out.
-    let inherited = if macro_carry == xezim_core::LibraryMacroCarry::None {
+    let (inherited, cli_names) = if macro_carry == xezim_core::LibraryMacroCarry::None {
         let mut cli_pp = preprocessor::Preprocessor::new();
         for (name, value) in defines {
-            cli_pp.define(
+            cli_pp.define_command_line(
                 name.clone(),
                 preprocessor::MacroDef {
                     name: name.clone(),
@@ -429,10 +429,11 @@ fn design_cache_key_for(
                 },
             );
         }
-        std::borrow::Cow::Owned(cli_pp.snapshot_defines())
+        (std::borrow::Cow::Owned(cli_pp.snapshot_defines()), cli_pp.command_line_names().clone())
+    } else if let Some(source) = pre {
+        (std::borrow::Cow::Borrowed(&source.macro_defines), source.command_line_names.clone())
     } else {
-        pre.map(|source| std::borrow::Cow::Borrowed(&source.macro_defines))
-            .unwrap_or_else(|| std::borrow::Cow::Owned(pp.snapshot_defines()))
+        (std::borrow::Cow::Owned(pp.snapshot_defines()), pp.command_line_names().clone())
     };
     for path in dependencies {
         hash.text(&path.to_string_lossy());
@@ -443,9 +444,7 @@ fn design_cache_key_for(
                 for dir in include_dirs {
                     dep_pp.add_include_dir(std::path::PathBuf::from(dir));
                 }
-                for (name, definition) in inherited.iter() {
-                    dep_pp.define(name.clone(), definition.clone());
-                }
+                dep_pp.inherit_defines(&inherited, &cli_names);
                 hash.text(&dep_pp.preprocess_file(&source, Some(&path)));
             }
             Err(err) => hash.text(&format!("<unreadable:{:?}>", err.kind())),
@@ -1243,7 +1242,7 @@ fn reinstall_ooc_constraint_bodies(
         pp.add_include_dir(std::path::PathBuf::from(dir));
     }
     for (name, val) in defines {
-        pp.define(
+        pp.define_command_line(
             name.clone(),
             preprocessor::MacroDef {
                 name: name.clone(),

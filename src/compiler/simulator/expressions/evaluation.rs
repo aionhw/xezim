@@ -327,6 +327,79 @@ impl Simulator {
         v
     }
 
+    fn select_package_value(&mut self, key: &str, value: &Value, expr: &Expression) -> Value {
+        // §11.5.1: derive the result directly from the selected
+        // dimension. Asking infer_width about this same expression
+        // re-enters evaluation when a bound is outside the range.
+        let (dl, dr) = self
+            .module
+            .packed_full_dims
+            .get(key)
+            .and_then(|d| d.first().copied())
+            .or_else(|| {
+                self.module
+                    .param_decl_types
+                    .get(key)
+                    .and_then(|dt| self.packed_select_dims(dt, value.width))
+                    .and_then(|d| d.first().copied())
+            })
+            .filter(|(l, r)| {
+                l != r
+                    || value.width == 1
+                    || self.module.packed_signal_elem_widths.contains_key(key)
+            })
+            .unwrap_or((i64::from(value.width) - 1, 0));
+        let count = dl.abs_diff(dr).saturating_add(1);
+        let stride = (u64::from(value.width) / count).max(1) as i64;
+        let label = |v: Value| (!v.has_xz()).then(|| v.to_i64()).flatten();
+        let (start, end, n) = match &expr.kind {
+            ExprKind::Index { index, .. } => {
+                let i = label(self.eval_expr(index));
+                (i, i, 1)
+            }
+            ExprKind::RangeSelect(r) => {
+                let l = label(self.eval_expr(&r.left));
+                let rgt = label(self.eval_expr(&r.right));
+                match r.kind {
+                    RangeKind::Constant => {
+                        let n = l
+                            .zip(rgt)
+                            .map_or(1, |(a, b)| a.abs_diff(b).saturating_add(1));
+                        (l, rgt, n)
+                    }
+                    kind => {
+                        let n = rgt.unwrap_or(1).max(1);
+                        let end = l.and_then(|i| {
+                            if matches!(kind, RangeKind::IndexedUp) {
+                                i.checked_add(n - 1)
+                            } else {
+                                i.checked_sub(n - 1)
+                            }
+                        });
+                        (l, end, n as u64)
+                    }
+                }
+            }
+            _ => unreachable!(),
+        };
+        let width = u32::try_from(n.saturating_mul(stride as u64)).unwrap_or(value.width);
+        let Some((a, b)) = start.zip(end) else {
+            return Value::new(width);
+        };
+        let offset = if dl >= dr {
+            a.min(b).checked_sub(dr)
+        } else {
+            dr.checked_sub(a.max(b))
+        };
+        let Some(lo) = offset.and_then(|i| i.checked_mul(stride)) else {
+            return Value::new(width);
+        };
+        let Some(hi) = lo.checked_add(i64::from(width) - 1) else {
+            return Value::new(width);
+        };
+        value.range_select_signed(hi, lo)
+    }
+
     pub(in crate::compiler::simulator) fn eval_expr_ctx_inner(
         &mut self,
         expr: &Expression,
@@ -356,32 +429,13 @@ impl Simulator {
                     && !self.has_array_2d_or_nd(&key)
                     && !self.has_dynamic_array(&key)
                     && !self.has_assoc_entry(&key)
+                    // §6.20.2: an untyped parameter can have an empty
+                    // dimension entry. Its initializer supplies the width.
+                    && (self.pkg_qual_collection_key(pkg, leaf).is_none()
+                        || matches!(self.module.param_decl_types.get(&key),
+                            None | Some(DataType::Implicit { .. })))
                 {
-                    'scoped_pkg_select: {
-                        let dims = self.module.packed_full_dims.get(&key)
-                            .filter(|d| !d.is_empty())
-                            .map(|d| d.to_vec())
-                            .or_else(|| self.module.param_decl_types.get(&key)
-                                .and_then(|dt| self.packed_select_dims(dt, value.width))
-                                .filter(|d| !d.is_empty()))
-                            .unwrap_or_else(|| vec![(i64::from(value.width) - 1, 0)]);
-                        let sel = match &expr.kind {
-                            ExprKind::Index { index, .. } => MemberSel::Index(
-                                self.eval_expr(index).to_i64().unwrap_or(i64::MAX)),
-                            ExprKind::RangeSelect(r) => MemberSel::Range {
-                                kind: r.kind,
-                                l: self.eval_expr(&r.left).to_i64().unwrap_or(i64::MAX),
-                                r: self.eval_expr(&r.right).to_i64().unwrap_or(i64::MAX),
-                            },
-                            _ => unreachable!(),
-                        };
-                        let (off, width) =
-                            match Self::packed_dims_slice(&dims, value.width, &[sel]) {
-                                Some(s) => s,
-                                None => break 'scoped_pkg_select,
-                            };
-                        return value.range_select((off + width - 1) as usize, off as usize);
-                    }
+                    return self.select_package_value(&key, &value, expr);
                 }
             }
         }
@@ -1802,7 +1856,9 @@ impl Simulator {
                     };
                     if !is_static_prop {
                         if let Some(Some(handle)) = self.this_stack.last().copied() {
-                            if self.null_this_property_fault(handle, name) {
+                            if handle == 0 && self.dyn_name_lookup_innermost(name).is_none()
+                                && self.null_this_property_fault(handle, name)
+                            {
                                 return Value::new(32);
                             }
                             // §8.10: a shadowed property resolves to the copy
@@ -3203,7 +3259,8 @@ impl Simulator {
                 {
                     let want_ones = matches!(op, BinaryOp::BitOr);
                     let r0 = self.eval_expr_ctx(right, self_det_w);
-                    if Self::absorbs_operand(&r0, want_ones) {
+                    if (!want_ones || r0.width >= self_det_w)
+                        && Self::absorbs_operand(&r0, want_ones) {
                         let w = self_det_w.max(1);
                         return if want_ones {
                             Value::ones(w)
@@ -3278,7 +3335,8 @@ impl Simulator {
                 // Restricted to <=64 bits, where `raw_bits` sees every bit.
                 if matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr) && pre_r.is_none() {
                     let want_ones = matches!(op, BinaryOp::BitOr);
-                    if Self::absorbs_operand(&l, want_ones) && self.pure_call_name(right).is_some()
+                    if (!want_ones || l.width >= self_det_w)
+                        && Self::absorbs_operand(&l, want_ones) && self.pure_call_name(right).is_some()
                     {
                         let w = self_det_w.max(1);
                         return if want_ones {
@@ -3844,6 +3902,28 @@ impl Simulator {
                 inner.replicate(n as usize)
             }
             ExprKind::Index { expr, index } => {
+                // §7.4.1: packed record parameters have one entry for
+                // each declared element of an array member.
+                let param_member = match &expr.kind {
+                    ExprKind::Ident(h) if h.path.len() == 2 && h.path[0].selects.is_empty()
+                        && h.path[1].selects.is_empty() && !h.path[1].scoped =>
+                        Some((&h.path[0].name.name, &h.path[1].name.name)),
+                    ExprKind::MemberAccess(m) if !m.scoped => match &m.expr.kind {
+                        ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                            Some((&h.path[0].name.name, &m.member.name)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((name, field)) = param_member
+                    && self.module.parameters.contains_key(name)
+                    && self.frame_get(name).is_none()
+                    && !self.enclosing_class_property_shadows(name)
+                    && let Some(i) = self.eval_scalar_self(index)
+                    && let Some(v) = self.module.parameters.get(&format!("{name}.{field}[{i}]"))
+                {
+                    return v.clone();
+                }
                 // §7.8.1, §11.4.2: probing whether an associative row is
                 // a queue must not consume the first key's side effects.
                 if self.has_any_assoc_arrays()

@@ -395,7 +395,14 @@ thread_local! {}
 // 5f92: unpacked struct arguments keep their member bindings across calls (§13.5.1).
 // 5f93: scoped packed selects retain their element width in methods (§7.4.1).
 // 5f94: compiled clocking-block input reads through virtual interfaces (§14.13, §25.9).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f94;
+// 5f94: free functions keep array locals and array formals in frame arrays (§7.4, §7.5, §13.5).
+// 5f94: a method's own name hides a packed array of the module in its selects (§23.9).
+// 5f95: calls with a struct formal compile, and one reads 0 past a 2-state member (§13.5, §11.5.1).
+// 5f96: unpacked-struct results, locals and non-input formals of free functions (§7.2, §13.4.1, §13.5.2).
+// 5f97: packed method formals and results use their own stride (§7.4.1).
+// 5f98: preserve function semantics for discarded $cast results (§6.24.2).
+// 5f99: merge origin/main (end of packed-select/formal class work) into ch8-improvement.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f99;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -435,9 +442,9 @@ struct SpecPropWidth {
 }
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
-/// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
-/// ~2800; 300 leaves a wide margin while keeping normal (shallow) loops on the
-/// fast recursive path.
+/// trampolining via `run_process_to_wait`. ~2.9KB/frame overflows an 8MB stack
+/// near ~2800; 300 leaves a wide margin while keeping normal (shallow) loops
+/// on the fast recursive path.
 const RPS_TRAMPOLINE_DEPTH: usize = 300;
 /// `edge_exec_writer` value for a position written by more than one
 /// process (or not yet written): the §9.2 rescan wakes every sensitive block.
@@ -998,7 +1005,9 @@ macro_rules! write_sig {
 // §6.24.1, §11.8.1: a cast to an integral type has that type's sign.
 // §23.9: an index that is a member of a variable is a dependency, and a variable is not folded to a
 // parameter that it hides.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TH";
+// §10.3.2, §11.5.1: assigns to members of packed array elements compile, and a 2-state member of a
+// formal reads 0 out of range.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TI";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1061,6 +1070,7 @@ mod constraint_solver;
 mod constraint_targets;
 mod construction;
 mod coverage;
+mod cross_sets;
 mod coverage_transitions;
 mod coverage_implicit;
 mod coverage_option_access;
@@ -1077,6 +1087,8 @@ mod expressions;
 mod file_io;
 mod formatting;
 mod functions;
+mod frame_arrays;
+pub(crate) mod struct_results;
 mod initialization;
 mod inline_constraints;
 mod inspection;
@@ -1101,6 +1113,7 @@ mod sens_check;
 mod seq_instances;
 mod sensitivity;
 mod settling;
+mod shared_target_bits;
 mod setup;
 mod signal_commits;
 mod signal_width_table;
@@ -1832,6 +1845,10 @@ pub struct Simulator {
     /// assertions (see `pure_code`).
     #[serde(skip)]
     pure_stats: pure_code::PureStats,
+    /// `[PROF] pure_exprs sampled_operand`: the compiled operands and gates
+    /// of sampled-value functions (see `pure_code`).
+    #[serde(skip)]
+    pure_stats_op: pure_code::PureStats,
     /// §16.9.5 (#1717): for each sequence-monitor site (`kind == 3`), the
     /// canonical event name its match fires (`fire_named_event`), keyed by
     /// the site's `stat_key`. Not saved: monitors re-register on restore.
@@ -1937,6 +1954,7 @@ pub struct Simulator {
     /// Moves when a site's guard or clocks change after registration, so
     /// `sva_scan` is built again.
     #[serde(skip)]
+    has_guarded_assertion_clock: bool,
     sva_sites_gen: u64,
     /// A site's clock event is recorded (`fired`) and not evaluated yet.
     sva_owed: bool,
@@ -2992,13 +3010,19 @@ pub struct Simulator {
     /// `(body address, frame generation)` of the synchronous loop body whose
     /// block scope `loop_scope_open` holds open across iterations.
     hoisted_scope: (usize, u64),
-    /// Pids whose continuation `continue_stmts_or_trampoline` rescheduled
-    /// with their context left live on the simulator.
+    /// Pids whose continuation `requeue_running_process` or a finished
+    /// `fork...join` rescheduled with a context left live on the simulator.
     trampolined_pids: HashSet<usize>,
+    /// The running process and the rest of it, put aside while its nested
+    /// `run_process_stmts` frames unwind: `run_process_to_wait` goes on with
+    /// it before anything else runs. `None` whenever the event loop runs, so
+    /// a checkpoint never sees it.
+    #[serde(skip)]
+    run_on: Option<(usize, ProcCont)>,
     /// §16.4.2: pids whose next `run_process_stmts_inner` entry continues the
-    /// running activation (`continue_stmts_or_trampoline`), not a resume
-    /// after a suspension: their pending deferred reports and procedural
-    /// assertion instances stay queued.
+    /// running activation (`requeue_running_process`, a finished
+    /// `fork...join`), not a resume after a suspension: their pending deferred
+    /// reports and procedural assertion instances stay queued.
     #[serde(skip)]
     cont_pids: HashSet<usize>,
     /// Pids parked on a delay (`#d`, `#0`, an intra-assignment delay), each
@@ -3131,6 +3155,9 @@ pub struct Simulator {
     /// Scopes resolved to their enclosing instance's module definition, for
     /// the profile (`[PROF] timescale_scope_walks`).
     timescale_scope_walks: Cell<u64>,
+    /// Fork children `sync_parent_frames_to_fork_children` looked at, for the
+    /// profile (`[PROF] fork_frame_sync_visits`).
+    fork_sync_visits: u64,
     /// Collection name a `return <collection>` recorded (§13.4: functions may
     /// return arrays/queues). The caller's assign-from-call consumes it with
     /// a whole-collection copy; a plain value return leaves it None.
@@ -3932,6 +3959,27 @@ pub struct Simulator {
     /// The cursor is a `u32` (never `usize::MAX`-sentinel — the executor
     /// compares against `keys.len()`).
     foreach_arena: Vec<(Vec<Value>, u32)>,
+    /// §6.21, §7.4, §7.5: the frame arrays of the running compiled function
+    /// activation (`frame_arrays.rs`), swapped per activation like
+    /// `foreach_arena`.
+    #[serde(skip)]
+    frame_arrays: Vec<frame_arrays::FrameArr>,
+    /// §13.5.1: per function name, (declaration offset, input array
+    /// formals) a compiled run with frame arrays has proven it copies in at
+    /// entry and never writes; their binding needs no copy of its own
+    /// (`frame_array_alias_ports`).
+    /// §13.5.1: the leaves of a struct actual at one call site, by the
+    /// actual's address and span, with member reads spelled as dotted names
+    /// whose resolution caches survive from call to call
+    /// (`struct_formal_leaves_cached`).
+    #[serde(skip)]
+    struct_leaf_cache: HashMap<(usize, u32, u32, u64), (String, usize, std::rc::Rc<Vec<(String, Expression, u32, bool)>>)>,
+    /// §13.4.1: the result-leaf seeds of a function returning an unpacked
+    /// struct, by name and declaration offset (`struct_return_leaf_seeds`).
+    #[serde(skip)]
+    struct_ret_seed_cache: HashMap<(String, usize), std::rc::Rc<Vec<(String, Value)>>>,
+    #[serde(skip)]
+    frame_array_input_alias: HashMap<String, Vec<(usize, std::rc::Rc<[usize]>)>>,
     /// Spare register files for the combinational and continuous-assignment
     /// bytecode a settle evaluates (`enter_private_regs`). A compiled method
     /// or process loop waiting in an interpreted call keeps its live
@@ -4676,6 +4724,21 @@ pub struct Simulator {
     /// (`WATCH_COND`) so the waiter is only woken when one of those signals
     /// receives a write.
     cond_waiter_sig_gate: HashMap<usize, Box<[usize]>>,
+    /// The gated waiters that keep the place of an ungated one in a time
+    /// step (§4.4, §9.4.3): the operands that gate them, a clocking input or
+    /// a subroutine's own queue, used to leave a wait ungated. After an edge
+    /// pass they are re-checked if a write could have made them true
+    /// (`promote_true_ungated_waiters`), and a re-pass drain re-checks them
+    /// once per time step at most. `true` when a later re-pass drain of the
+    /// step saw such a write, which the next ordinary drain then handles.
+    cond_waiter_polled: HashMap<usize, bool>,
+    /// Set by the gate builders when they accept an operand that makes the
+    /// waiter one of `cond_waiter_polled`.
+    cond_polled_operand: Cell<bool>,
+    /// `XEZIM_COND_GATE`: 0 leaves the waiters of `cond_waiter_polled`
+    /// ungated, 2 evaluates them wherever the gate skips one and stops if it
+    /// is true, 1 (the default) does neither.
+    cond_gate_mode: u8,
     /// Scratch buffer for signal IDs dirtied since the last condition check.
     cond_dirty_scratch: Vec<u32>,
     /// Timestamp of each UNGATED parked waiter's last unconditional re-check
@@ -4705,6 +4768,9 @@ pub struct Simulator {
     /// Parked `wait(cond)` waiters a drain rescheduled to re-evaluate
     /// (`[PROF] condition_waiter_rechecks`).
     cond_waiter_rechecks: u64,
+    /// Evaluations of parked `wait(cond)` conditions after an edge pass
+    /// (`promote_true_ungated_waiters`, `[PROF] condition_waiter_checks`).
+    cond_waiter_checks: u64,
     /// Compiled-to-compiled calls dispatched directly (`vm_try_direct_call_from`),
     /// without the interpreter's binding (`[PROF] vm_direct_calls`).
     vm_direct_calls: u64,
@@ -4831,6 +4897,9 @@ pub struct Simulator {
     /// Source file of each process's module, for assertion tallies.
     pid_src_file: HashMap<usize, Option<u32>>,
     /// Covergroups waiting for sampling events
+    // §19.3: sample once at the selected task boundary, even if the
+    // invocation suspended and resumed in a later time slot.
+    cg_task_events: HashMap<String, Vec<(usize, bool)>>,
     cg_event_waiters: Vec<(usize, Vec<SensitivityId>)>,
     /// Covergroups sampled on a named event (`@(ev)`), by the event's
     /// signal id: (instance, the event term's `iff`). Sampled when the

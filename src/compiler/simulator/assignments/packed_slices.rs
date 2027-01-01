@@ -80,29 +80,33 @@ impl Simulator {
         let dt = self.p_elem_type(&flat)?;
         let dims = self.packed_select_dims(&dt, width)?;
         let id = self.resolve_signal_id(&container)?;
-        Some(self.member_select_slice(&dims, width, &selects).map(
-            |(off, width, skip, value_width)| MemberSelectBits {
-                id,
-                lo: lo + off,
-                width,
-                skip,
-                value_width,
-            },
-        ))
+        let known = |e: &Expression| {
+            let v = self.eval_expr(e);
+            if v.has_xz() { None } else { v.to_i64() }
+        };
+        Some(
+            Self::member_select_slice(&dims, width, &selects, known).map(
+                |(off, width, skip, value_width)| MemberSelectBits {
+                    id,
+                    lo: lo + off,
+                    width,
+                    skip,
+                    value_width,
+                },
+            ),
+        )
     }
 
     /// `(offset, width, skip, value_width)` of `selects`, innermost last in
     /// the source and so first here, within a value of dimensions `dims`.
-    fn member_select_slice(
-        &mut self,
+    /// `known` gives the value of an index. None when it has none for one of
+    /// them, and when the selects reach no bit of the value.
+    pub(in crate::compiler::simulator) fn member_select_slice(
         dims: &[(i64, i64)],
         width: u32,
         selects: &[&Expression],
+        mut known: impl FnMut(&Expression) -> Option<i64>,
     ) -> Option<(u32, u32, u32, u32)> {
-        let mut known = |e: &Expression| {
-            let v = self.eval_expr(e);
-            if v.has_xz() { None } else { v.to_i64() }
-        };
         let mut steps = Vec::with_capacity(selects.len());
         let (mut skip, mut value_width) = (0, None);
         for (select, &(left, right)) in selects.iter().rev().zip(dims) {

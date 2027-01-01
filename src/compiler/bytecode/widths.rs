@@ -57,6 +57,10 @@ impl<'a> BytecodeCompiler<'a> {
         {
             return bank.width;
         }
+        // §7.4, §7.5: an element of a frame array.
+        if let Some(var) = self.frame_array_elem(lhs) {
+            return var.width;
+        }
         // §7.2.1: a member of a register-backed packed-struct local, formal
         // or return variable (`r.data = v`) is as wide as the member. It is
         // no signal, so the lookups below fell to the 32-bit default and the
@@ -208,7 +212,7 @@ impl<'a> BytecodeCompiler<'a> {
                         return *elem_w;
                     }
                     // Packed multi-D vector: element is N bits, not 1.
-                    if let Some(elem_w) = self.packed_elem_widths.and_then(|m| {
+                    if let Some(elem_w) = self.packed_elem_widths_for(hier).and_then(|m| {
                         self.packed_shape_at(m, &raw)
                             .copied()
                             .or_else(|| hier.path.last().and_then(|s| m.get(s.name.name.as_str()).copied()))
@@ -398,6 +402,15 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some((width, _)) = self.fixed_element(e) {
             return width;
         }
+        if let ExprKind::MemberAccess(member) = &e.kind
+            && let ExprKind::Ident(base) = &member.expr.kind
+            && base.path.len() == 1 && base.path[0].selects.is_empty()
+            && !self.local_var_regs.contains_key(&base.path[0].name.name)
+            && let Some(id) = self.lookup_signal_id_by_name(
+                &format!("{}.{}", base.path[0].name.name, member.member.name))
+        {
+            return self.signal_widths[id];
+        }
         super::elaborate::expression_self_width(e, self)
     }
 
@@ -510,6 +523,9 @@ impl<'a> BytecodeCompiler<'a> {
             && let Some((bank, _, _)) = self.local_bank2_elem(e)
         {
             return bank.signed;
+        }
+        if let Some(var) = self.frame_array_elem(e) {
+            return var.signed;
         }
         if let Some((_, m)) = self.formal_struct_member(e) {
             return Some(m.signed);
@@ -1403,6 +1419,10 @@ impl<'a> BytecodeCompiler<'a> {
             && let Some((bank, _, _)) = self.local_bank2_elem(expr)
         {
             return bank.width;
+        }
+        // §7.4, §7.5: an element of a frame array.
+        if let Some(var) = self.frame_array_elem(expr) {
+            return var.width;
         }
         if let Some((_, m)) = self.formal_struct_member(expr) {
             return m.width;

@@ -431,14 +431,8 @@ impl Simulator {
             } else if kw > 64 {
                 // Wide numeric keys are keyed by hex digits.
                 Value::from_str_radix(&key, 16, kw)
-            } else if ks_sign {
-                let mut v = Value::from_u64(key.parse::<i64>().unwrap_or(0) as u64, kw);
-                v.is_signed = true;
-                v
             } else {
-                // §7.9 + §7.8.2: SIGNED parse (negative keys must not
-                // collapse to 0) at the DECLARED index width/signedness.
-                let mut v = Value::from_u64(key.parse::<i64>().unwrap_or(0) as u64, kw);
+                let mut v = Value::from_u64(key.parse::<i128>().unwrap_or(0) as u64, kw);
                 v.is_signed = ks_sign;
                 v
             };

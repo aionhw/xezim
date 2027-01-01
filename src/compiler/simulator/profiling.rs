@@ -5061,6 +5061,7 @@ impl Simulator {
             Insn::NbaAssignDelayedReg(..) => "NbaAssignDelayedReg",
             Insn::FormatWrite(..) => "FormatWrite",
             Insn::StoreDynElem(..) => "StoreDynElem",
+            Insn::FrameArray(..) => "FrameArray",
             Insn::ClearSigned(..) => "ClearSigned",
             Insn::Pow(..) => "Pow",
             Insn::SetSigned(..) => "SetSigned",

@@ -31,6 +31,8 @@ impl Simulator {
         self.string_signals.contains(name)
             || self.string_signals.contains(leaf)
             || self.string_signals.contains(base)
+            // §7.12.2: a collection formal has a per-call storage key.
+            || self.module.var_decl_types.get(name).is_some_and(|dt| self.method_return_is_string(dt))
     }
 
     /// §7.8, §6.18: the element type `dt` of associative array `name` is a

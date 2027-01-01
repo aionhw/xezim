@@ -564,6 +564,51 @@ impl Simulator {
         }
     }
 
+    /// §14.13: the hidden sample signal of the clocking input that `e` reads,
+    /// whole (`cb.sig`) or a member of it (`cb.s.v`). It is written at the
+    /// block's clocking event, and only when the sample changes. `None` when
+    /// `e` names no clocking input or selects from one, and for an input whose
+    /// sample that signal may not hold in full: an array (each element has a
+    /// signal of its own), one bound to an expression or to a select of a net,
+    /// a real or a string.
+    pub(super) fn clocking_sample_signal(&self, e: &Expression) -> Option<usize> {
+        if self.clocking_meta.is_empty() {
+            return None;
+        }
+        let names = Self::flatten_member_path(e).filter(|names| names.len() > 1)?;
+        let segs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (cb, at) = match self.resolve_clocking_key(&segs[..segs.len() - 1]) {
+            Some(cb) => (cb, segs.len() - 1),
+            None => self.clocking_member_split(&segs)?,
+        };
+        if at == 1 && self.names_visible_variable(segs[0]) {
+            return None;
+        }
+        let (_, sigs) = self.clocking_meta.get(&cb)?;
+        let named = |vis: &str| vis == segs[at] || vis.rsplit('.').next() == Some(segs[at]);
+        let names = self.clocking_vis.get(&cb)?;
+        let mut inputs = names.iter().zip(sigs).filter(|(v, _)| named(v));
+        let (vis, (net, is_input)) = inputs.next()?;
+        let to_exprs = self.clocking_sig_bound_expr.get(&cb);
+        let to_selects = self.clocking_sig_bound_sel.get(&cb);
+        if !*is_input
+            || to_exprs.is_some_and(|m| m.contains_key(vis))
+            || to_selects.is_some_and(|m| m.contains_key(vis))
+            || inputs.next().is_some()
+            || !self.clocking_snapshots.contains_key(&cb)
+        {
+            return None;
+        }
+        let &net = self.signal_name_to_id.get(net.as_str())?;
+        let sample = format!("{CB_SAMPLE_PREFIX}{cb}.{vis}");
+        let &sample = self.signal_name_to_id.get(sample.as_str())?;
+        let plain = |flags: &[bool]| flags.get(net) != Some(&true);
+        (plain(&self.signal_real)
+            && plain(&self.signal_is_string)
+            && self.signal_widths[sample] == self.signal_widths[net])
+            .then_some(sample)
+    }
+
     /// §14.13, §9.4.2: the terms of an event on `e`, an element of an
     /// unpacked-array clocking input or bits of one, and whether the one term
     /// is the whole element. The event is on the element's sample, which
@@ -1015,7 +1060,20 @@ impl Simulator {
                         .clocking_blocks
                         .get(block)
                         .and_then(|cd| cd.skew_clock.as_ref())
-                        .and_then(|clock| self.signal_name_to_id.get(clock.name.as_str()))
+                        .and_then(|clock| {
+                            // §23.6: as for the block clock, a hierarchical
+                            // skew clock (`top.clk`) keys bare at the root.
+                            let mut name = clock.name.as_str();
+                            loop {
+                                if let Some(id) = self.signal_name_to_id.get(name) {
+                                    break Some(id);
+                                }
+                                match name.split_once('.') {
+                                    Some((_, rest)) => name = rest,
+                                    None => break None,
+                                }
+                            }
+                        })
                         .map(|&sid| (sid, Self::clocking_level(&self.signal_table[sid])));
                     ClockingTick {
                         skew,

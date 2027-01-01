@@ -334,6 +334,35 @@ fn check_unit<'a>(
         check_struct_pattern_coverage(unit_typedefs, u.items, elab, errs);
     }
     check_array_pattern_index_keys(u.items, elab, errs);
+    // §6.19: a const variable has a run-time initializer, unlike a
+    // parameter or an earlier enumeration constant. Check declarations
+    // in this unit only, before folding can erase the distinction.
+    let const_vars: HashSet<_> = u.items.iter().filter_map(|item| match item {
+        ModuleItem::DataDeclaration(d) if d.const_kw => Some(&d.declarators),
+        _ => None,
+    }).flatten().map(|v| v.name.name.as_str()).collect();
+    if !const_vars.is_empty() {
+        for item in u.items {
+            let ty = match item {
+                ModuleItem::DataDeclaration(d) => &d.data_type,
+                ModuleItem::TypedefDeclaration(t) => &t.data_type,
+                ModuleItem::NetDeclaration(n) => &n.data_type,
+                _ => continue,
+            };
+            let DataType::Enum(en) = ty else { continue };
+            for member in &en.members {
+                let Some(expr) = &member.init else { continue };
+                let mut names = Vec::new();
+                collect_idents(expr, &mut names);
+                if let Some(name) = names.iter().find(|n| const_vars.contains(n.as_str())) {
+                    errs.push(format!(
+                        "enum member '{}' initializer reads const variable '{name}' (IEEE 1800-2023 §6.19)",
+                        member.name.name
+                    ));
+                }
+            }
+        }
+    }
     for item in u.items {
         if let ModuleItem::DataDeclaration(d) = item {
             for v in &d.declarators {
@@ -407,8 +436,9 @@ fn check_items_in_scopes<'a>(
     let scoped = &views.scoped;
     let views = if scope.top { &[][..] } else { views.of(name) };
     if views.is_empty() {
+        let decl_dirs = packed_decl_dirs(items, scope);
         for it in items {
-            check_module_item(it, scope, local_types, classes, true, errs);
+            check_module_item(it, scope, local_types, classes, &decl_dirs, true, errs);
         }
         return;
     }
@@ -416,8 +446,9 @@ fn check_items_in_scopes<'a>(
     let mut found = Vec::new();
     for view in views {
         let scope = ConstScope::instance(scope.elab, view, scoped);
+        let decl_dirs = packed_decl_dirs(items, scope);
         for it in items {
-            check_module_item(it, scope, local_types, classes, true, &mut found);
+            check_module_item(it, scope, local_types, classes, &decl_dirs, true, &mut found);
         }
         for e in found.drain(..) {
             if seen.insert(e.clone()) {
@@ -437,6 +468,7 @@ fn check_module_item<'a>(
     scope: ConstScope,
     local_types: &std::collections::HashSet<String>,
     classes: &HashMap<&'a str, &'a ClassDeclaration>,
+    decl_dirs: &std::collections::HashMap<String, Option<bool>>,
     live: bool,
     errs: &mut Vec<String>,
 ) {
@@ -479,20 +511,32 @@ fn check_module_item<'a>(
         }
         ModuleItem::AlwaysConstruct(a) => {
             if live {
-                for_each_stmt_expr(&a.stmt, &mut |e| check_zero_slice(e, scope, errs));
+                for_each_stmt_expr(&a.stmt, &mut |e| {
+                    check_zero_slice(e, scope, errs);
+                    check_reversed_part_select(e, scope, decl_dirs, errs);
+                });
             }
             check_always_has_timing_control(a, scope.elab, errs);
         }
         ModuleItem::InitialConstruct(i) => {
             if live {
-                for_each_stmt_expr(&i.stmt, &mut |e| check_zero_slice(e, scope, errs));
+                for_each_stmt_expr(&i.stmt, &mut |e| {
+                    check_zero_slice(e, scope, errs);
+                    check_reversed_part_select(e, scope, decl_dirs, errs);
+                });
             }
         }
         ModuleItem::ContinuousAssign(ca) => {
             if live {
                 for (l, r) in &ca.assignments {
-                    for_each_expr(l, &mut |e| check_zero_slice(e, scope, errs));
-                    for_each_expr(r, &mut |e| check_zero_slice(e, scope, errs));
+                    for_each_expr(l, &mut |e| {
+                        check_zero_slice(e, scope, errs);
+                        check_reversed_part_select(e, scope, decl_dirs, errs);
+                    });
+                    for_each_expr(r, &mut |e| {
+                        check_zero_slice(e, scope, errs);
+                        check_reversed_part_select(e, scope, decl_dirs, errs);
+                    });
                 }
             }
         }
@@ -503,7 +547,7 @@ fn check_module_item<'a>(
         // the library resolver's).
         ModuleItem::GenerateRegion(gr) => {
             for it in &gr.items {
-                check_module_item(it, scope, local_types, classes, live, errs);
+                check_module_item(it, scope, local_types, classes, decl_dirs, live, errs);
             }
         }
         ModuleItem::GenerateIf(gi) => {
@@ -525,19 +569,19 @@ fn check_module_item<'a>(
                 };
                 taken |= this_live;
                 for it in items {
-                    check_module_item(it, scope, local_types, classes, this_live, errs);
+                    check_module_item(it, scope, local_types, classes, decl_dirs, this_live, errs);
                 }
             }
         }
         ModuleItem::GenerateFor(gf) => {
             for it in &gf.items {
-                check_module_item(it, scope, local_types, classes, live, errs);
+                check_module_item(it, scope, local_types, classes, decl_dirs, live, errs);
             }
         }
         ModuleItem::GenerateCase(gc) => {
             for arm in &gc.arms {
                 for it in &arm.items {
-                    check_module_item(it, scope, local_types, classes, false, errs);
+                    check_module_item(it, scope, local_types, classes, decl_dirs, false, errs);
                 }
             }
         }
@@ -1292,6 +1336,18 @@ impl<'a> ConstScope<'a> {
         }
     }
 
+    /// §11.5.1, §11.6: range bounds are self-determined. The plain
+    /// integer folder verifies visibility but can lose signed literal
+    /// widths and carries that wrap inside a narrow expression.
+    fn range_label(&self, e: &Expression) -> Option<i64> {
+        self.value(e)?;
+        let v = xezim_core::elaborate::eval_const_expr_val_env(e, &self.params());
+        if v.is_real || v.has_xz() || v.width > 64 {
+            return None;
+        }
+        v.to_i64()
+    }
+
     /// The width of `dt`, 0 when it is not known here.
     fn type_width(&self, dt: &DataType) -> u32 {
         let bound_known = |e: &Expression| match self.inst {
@@ -1411,6 +1467,162 @@ fn width_is_confident(e: &Expression, scope: ConstScope) -> bool {
                 || params.contains_key(&format!("{b}::{}", member.name))
         }
         _ => false,
+    }
+}
+
+
+/// §11.5.1: the direction of the outermost packed dimension of each
+/// plainly declared variable/net/port of a definition: `Some(true)` for a
+/// descending range (`logic [7:0] v`), `Some(false)` for ascending
+/// (`logic [0:7] v`), `None` when the direction is not known here or a
+/// part-select of the name is not a bit part-select (an unpacked array,
+/// whose `[lo:hi]` is an array slice). A name declared with conflicting
+/// directions (generate copies) is `None`.
+fn packed_decl_dirs(
+    items: &[ModuleItem],
+    scope: ConstScope,
+) -> std::collections::HashMap<String, Option<bool>> {
+    fn dir_of(dt: &DataType, scope: ConstScope, depth: u32) -> Option<bool> {
+        if depth > 16 {
+            return None;
+        }
+        // §7.4: a typedef may supply the unpacked dimension even
+        // when the variable declarator has none. Its slice selects
+        // elements, not bits of the packed element type.
+        if let DataType::TypeReference { name, .. } = dt
+            && typedef_dim_count(scope.elab, &name.name.name) != 0
+        {
+            return None;
+        }
+        let dims = packed_dims_of(dt);
+        if let Some(PackedDimension::Range { left, right, .. }) = dims.first() {
+            return match (scope.range_label(left), scope.range_label(right)) {
+                (Some(l), Some(r)) if l != r => Some(l > r),
+                _ => None,
+            };
+        }
+        match dt {
+            DataType::IntegerAtom { .. } => Some(true),
+            DataType::TypeReference { name, .. } => scope
+                .elab
+                .typedef_types
+                .get(&name.name.name)
+                .and_then(|td| dir_of(td, scope, depth + 1)),
+            _ => None,
+        }
+    }
+    fn add(
+        out: &mut std::collections::HashMap<String, Option<bool>>,
+        name: &str,
+        dir: Option<bool>,
+    ) {
+        match out.get(name) {
+            None => {
+                out.insert(name.to_string(), dir);
+            }
+            Some(prev) if *prev != dir => {
+                out.insert(name.to_string(), None);
+            }
+            _ => {}
+        }
+    }
+    fn walk(
+        items: &[ModuleItem],
+        scope: ConstScope,
+        out: &mut std::collections::HashMap<String, Option<bool>>,
+    ) {
+        for it in items {
+            match it {
+                ModuleItem::DataDeclaration(d) => {
+                    let dir = dir_of(&d.data_type, scope, 0);
+                    for decl in &d.declarators {
+                        add(
+                            out,
+                            &decl.name.name,
+                            if decl.dimensions.is_empty() { dir } else { None },
+                        );
+                    }
+                }
+                ModuleItem::NetDeclaration(d) => {
+                    let dir = dir_of(&d.data_type, scope, 0);
+                    for decl in &d.declarators {
+                        add(
+                            out,
+                            &decl.name.name,
+                            if decl.dimensions.is_empty() { dir } else { None },
+                        );
+                    }
+                }
+                ModuleItem::PortDeclaration(d) => {
+                    let dir = dir_of(&d.data_type, scope, 0);
+                    for decl in &d.declarators {
+                        add(
+                            out,
+                            &decl.name.name,
+                            if decl.dimensions.is_empty() { dir } else { None },
+                        );
+                    }
+                }
+                ModuleItem::GenerateRegion(g) => walk(&g.items, scope, out),
+                ModuleItem::GenerateIf(g) => {
+                    for (_, branch) in &g.branches {
+                        walk(branch, scope, out);
+                    }
+                }
+                ModuleItem::GenerateFor(g) => walk(&g.items, scope, out),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        walk(&arm.items, scope, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    walk(items, scope, &mut out);
+    out
+}
+
+/// §11.5.1: in a non-indexed part-select `v[msb:lsb]` the first bound
+/// shall address a more significant bit than the second, so on a
+/// descending vector the first bound is the larger label and on an
+/// ascending vector the smaller. `v[3:5]` on `logic [7:0] v` is illegal
+/// (and was accepted, reading bits 5..3); on `logic [0:7] v` it is the
+/// legal spelling. Equal bounds (`v[3:3]`) are left alone.
+fn check_reversed_part_select(
+    e: &Expression,
+    scope: ConstScope,
+    decl_dirs: &std::collections::HashMap<String, Option<bool>>,
+    errs: &mut Vec<String>,
+) {
+    let ExprKind::RangeSelect(rs) = &e.kind else {
+        return;
+    };
+    if !matches!(rs.kind, RangeKind::Constant) {
+        return;
+    }
+    let ExprKind::Ident(h) = &rs.expr.kind else {
+        return;
+    };
+    if h.path.len() != 1 || !h.path[0].selects.is_empty() {
+        return;
+    }
+    let name = &h.path[0].name.name;
+    let Some(Some(descending)) = decl_dirs.get(name) else {
+        return;
+    };
+    if !width_is_confident(&rs.left, scope) || !width_is_confident(&rs.right, scope) {
+        return;
+    }
+    let (Some(l), Some(r)) = (scope.range_label(&rs.left), scope.range_label(&rs.right)) else {
+        return;
+    };
+    if (*descending && l < r) || (!*descending && l > r) {
+        errs.push(format!(
+            "part-select '{name}[{l}:{r}]' has its bounds in the wrong order for the \
+             declared range of '{name}' (LRM 1800-2017 §11.5.1)"
+        ));
     }
 }
 
@@ -5589,11 +5801,13 @@ fn check_struct_pattern_coverage(
                       shadowed: &HashSet<String>,
                       is_continuous: bool,
                       errs: &mut Vec<String>| {
-        // IEEE 1800-2023 §10.9: an untyped positional assignment pattern
-        // `'{l1, l2, ...} = rhs` is legal on the LHS of a procedural assignment
-        // (destructuring), except when it is a continuous assignment, carries a
-        // type cast, has non-positional items, or the RHS is also an untyped
-        // assignment pattern.
+        // IEEE 1800-2023 §10.9: a positional assignment pattern on the LHS
+        // of a procedural assignment destructures the RHS, untyped
+        // (`'{l1, l2, ...} = rhs`) or as a typed assignment pattern
+        // expression (`U'{a, b, c} = A; U'{c, a, b} = '{a+1, b+1, c+1};`,
+        // the §10.9 example). Illegal only as a continuous assignment,
+        // with non-positional items, or when neither side has a
+        // self-determined type (untyped pattern on both sides).
         if matches!(
             lhs.peel_typed_pattern().kind,
             ExprKind::AssignmentPattern(..)
@@ -5602,9 +5816,10 @@ fn check_struct_pattern_coverage(
             while let ExprKind::Paren(inner) = &r.kind {
                 r = inner;
             }
+            let lhs_typed = matches!(lhs.kind, ExprKind::TypedPattern { .. });
             let is_legal_destructure = !is_continuous
                 && matches!(
-                    &lhs.kind,
+                    &lhs.peel_typed_pattern().kind,
                     ExprKind::AssignmentPattern(pat)
                         if !pat.is_empty()
                             && pat.iter().all(|item| {
@@ -5615,7 +5830,7 @@ fn check_struct_pattern_coverage(
                                 )
                             })
                 )
-                && !matches!(r.kind, ExprKind::AssignmentPattern(..));
+                && (lhs_typed || !matches!(r.kind, ExprKind::AssignmentPattern(..)));
             if !is_legal_destructure {
                 errs.push(format!(
                     "assignment pattern is not allowed on the left-hand side of an assignment \

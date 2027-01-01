@@ -48,6 +48,7 @@ mod ch31_timing_checks;
 mod ch32_sdf;
 mod ch34_protected_envelopes;
 mod ch35_dpi;
+mod semantic_leading_clock;
 mod ch36_vpi;
 mod constraint_real_bounds;
 mod harness;

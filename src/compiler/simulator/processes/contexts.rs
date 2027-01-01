@@ -468,9 +468,16 @@ impl Simulator {
             return;
         }
         let parent_pid = self.current_pid;
+        // §6.21, §9.3.2: only a live descendant shares this process's frames.
+        // Without a child there is none, and the walk below would look at
+        // every fork child of the design that has a frame in common with it.
+        if !self.has_direct_children(parent_pid) {
+            return;
+        }
         let needs_wait_check = !self.condition_waiters.is_empty();
         let mut written = Vec::new();
         let mut vif_changed_pids = Vec::new();
+        let mut visits = 0;
         let local_stack = &self.local_stack;
         let local_iface_aliases = &self.local_iface_aliases;
         let local_gen_stack = &self.local_gen_stack;
@@ -503,6 +510,7 @@ impl Simulator {
             let Some(pids) = fork_gen_pids.get(&g) else {
                 continue;
             };
+            visits += pids.len() as u64;
             for &child_pid in pids {
                 if child_pid == parent_pid || !is_anc(child_pid) {
                     continue;
@@ -607,6 +615,7 @@ impl Simulator {
                 }
             }
         }
+        self.fork_sync_visits += visits;
         if !written.is_empty() {
             self.promote_condition_waiters_for_names(&written);
         }

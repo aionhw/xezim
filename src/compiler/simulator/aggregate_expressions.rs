@@ -101,6 +101,18 @@ impl super::elaborate::ParamLookup for DeclScopeParams<'_> {
 }
 
 impl Simulator {
+    /// §16.9.3: what `$past` gives before `operand` has the history it asks
+    /// for: the default value of the operand's type, with its width and its
+    /// sign, as `$past` has the type of its operand.
+    fn past_default(&mut self, operand: Option<&Expression>) -> Value {
+        let Some(a) = operand else {
+            return Value::new(1);
+        };
+        let mut v = Value::new(self.infer_width(a).max(1));
+        v.is_signed = self.expression_signed_hint(a).unwrap_or(false);
+        v
+    }
+
     /// §7.4.1: bit offset of ELEMENT `idx` of the packed multi-D signal
     /// `name`, normalized against the declared outer dimension — a descending
     /// Declared packed dimension a trailing bit/part select on `base` indexes
@@ -5403,14 +5415,10 @@ impl Simulator {
                     .map(|a| self.eval_expr(a).to_u64().unwrap_or(1) as usize)
                     .unwrap_or(1);
                 if let Some((_, past)) = self.sampled_fn_via_watch(expr, args, n) {
-                    return past.unwrap_or_else(|| {
-                        Value::new(
-                            args.first()
-                                .map(|a| self.infer_width(a))
-                                .unwrap_or(1)
-                                .max(1),
-                        )
-                    });
+                    return match past {
+                        Some(p) => p,
+                        None => self.past_default(args.first()),
+                    };
                 }
                 // Inside a concurrent assertion the site's per-cycle ring is the
                 // history (index N = N clock ticks ago, sampled values).
@@ -5434,8 +5442,7 @@ impl Simulator {
                         }
                         // §16.9.3: no such tick yet (before the first clock):
                         // the expression's default value, not its current one.
-                        let w = args.first().map(|a| self.infer_width(a)).unwrap_or(1);
-                        return Value::new(w.max(1));
+                        return self.past_default(args.first());
                     }
                 }
                 // §16.9.3 explicit clocking (4th arg) or default
@@ -5452,9 +5459,8 @@ impl Simulator {
                         }
                         // Not enough history yet: LRM default-value = the
                         // operand type's default (x for 4-state), at the
-                        // OPERAND's width.
-                        let w = args.first().map(|a| self.infer_width(a)).unwrap_or(1);
-                        return Value::new(w.max(1));
+                        // OPERAND's width and with its sign.
+                        return self.past_default(args.first());
                     }
                 }
                 let sig_name = match args.first().map(|a| &a.kind) {
@@ -6816,6 +6822,8 @@ impl Simulator {
                 let v = real1(args, &mut |a| self.eval_expr(a));
                 Value::from_f64(v.atanh())
             }
+            // §6.24.1: const preserves the operand's self-determined type.
+            "$__xz_const_cast" => self.eval_expr(&args[0]),
             // §6.24.1 TYPE cast `int'(x)` / `real'(x)` — lowered by the
             // parser. A real → integral cast ROUNDS (§6.12.2); an integral
             // → real cast widens; otherwise resize to the type's width and

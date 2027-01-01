@@ -3560,6 +3560,9 @@ impl Simulator {
                 if v.is_real {
                     return Some("real const".to_string());
                 }
+                if v.width > 64 {
+                    return Some(format!("wide const ({} bits)", v.width));
+                }
             }
             if let Insn::BinOpConst(bx) = insn {
                 if bx.val.is_fill || bx.val.is_real || bx.val.width > 64 {
@@ -3837,9 +3840,11 @@ impl Simulator {
             // §5.7.1 unbased-unsized fills ('1/'0/'x) replicate to the width
             // of their CONSUMING context, and §5 real literals carry f64
             // payloads — both are `Value` behaviors the register file cannot
-            // express. Blocks carrying either fall back to the interpreter.
+            // express. Of a constant wider than 64 bits (a struct parameter,
+            // §6.20.2) a register keeps the low 64 bits only. Blocks carrying
+            // any of these fall back to the interpreter.
             if let Insn::LoadConst(_, v) = insn {
-                if v.is_fill || (v.is_real && !allow_real) {
+                if v.is_fill || v.width > 64 || (v.is_real && !allow_real) {
                     return false;
                 }
             }

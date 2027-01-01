@@ -67,6 +67,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// stores used to send their statement, and any loop around it, to the
     /// interpreter.
     ///
+    /// An output port connected to such a member (`.o(bus[0].m)`) is the same
+    /// store, under the `$root`-marked name of the connected signal.
+    ///
     /// On failure nothing is left behind: the instruction stream, register
     /// counter and bail reason are restored, as in `try_packed_path`.
     fn try_packed_elem_member_store(
@@ -93,64 +96,17 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         nba: bool,
     ) -> Option<()> {
-        let mut members: Vec<&str> = Vec::new();
-        let mut cur = lhs;
-        while let ExprKind::MemberAccess(access) = &cur.kind {
-            members.push(access.member.name.as_str());
-            cur = &access.expr;
-        }
-        let ExprKind::Index { expr: base, index } = &cur.kind else {
-            return None;
-        };
-        let ExprKind::Ident(hier) = &base.kind else {
-            return None;
-        };
-        if members.is_empty()
-            || hier.root.is_some()
-            || hier.path.iter().any(|s| !s.selects.is_empty())
-            || self.frame_bound_target(lhs)
+        let (hier, _, index, member) = Self::elem_member_parts(lhs)?;
+        if self.frame_bound_target(lhs)
             || self.names_inlined_local(hier)
             || self.lookup_array_name(hier).is_some()
             || self.is_multi_dim_array(hier)
         {
             return None;
         }
-        members.reverse();
-        let member = members.join(".");
-        let id = self.lookup_signal_id(hier)?;
-        // The layout and the declared range must be those of the signal just
-        // resolved, under a key that names that signal: a bare leaf can name
-        // a same-named variable of another scope.
-        let raw = Self::hier_raw_name(hier);
-        let mut keys = Vec::with_capacity(2);
-        if !raw.contains('.')
-            && let Some(scope) = &self.scope_hint
-        {
-            keys.push(cat_dot(scope, &raw));
-        }
-        keys.push(raw);
-        let key = keys
-            .into_iter()
-            .find(|k| self.lookup_signal_id_by_name(k) == Some(id))?;
-        let layout = self
-            .packed_struct_layouts?
-            .get(key.as_str())
-            .filter(|l| !l.is_mixed)?;
-        // The array's declared range, then the element's bits.
-        let dims = self.packed_full_dims?.get(key.as_str())?;
-        let (&dim, elem_dims) = dims.as_slice().split_first()?;
+        let (id, key) = self.signal_and_declared_name(hier)?;
+        let (dim, ew, f) = self.packed_elem_member(id, &key, &member)?;
         let count = dim.0.abs_diff(dim.1) + 1;
-        let ew = layout.total_width;
-        let f = *layout.get(&member)?;
-        let elem_bits: u64 = elem_dims.iter().map(|&(l, r)| l.abs_diff(r) + 1).product();
-        let signal_w = self.signal_widths.get(id).copied().map(u64::from);
-        if ew == 0
-            || f.width == 0
-            || elem_bits != u64::from(ew)
-            || u64::from(ew).checked_mul(count) != signal_w
-        {
-            return None;
-        }
         let two_state = self.packed_member_store_two_state(id, &key, &member)?;
         let resized = self.alloc_reg();
         self.emit(Insn::Move(resized, val_reg));
@@ -159,8 +115,16 @@ impl<'a> BytecodeCompiler<'a> {
             self.emit(Insn::DropXz(resized));
         }
         let sig = as_sig_id(id);
+        // §6.6.1: with unresolved drivers, a constant expression selects its
+        // element at run time: a store to that element alone would change the
+        // order in which the drivers run.
+        let label = if self.unresolved_drivers {
+            self.plain_const_index(index)
+        } else {
+            self.const_elem_label(index)
+        };
         if !self.is_xz_literal(index)
-            && let Some(label) = self.plain_const_index(index)
+            && let Some(label) = label
         {
             let phys = Self::label_to_phys(dim, label);
             if phys >= 0 && (phys as u64) < count {
@@ -1086,7 +1050,7 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     /// The identifier a select chain starts from.
-    fn chain_root_ident(e: &Expression) -> Option<&HierarchicalIdentifier> {
+    pub(super) fn chain_root_ident(e: &Expression) -> Option<&HierarchicalIdentifier> {
         let mut cur = e;
         loop {
             match &cur.kind {
@@ -4123,6 +4087,70 @@ impl<'a> BytecodeCompiler<'a> {
         } else {
             false
         }
+    }
+
+    /// The value of a constant index: `plain_const_index`, or that of a
+    /// constant expression (`rs[LO + 1]`) at its own width (§11.6.1). None for
+    /// an index that is not constant or has an x or z bit.
+    pub(crate) fn const_elem_label(&self, index: &Expression) -> Option<i64> {
+        self.plain_const_index(index)
+            .or_else(|| i64::try_from(self.fold_self_index(index)?).ok())
+    }
+
+    /// The bits `(signal, high, low)` of the member `lhs` of an element that a
+    /// constant index selects from a packed array of packed structs. Also for
+    /// a struct with 4-state and 2-state members, to which no store compiles.
+    /// None for any other target and for an index outside the range.
+    fn elem_member_bits(&self, lhs: &Expression) -> Option<(usize, u32, u32)> {
+        let (hier, _, index, member) = Self::elem_member_parts(lhs)?;
+        let (id, key) = self.signal_and_declared_name(hier)?;
+        let (dim, ew, f) = self.packed_elem_member_place(id, &key, &member)?;
+        let elem = Self::label_to_phys(dim, self.const_elem_label(index)?);
+        // An index outside the range selects no bits. One inside it cannot
+        // overflow: all elements together are as wide as the signal.
+        let elem = u32::try_from(elem).ok()?;
+        if u64::from(elem) > dim.0.abs_diff(dim.1) {
+            return None;
+        }
+        let low = elem * ew + f.offset;
+        Some((id, low + f.width - 1, low))
+    }
+
+    /// The bits that an assignment to `lhs` writes, as `(signal, high, low)`,
+    /// one entry for each part of a concatenation. None when the target does
+    /// not compile, and when it writes a string, an element of an unpacked
+    /// array by a run-time index, or bits that a run-time index chooses.
+    pub(crate) fn stored_bits(mut self, lhs: &Expression) -> Option<Vec<(usize, u32, u32)>> {
+        if let Some(bits) = self.elem_member_bits(lhs) {
+            return Some(vec![bits]);
+        }
+        let width = self.infer_lhs_width_pub(lhs);
+        let zero = Expression::new(
+            ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized('0'))),
+            lhs.span,
+        );
+        if width == 0
+            || !self.compile_cont_assign_lhs(lhs, &zero, width)
+            || self.lhs_width_unresolved()
+        {
+            return None;
+        }
+        // A constant index is still in a register, as is the one of an
+        // element of an unpacked array: with every store folded it names the
+        // element's own signal and bits.
+        Self::fold_const_regs_masked(&mut self.insns, self.signal_widths, FOLD_FOR_ANALYSIS);
+        self.insns
+            .iter()
+            .filter(|insn| insn_stores_signal(insn))
+            .map(|insn| match insn {
+                Insn::BlockingAssign(id, ..) => {
+                    let id = *id as usize;
+                    Some((id, self.signal_widths[id].checked_sub(1)?, 0))
+                }
+                Insn::BlockingAssignRange(d) => Some((d.signal_id as usize, d.hi, d.lo)),
+                _ => None,
+            })
+            .collect()
     }
 }
 

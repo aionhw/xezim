@@ -3396,6 +3396,7 @@ impl Simulator {
                         };
                         if two_state && piece.has_xz() {
                             piece = piece.to_two_state();
+                            piece = piece.to_two_state();
                         }
                         cur.copy_bits_from(off as usize, &piece, 0, w as usize);
                         let changed = cur != cur_sig;
