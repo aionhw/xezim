@@ -622,3 +622,4 @@ mod packed_struct_array_names_in_methods;
 
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;
+mod struct_net_member_default;
