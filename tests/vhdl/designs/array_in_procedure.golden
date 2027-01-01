@@ -1,0 +1,6 @@
+array_in_procedure.vhd:54:7:@5ns:(report note): 200 and 3 give 01000000
+array_in_procedure.vhd:54:7:@15ns:(report note): 211 and 8 give 00011001
+array_in_procedure.vhd:54:7:@25ns:(report note): 222 and 13 give 00010000
+array_in_procedure.vhd:54:7:@35ns:(report note): 233 and 18 give 00011101
+array_in_procedure.vhd:54:7:@45ns:(report note): 244 and 23 give 00000100
+array_in_procedure.vhd:54:7:@55ns:(report note): 255 and 28 give 00001010

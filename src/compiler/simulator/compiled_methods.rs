@@ -2421,6 +2421,232 @@ impl Simulator {
             || body.iter().any(|s| walk(s, &unsupported))
     }
 
+    /// Whether `fd`, a function lowered from VHDL, or any function it calls,
+    /// at any depth, works on an unpacked struct or an array sized at run
+    /// time. The lowering passes such an array as a struct of its bounds and a
+    /// dynamic array (`vh_a_u8`). A compiled call hands a struct on as flat
+    /// bits, without the array, and a compiled function in an instance can
+    /// lose the copy of a whole struct variable.
+    ///
+    /// The functions it calls count, because the compiled tier runs a callee's
+    /// body as part of its caller. This function has no array itself:
+    ///
+    /// ```text
+    /// function automatic bit [31:0] vh_f152(bit [31:0] l, bit [31:0] r);
+    ///   vh_f405_divmod(l, r, quot, remain);      // slices num(7 downto j)
+    /// ```
+    ///
+    /// Compiled, it stopped the run with a false "slice direction mismatch".
+    ///
+    /// Anything the walk doesn't know (a statement kind, a type, a callee
+    /// without a declaration here such as a method or an import) counts as
+    /// such a struct.
+    fn generated_function_reaches_struct(
+        &mut self,
+        fd: &crate::ast::decl::FunctionDeclaration,
+    ) -> bool {
+        let own = &fd.name.name.name;
+        if let Some(&known) = self.generated_struct_functions.get(own) {
+            return known;
+        }
+        let mut seen: HashSet<String> = HashSet::default();
+        let mut todo: Vec<String> = Vec::new();
+        seen.insert(own.clone());
+        let mut found = self.scan_generated_function(fd, &mut todo);
+        while !found && let Some(name) = todo.pop() {
+            if seen.contains(&name) {
+                continue;
+            }
+            found = match self.generated_struct_functions.get(&name) {
+                Some(&known) => known,
+                None => {
+                    let itself = match self.fn_decl_rc(&name) {
+                        Some(callee) => self.scan_generated_function(&callee, &mut todo),
+                        None => true,
+                    };
+                    if itself {
+                        self.generated_struct_functions.insert(name.clone(), true);
+                    }
+                    itself
+                }
+            };
+            seen.insert(name);
+        }
+        if found {
+            self.generated_struct_functions.insert(own.clone(), true);
+        } else {
+            // Nothing that `fd` reaches reaches one.
+            for name in seen {
+                self.generated_struct_functions.insert(name, false);
+            }
+        }
+        found
+    }
+
+    /// Whether `fd` itself takes, returns, holds or names an unpacked struct
+    /// or an array sized at run time. The functions it calls go to `calls`.
+    fn scan_generated_function(
+        &self,
+        fd: &crate::ast::decl::FunctionDeclaration,
+        calls: &mut Vec<String>,
+    ) -> bool {
+        self.type_is_unpacked(&fd.return_type, &[])
+            || fd
+                .ports
+                .iter()
+                .any(|p| self.type_is_unpacked(&p.data_type, &p.dimensions))
+            || fd.items.iter().any(|s| self.scan_generated_stmt(s, calls))
+    }
+
+    /// A dynamic array, queue, associative array or unpacked struct of type
+    /// `dt[dims]`. A type name without a declaration counts too.
+    fn type_is_unpacked(
+        &self,
+        dt: &DataType,
+        dims: &[crate::ast::types::UnpackedDimension],
+    ) -> bool {
+        Self::has_coll_dim(&self.member_dims(dt, dims))
+            || match self.resolve_dt_ref(dt) {
+                DataType::TypeReference { .. } => true,
+                DataType::Struct(su) => !su.packed,
+                _ => false,
+            }
+    }
+
+    fn scan_generated_stmt(
+        &self,
+        s: &crate::ast::stmt::Statement,
+        calls: &mut Vec<String>,
+    ) -> bool {
+        use crate::ast::stmt::{ForInit, StatementKind as SK};
+        match &s.kind {
+            SK::Null | SK::Break | SK::Continue | SK::Return(None) => false,
+            SK::Expr(e) | SK::Return(Some(e)) => self.scan_generated_expr(e, calls),
+            SK::BlockingAssign { lvalue, rvalue } => {
+                self.scan_generated_expr(lvalue, calls) || self.scan_generated_expr(rvalue, calls)
+            }
+            SK::If {
+                condition,
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.scan_generated_expr(condition, calls)
+                    || self.scan_generated_stmt(then_stmt, calls)
+                    || else_stmt
+                        .as_deref()
+                        .is_some_and(|s| self.scan_generated_stmt(s, calls))
+            }
+            SK::Case { expr, items, .. } => {
+                self.scan_generated_expr(expr, calls)
+                    || items.iter().any(|i| {
+                        i.pattern.is_some()
+                            || i.patterns
+                                .iter()
+                                .any(|e| self.scan_generated_expr(e, calls))
+                            || self.scan_generated_stmt(&i.stmt, calls)
+                    })
+            }
+            SK::For {
+                init,
+                condition,
+                step,
+                body,
+            } => {
+                init.iter().any(|i| match i {
+                    ForInit::VarDecl {
+                        data_type, init, ..
+                    } => {
+                        self.type_is_unpacked(data_type, &[])
+                            || self.scan_generated_expr(init, calls)
+                    }
+                    ForInit::Assign { lvalue, rvalue } => {
+                        self.scan_generated_expr(lvalue, calls)
+                            || self.scan_generated_expr(rvalue, calls)
+                    }
+                }) || condition
+                    .as_ref()
+                    .is_some_and(|e| self.scan_generated_expr(e, calls))
+                    || step.iter().any(|e| self.scan_generated_expr(e, calls))
+                    || self.scan_generated_stmt(body, calls)
+            }
+            SK::While { condition, body } | SK::DoWhile { body, condition } => {
+                self.scan_generated_expr(condition, calls) || self.scan_generated_stmt(body, calls)
+            }
+            SK::Repeat { count, body } => {
+                self.scan_generated_expr(count, calls) || self.scan_generated_stmt(body, calls)
+            }
+            SK::Forever { body } => self.scan_generated_stmt(body, calls),
+            SK::SeqBlock { stmts, .. } => stmts.iter().any(|s| self.scan_generated_stmt(s, calls)),
+            SK::VarDecl {
+                data_type,
+                declarators,
+                ..
+            } => declarators.iter().any(|d| {
+                self.type_is_unpacked(data_type, &d.dimensions)
+                    || d.init
+                        .as_deref()
+                        .is_some_and(|e| self.scan_generated_expr(e, calls))
+            }),
+            _ => true,
+        }
+    }
+
+    /// Whether `e` names an unpacked struct variable of the module or calls
+    /// something that has no declaration here. The functions it calls go to
+    /// `calls`.
+    fn scan_generated_expr(&self, e: &Expression, calls: &mut Vec<String>) -> bool {
+        let mut found = false;
+        crate::type_lint::visit_expr(e, &mut |x| {
+            if found {
+                return;
+            }
+            match &x.kind {
+                ExprKind::Call(call) if !matches!(call.func.kind, ExprKind::Ident(_)) => {
+                    found = true;
+                }
+                ExprKind::Call(call) => {
+                    let ExprKind::Ident(h) = &call.func.kind else {
+                        return;
+                    };
+                    let names: Vec<&str> = h.path.iter().map(|s| s.name.name.as_str()).collect();
+                    let name = names.join(".");
+                    if self.module.functions.get(&name).is_some() {
+                        calls.push(name);
+                    } else {
+                        found = true;
+                    }
+                }
+                ExprKind::Ident(h) => {
+                    let mut name = String::new();
+                    for seg in &h.path {
+                        if !name.is_empty() {
+                            name.push('.');
+                        }
+                        name.push_str(&seg.name.name);
+                        found |= self.names_unpacked_struct(&name);
+                    }
+                    // A call without parentheses (§13.4.1).
+                    if self.module.functions.get(&name).is_some() {
+                        calls.push(name);
+                    }
+                }
+                _ => {}
+            }
+        });
+        found
+    }
+
+    /// Whether `name` is an unpacked struct variable of the design.
+    fn names_unpacked_struct(&self, name: &str) -> bool {
+        self.signal_name_to_id
+            .get(name)
+            .is_some_and(|id| self.unpacked_struct_leaves.contains_key(id))
+            || self.module.var_decl_types.get(name).is_some_and(
+                |dt| matches!(self.resolve_dt_ref(dt), DataType::Struct(su) if !su.packed),
+            )
+    }
+
     /// class-perf free-function tier: run a package/module-scope FUNCTION
     /// body as bytecode, reusing `try_run_compiled_method`'s entire plan +
     /// admission + block-cache machinery under a SYNTHETIC class name. The
@@ -2435,15 +2661,17 @@ impl Simulator {
         fd: &crate::ast::decl::FunctionDeclaration,
         pkg_scope: Option<&str>,
     ) -> Option<Value> {
-        // Generated helpers pass array bounds and dynamic storage together.
-        // The scalar method compiler can lose the bounds of a nested slice.
-        // Use the normal interpreter for these bodies only. SV helpers in
-        // the same design remain eligible for tiering.
-        if xezim_core::vhdl::enabled() && xezim_core::vhdl::is_generated_span(fd.name.name.span) {
-            return None;
-        }
         if !self.hoisted_static_subroutines.is_empty()
             && self.hoisted_static_subroutines.contains(&fd.name.name.name)
+        {
+            return None;
+        }
+        // A failed VHDL check ends the run, and the interpreter runs no further
+        // statement. A compiled check later in the same expression would
+        // report a second failure.
+        if self.finished
+            && xezim_core::vhdl::enabled()
+            && xezim_core::vhdl::is_generated_span(fd.name.name.span)
         {
             return None;
         }
@@ -2599,6 +2827,18 @@ impl Simulator {
                 .is_some_and(|m| m != self.module.name)
             {
                 trace_decline("module-class");
+                self.compiled_method_skip.insert((cid, mid, spec_id));
+                return None;
+            }
+            // A function lowered from VHDL that works on an unpacked struct,
+            // or calls one that does, stays in the interpreter. SV functions
+            // of the same design keep the tiers they have without VHDL.
+            if let CompiledBodyKind::Function(f) = &kind
+                && xezim_core::vhdl::enabled()
+                && xezim_core::vhdl::is_generated_span(f.name.name.span)
+                && self.generated_function_reaches_struct(f)
+            {
+                trace_decline("reaches-struct");
                 self.compiled_method_skip.insert((cid, mid, spec_id));
                 return None;
             }

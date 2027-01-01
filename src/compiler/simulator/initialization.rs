@@ -6730,6 +6730,7 @@ impl Simulator {
             persisted_method_context_hash: None,
             compiled_method_plans: HashMap::default(),
             compiled_method_skip: HashSet::default(),
+            generated_struct_functions: HashMap::default(),
             compiled_method_call_counts: HashMap::default(),
             compiled_method_boost_qual: HashMap::default(),
             compiled_method_heat_stack: Vec::new(),

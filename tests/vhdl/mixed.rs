@@ -11,11 +11,19 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Runs the design twice: with the default settings, and with every function
+/// compiled on its first call instead of after 32.
 fn check(name: &str) {
+    check_in(name, &[]);
+    check_in(name, &[("XEZIM_METHOD_TIER", "0")]);
+}
+
+fn check_in(name: &str, env: &[(&str, &str)]) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vhdl/mixed");
     let sv = dir.join(format!("{}.sv", name));
     let vhd = dir.join(format!("{}.vhd", name));
     let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .envs(env.iter().copied())
         .arg("--ena-vhd")
         .arg("--no-cache")
         .arg(&sv)
@@ -37,8 +45,9 @@ fn check(name: &str) {
     assert_eq!(
         actual.join("\n").trim_end(),
         golden.trim_end(),
-        "{} differs from its golden\nstderr:\n{}",
+        "{} {:?} differs from its golden\nstderr:\n{}",
         name,
+        env,
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(0), "{} exit status", name);
@@ -151,6 +160,22 @@ fn mixed_wide_logic() {
 #[test]
 fn mixed_packed_record_array() {
     check("mixed_packed_record_array");
+}
+
+/// Registers of record type between record ports. The update that copies
+/// their values is a function the simulator calls for each change; compiled,
+/// it lost the copy of a whole struct (`mixed_record_register.lrm`).
+#[test]
+fn mixed_record_register() {
+    check("mixed_record_register");
+}
+
+/// The same two SystemVerilog instances down and twice, with different
+/// inputs: each instance's functions update its own signals
+/// (`mixed_record_levels.lrm`).
+#[test]
+fn mixed_record_levels() {
+    check("mixed_record_levels");
 }
 
 /// IEEE 1076-2008 §14.7.5.3. Simultaneous input changes propagate through

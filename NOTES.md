@@ -8,6 +8,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — A VHDL process, function or procedure on scalars and
+  vectors of static length is compiled like a SystemVerilog function; all of
+  them ran in the interpreter. One that works on a record, on another array or
+  on one sized at run time, or calls one that does, still does
+  (docs/vhdl-guide.md, "Limits").
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

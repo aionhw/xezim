@@ -1,0 +1,4 @@
+No outside simulator has run this design. The golden was worked out by hand
+from the registers' equations and the layout xezim defines for records at the
+boundary (docs/vhdl-guide.md, "Mixed with SystemVerilog"): one packed logic
+vector, the first field in the most significant bits.
