@@ -8,6 +8,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — A process goes on until it waits or ends. A loop whose body
+  may wait but did not for some hundred turns (32 in a `forever`) went to the
+  back of the event queue. A `fork...join_none` child then started before its
+  parent blocked (§9.3.2), and a `final` procedure lost the rest of the loop and
+  what follows it (§9.2.3). A loop that polls a flag without waiting
+  (`while (!flag) poll();`) now keeps the other processes from running until the
+  stall check trips, and for good if it also changes something each turn
+  (`while (!flag) begin n++; poll(); end`). §4.7 lets a simulator run a process
+  until it waits.
+
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 
 #### Run VHDL and SystemVerilog together

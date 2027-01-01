@@ -807,7 +807,7 @@ impl Simulator {
     /// pre-Phase-3 inline body for context.
 
     /// How deep `exec_forever_sched` may re-enter itself before it stops
-    /// recursing and trampolines through the event queue instead. Small: real
+    /// recursing and trampolines (`run_on_after_unwind`) instead. Small: real
     /// designs suspend on the first iteration, so any depth beyond a handful
     /// means the loop is not actually blocking.
     pub(super) const FOREVER_RECURSION_LIMIT: u32 = 32;

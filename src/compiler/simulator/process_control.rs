@@ -595,8 +595,8 @@ impl Simulator {
             let waiter = self.join_waiters.remove(i);
             // #1991 (§16.4.2): a parent resuming from a blocked
             // join is a same-time continuation of an activation that already
-            // ran in this slot — mark it exactly like the loop trampoline
-            // (`continue_stmts_or_trampoline`) so `run_scheduled_process`
+            // ran in this slot — mark it exactly like a requeued loop
+            // (`requeue_running_process`) so `run_scheduled_process`
             // does not flush the deferred reports it queued before blocking
             // (they must mature in this slot's Rejection region), and so a
             // live parent context takes the snapshot path.
@@ -951,8 +951,8 @@ impl Simulator {
             let waiter = self.join_waiters.remove(i);
             // #1991 (§16.4.2): a parent resuming from a blocked
             // join is a same-time continuation of an activation that already
-            // ran in this slot — mark it exactly like the loop trampoline
-            // (`continue_stmts_or_trampoline`) so `run_scheduled_process`
+            // ran in this slot — mark it exactly like a requeued loop
+            // (`requeue_running_process`) so `run_scheduled_process`
             // does not flush the deferred reports it queued before blocking
             // (they must mature in this slot's Rejection region), and so a
             // live parent context takes the snapshot path.

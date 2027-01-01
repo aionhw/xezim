@@ -434,9 +434,9 @@ struct SpecPropWidth {
 }
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
-/// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
-/// ~2800; 300 leaves a wide margin while keeping normal (shallow) loops on the
-/// fast recursive path.
+/// trampolining via `run_process_to_wait`. ~2.9KB/frame overflows an 8MB stack
+/// near ~2800; 300 leaves a wide margin while keeping normal (shallow) loops
+/// on the fast recursive path.
 const RPS_TRAMPOLINE_DEPTH: usize = 300;
 /// `edge_exec_writer` value for a position written by more than one
 /// process (or not yet written): the §9.2 rescan wakes every sensitive block.
@@ -2983,13 +2983,19 @@ pub struct Simulator {
     /// `(body address, frame generation)` of the synchronous loop body whose
     /// block scope `loop_scope_open` holds open across iterations.
     hoisted_scope: (usize, u64),
-    /// Pids whose continuation `continue_stmts_or_trampoline` rescheduled
-    /// with their context left live on the simulator.
+    /// Pids whose continuation `requeue_running_process` or a finished
+    /// `fork...join` rescheduled with a context left live on the simulator.
     trampolined_pids: HashSet<usize>,
+    /// The running process and the rest of it, put aside while its nested
+    /// `run_process_stmts` frames unwind: `run_process_to_wait` goes on with
+    /// it before anything else runs. `None` whenever the event loop runs, so
+    /// a checkpoint never sees it.
+    #[serde(skip)]
+    run_on: Option<(usize, ProcCont)>,
     /// §16.4.2: pids whose next `run_process_stmts_inner` entry continues the
-    /// running activation (`continue_stmts_or_trampoline`), not a resume
-    /// after a suspension: their pending deferred reports and procedural
-    /// assertion instances stay queued.
+    /// running activation (`requeue_running_process`, a finished
+    /// `fork...join`), not a resume after a suspension: their pending deferred
+    /// reports and procedural assertion instances stay queued.
     #[serde(skip)]
     cont_pids: HashSet<usize>,
     /// Pids parked on a delay (`#d`, `#0`, an intra-assignment delay), each

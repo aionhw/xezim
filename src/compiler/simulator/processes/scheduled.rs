@@ -348,8 +348,8 @@ impl Simulator {
         let trampolined = !self.trampolined_pids.is_empty() && self.trampolined_pids.remove(&pid);
         // §16.4.2: a process resuming after a suspension reaches a flush
         // point and drops its pending deferred reports and procedural
-        // assertion instances; a same-time trampoline entry of the running
-        // activation (`continue_stmts_or_trampoline`) does not.
+        // assertion instances; a same-time entry of the running activation
+        // (`requeue_running_process`, a finished `fork...join`) does not.
         if self.cont_pids.is_empty() || !self.cont_pids.remove(&pid) {
             let delay_resume = if self.delay_pids.is_empty() {
                 None
@@ -503,8 +503,8 @@ impl Simulator {
             Self::recycle_string(&mut self.hint_string_pool, mine);
             return;
         }
-        // A continuation that `continue_stmts_or_trampoline` rescheduled
-        // (its `run_process_stmts` recursion crossed `RPS_TRAMPOLINE_DEPTH`)
+        // A continuation that `requeue_running_process` rescheduled (a long
+        // loop that never waits) or that a finished `fork...join` woke,
         // with its working context still LIVE on the simulator and not parked
         // in `process_contexts`. Its `this`/frames must stay in place for the
         // body (e.g. a `foreach (m_fields[i])` on a UVM register that resolves
@@ -956,9 +956,9 @@ impl Simulator {
                 StatementKind::SeqBlock { stmts, .. } => stmts,
                 other => vec![Statement::new(other, ib.stmt.span)].into(),
             };
-            self.run_process_stmts(pid, &ProcCont::from_vec(stmts.into_vec()));
+            self.run_process_to_wait(pid, &ProcCont::from_vec(stmts.into_vec()));
         } else {
-            self.run_process_stmts(pid, stmts);
+            self.run_process_to_wait(pid, stmts);
         }
         // #35: the process just YIELDED (parked or finished) — the
         // cont-assign update events its writes scheduled become runnable

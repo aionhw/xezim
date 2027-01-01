@@ -503,6 +503,7 @@ mod lean_fsm_resume;
 mod compiled_stimulus_replay;
 mod explicit_zero_delay;
 mod delayed_targets;
+mod loops_run_on;
 mod zero_delay_loops;
 mod events_on_object_state;
 mod delayed_two_state;

@@ -6341,6 +6341,7 @@ impl Simulator {
             hoisted_scope: (0, 0),
             trampolined_pids: HashSet::default(),
             cont_pids: HashSet::default(),
+            run_on: None,
             delay_pids: HashMap::default(),
             delay_resumed: HashSet::default(),
             local_gen_stack: Vec::new(),
