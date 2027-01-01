@@ -5403,7 +5403,10 @@ impl Simulator {
                             // §11.5.1: an x/z index reads an all-x element,
                             // sized from the array's element width.
                             let Some(i) = self.eval_expr(index).to_index() else {
-                                if let Some(v) = self.coll_missing_elem_value(base.as_ref()) {
+                                // A qualified packed vector also reaches this fallback.
+                                if (self.array_bounds_opt(&base).is_some() || self.is_associative_array(&base))
+                                    && let Some(v) = self.coll_missing_elem_value(base.as_ref())
+                                {
                                     return v;
                                 }
                                 let ew = self.array_bounds_opt(base.as_ref())
@@ -5426,7 +5429,10 @@ impl Simulator {
                             // type's default (Table 7-1; the bit-select
                             // fallback below made it a 1-bit x that a
                             // store zero-extended).
-                            if let Some(v) = self.coll_missing_elem_value(base.as_ref()) {
+                            // A qualified packed vector also reaches this fallback.
+                            if (self.array_bounds_opt(&base).is_some() || self.is_associative_array(&base))
+                                && let Some(v) = self.coll_missing_elem_value(base.as_ref())
+                            {
                                 return v;
                             }
                             if let Some(ew) = self.array_bounds_opt(base.as_ref()).map(|a| a.2) {

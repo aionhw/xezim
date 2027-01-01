@@ -3690,9 +3690,7 @@ impl Simulator {
                     _ => Vec::new(),
                 };
                 for e in elems {
-                    if let Some(&net_type) = self.module.net_types.get(&vname) {
-                        self.seed_net_struct_leaves(&e, &su, net_type);
-                    } else {
+                    if !self.module.net_types.contains_key(&vname) {
                         self.zero_two_state_members(&e, &su);
                         // §7.2.2: each element starts with its members'
                         // declared defaults, as a scalar variable of the
@@ -3702,11 +3700,12 @@ impl Simulator {
                 }
                 continue;
             }
+            // §7.2.2: built-in net types ignore member initializers.
+            // Resolved nets already own the storage for pulls and drivers.
+            // A separate leaf would shadow the resolved value (§6.6.5).
             if let Some(&net_type) = self.module.net_types.get(&vname) {
-                // §7.2.2: member defaults are ignored for a net without a
-                // user-defined nettype; seed the net default instead. A
-                // packed struct net is one signal and needs no seeding.
-                if let DataType::Struct(su) = self.resolve_dt(&dt)
+                if !self.module.resolved_net_kinds.contains_key(&vname)
+                    && let DataType::Struct(su) = self.resolve_dt(&dt)
                     && Self::spreads_member_wise(&su)
                 {
                     self.seed_net_struct_leaves(&vname, &su, net_type);
