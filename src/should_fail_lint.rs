@@ -381,7 +381,8 @@ fn check_unit<'a>(
     check_udp_instance_delays(udp_names, u.items, errs);
     check_member_access_roots(u.items, errs);
     check_event_arguments(u.items, elab, errs);
-    check_subroutine_range_idents(u.items, is_top, pkg_names, elab, errs);
+    check_subroutine_range_idents(&classes, u.items, is_top, pkg_names, elab, errs);
+    check_module_method_specifiers(u.items, errs);
     check_param_override_idents(u.items, is_top, pkg_names, elab, errs);
     check_cont_assign_rhs_names(u.ports, u.items, is_top, pkg_names, elab, errs);
     check_nonansi_ports_declared(u.name, u.ports, u.items, errs);
@@ -4718,10 +4719,36 @@ fn check_param_value_refs(
     }
 }
 
+/// §8.20.5: a method override specifier (`:final`, `:extends`, `:initial`)
+/// may only modify a method inside a class. A module-level `function`/`task`
+/// carrying one is illegal.
+fn check_module_method_specifiers(items: &[ModuleItem], errs: &mut Vec<String>) {
+    for it in items {
+        let (name, spec) = match it {
+            ModuleItem::FunctionDeclaration(f) => (&f.name.name.name, f.specifier),
+            ModuleItem::TaskDeclaration(t) => (&t.name.name.name, t.specifier),
+            _ => continue,
+        };
+        if let Some(spec) = spec {
+            let label = match spec {
+                MethodSpecifier::Final => "final",
+                MethodSpecifier::Extends => "extends",
+                MethodSpecifier::Initial => "initial",
+                MethodSpecifier::FinalExtends => "final :extends",
+                MethodSpecifier::FinalInitial => "final :initial",
+            };
+            errs.push(format!(
+                "'{name}': method override specifier ':{label}' is only legal on a class method (IEEE 1800-2023 §8.20.5)"
+            ));
+        }
+    }
+}
+
 /// §13.3/§13.4: in the top module, an identifier in a function's return range
 /// or in a subroutine port range must be declared (`function [w-1:0] copy;`
 /// with no `w` anywhere).
 fn check_subroutine_range_idents(
+    classes: &HashMap<&str, &ClassDeclaration>,
     items: &[ModuleItem],
     is_top: bool,
     pkg_names: &HashSet<String>,
@@ -4731,7 +4758,15 @@ fn check_subroutine_range_idents(
     if !is_top {
         return;
     }
-    let check = |sub: &str, dts: Vec<&DataType>, body: &[Statement], errs: &mut Vec<String>| {
+    // Set of class-scope names, for an out-of-block method `C::f`: the
+    // owning class's parameters, typedefs and other members are in scope
+    // for its argument/return ranges (IEEE 1800-2023 §8.24).
+    let mut scope_names: HashSet<String> = HashSet::new();
+    let check = |sub: &str,
+                 dts: Vec<&DataType>,
+                 body: &[Statement],
+                 scope_names: &HashSet<String>,
+                 errs: &mut Vec<String>| {
         let mut locals = HashSet::new();
         for st in body {
             if let StatementKind::VarDecl { declarators, .. }
@@ -4745,7 +4780,10 @@ fn check_subroutine_range_idents(
             dim_idents(dt, &mut ids);
         }
         for id in ids {
-            if !locals.contains(id.as_str()) && !pkg_names.contains(&id) && !top_declares(&id, elab)
+            if !locals.contains(id.as_str())
+                && !scope_names.contains(&id)
+                && !pkg_names.contains(&id)
+                && !top_declares(&id, elab)
             {
                 errs.push(format!(
                     "'{sub}': range refers to undeclared identifier '{id}' (LRM 1800-2017 §13.4)"
@@ -4759,11 +4797,21 @@ fn check_subroutine_range_idents(
                 let dts = std::iter::once(&f.return_type)
                     .chain(f.ports.iter().map(|p| &p.data_type))
                     .collect();
-                check(&f.name.name.name, dts, &f.items, errs);
+                let owner = f.name.single_scope().map(|s| s.name.as_str());
+                scope_names.clear();
+                if let Some(cls) = owner.and_then(|o| classes.get(o)) {
+                    note_class_names(cls, &mut scope_names);
+                }
+                check(&f.name.name.name, dts, &f.items, &scope_names, errs);
             }
             ModuleItem::TaskDeclaration(t) => {
                 let dts = t.ports.iter().map(|p| &p.data_type).collect();
-                check(&t.name.name.name, dts, &t.items, errs);
+                let owner = t.name.single_scope().map(|s| s.name.as_str());
+                scope_names.clear();
+                if let Some(cls) = owner.and_then(|o| classes.get(o)) {
+                    note_class_names(cls, &mut scope_names);
+                }
+                check(&t.name.name.name, dts, &t.items, &scope_names, errs);
             }
             _ => {}
         }

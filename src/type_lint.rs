@@ -5259,6 +5259,18 @@ impl<'a> Ck<'a> {
     /// function names are skipped.
     fn first_nonconst(&self, e: &Expression) -> Option<(String, Span)> {
         let sub = |x: &Expression| self.first_nonconst(x);
+        let is_unscoped_member = match &e.kind {
+            ExprKind::MemberAccess(m) => !m.scoped,
+            ExprKind::Ident(h) => {
+                h.root.is_none() && h.path.len() >= 2 && h.path.iter().all(|s| !s.scoped)
+            }
+            _ => false,
+        };
+        if is_unscoped_member
+            && let Some((_, member, span)) = self.handle_member_of(e)
+        {
+            return Some((member.to_string(), span));
+        }
         match &e.kind {
             ExprKind::Ident(h) => {
                 if h.root.is_some() || h.path.len() != 1 {
@@ -6722,6 +6734,7 @@ impl<'a> Ck<'a> {
                     Some(Lifetime::Static) => false,
                     None => self.auto_ctx,
                 };
+                self.check_var_decl_scope_prefix(data_type);
                 let t = self.resolve(data_type);
                 for d in declarators {
                     self.check_const_dims(&d.name.name, data_type, &d.dimensions);
@@ -6866,6 +6879,39 @@ impl<'a> Ck<'a> {
         self.auto_ctx = saved_auto;
     }
 
+    /// §8.23 / §8.26.4: a `::` scope prefix in a variable declaration may
+    /// only name a package, a real class, or a typedef of a real class (not an
+    /// interface-based typedef, non-class typedef, or type parameter).
+    fn check_var_decl_scope_prefix(&mut self, dt: &DataType) {
+        let DataType::TypeReference { name, span, .. } = dt else {
+            return;
+        };
+        let Some(first) = name.scopes.first() else {
+            return;
+        };
+        let head = first.name.name.as_str();
+        if head == "std"
+            || head == "$unit"
+            || self.env.packages.contains_key(head)
+            || self.class(head).is_some()
+        {
+            return;
+        }
+        let is_non_class_typedef = self
+            .lookup_type(head)
+            .is_some_and(|ty| !matches!(ty, Ty::Class(_)));
+        let is_type_param = self.enclosing_type_param(head);
+        if (is_non_class_typedef || is_type_param) && self.seen.insert(span.start as usize) {
+            self.report(
+                *span,
+                format!(
+                    "class scope resolution '::' cannot be applied to '{head}' \
+                     in a variable declaration (IEEE 1800-2023 §8.23)"
+                ),
+            );
+        }
+    }
+
     fn walk_class(&mut self, c: &ClassDeclaration) {
         self.push();
         self.top().generic = !c.params.is_empty();
@@ -6919,6 +6965,7 @@ impl<'a> Ck<'a> {
         for it in &c.items {
             match it {
                 ClassItem::Property(p) => {
+                    self.check_var_decl_scope_prefix(&p.data_type);
                     let t = self.resolve(&p.data_type);
                     for d in &p.declarators {
                         self.check_const_dims(&d.name.name, &p.data_type, &d.dimensions);
@@ -6945,6 +6992,7 @@ impl<'a> Ck<'a> {
         for it in items {
             match it {
                 ModuleItem::DataDeclaration(d) => {
+                    self.check_var_decl_scope_prefix(&d.data_type);
                     let t = self.resolve(&d.data_type);
                     for dc in &d.declarators {
                         self.check_const_dims(&dc.name.name, &d.data_type, &dc.dimensions);
