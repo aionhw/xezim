@@ -1016,6 +1016,7 @@ pub enum VifAccess {
     Store(RegId, Option<(u32, u32)>),
     Signal,
     Packed(u32, u32),
+    Clocking(String),
     Memory(RegId),
     Function,
 }

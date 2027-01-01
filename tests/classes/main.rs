@@ -1048,6 +1048,7 @@ mod declaration_and_selects;
 mod spec_width_by_value;
 mod module_class_compiled_and_shadowing;
 mod vpi_class_defn;
+mod compiled_vif_clocking_input;
 
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;

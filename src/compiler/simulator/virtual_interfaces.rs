@@ -6301,8 +6301,17 @@ impl Simulator {
         {
             *id
         } else {
-            let name = format!("{bound}.{}", read.leaf);
-            let id = *self.signal_name_to_id.get(name.as_str())?;
+            let id = match &read.access {
+                VifAccess::Clocking(sig) => {
+                    let cb = format!("{bound}.{}", read.leaf);
+                    let mirror = Self::clocking_mirror_name(&self.module, &cb, sig);
+                    *self.signal_name_to_id.get(mirror.as_str())?
+                }
+                _ => {
+                    let name = format!("{bound}.{}", read.leaf);
+                    *self.signal_name_to_id.get(name.as_str())?
+                }
+            };
             read.cached.get_or_init(|| (bound.to_string(), id));
             id
         };

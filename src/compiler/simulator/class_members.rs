@@ -1789,18 +1789,21 @@ impl Simulator {
         class_name: &str,
         member: &str,
     ) -> Option<Option<String>> {
+        let cid = self.exact_class_meta_id(class_name)?;
         {
             let b = self.class_coll_index.borrow();
-            if let Some(idx) = b.get(class_name) {
+            if let Some(Some(idx)) = b.get(cid as usize) {
                 return idx.get(member).cloned();
             }
         }
-        self.build_class_coll_index(class_name);
+        self.build_class_coll_index_id(class_name, cid);
         let b = self.class_coll_index.borrow();
-        b.get(class_name).and_then(|idx| idx.get(member).cloned())
+        b.get(cid as usize)
+            .and_then(|opt| opt.as_ref())
+            .and_then(|idx| idx.get(member).cloned())
     }
 
-    pub(super) fn build_class_coll_index(&self, class_name: &str) {
+    pub(super) fn build_class_coll_index_id(&self, class_name: &str, cid: u32) {
         let mut map: HashMap<String, Option<String>> = HashMap::default();
         // §8.14: a nearer declaration of any kind hides a base collection.
         let mut hidden: HashSet<&str> = HashSet::default();
@@ -1829,9 +1832,12 @@ impl Simulator {
             hidden.extend(cd.properties.keys().map(String::as_str));
             cur = cd.extends.as_deref();
         }
-        self.class_coll_index
-            .borrow_mut()
-            .insert(class_name.to_string(), map);
+        let mut cache = self.class_coll_index.borrow_mut();
+        let idx = cid as usize;
+        if cache.len() <= idx {
+            cache.resize_with(idx + 1, || None);
+        }
+        cache[idx] = Some(map);
     }
 
     /// The class-only part of `instance_assoc_member` for `name` inside a
@@ -1851,13 +1857,15 @@ impl Simulator {
                 break;
             };
             unbound = self.prop_bound_collection_in(None, cn, name);
-            if let Some(raw) = self
-                .prop_raw_ty_cache
-                .borrow()
-                .get(cn)
-                .and_then(|m| m.get(name))
-                .cloned()
-                .flatten()
+            if let Some(cid) = self.exact_class_meta_id(cn)
+                && let Some(raw) = self
+                    .prop_raw_ty_cache
+                    .borrow()
+                    .get(cid as usize)
+                    .and_then(|o| o.as_ref())
+                    .and_then(|m| m.get(name))
+                    .cloned()
+                    .flatten()
             {
                 if !raws.contains(&raw) {
                     raws.push(raw);
@@ -1898,12 +1906,20 @@ impl Simulator {
         class_name: &str,
         member: &str,
     ) -> bool {
+        let Some(cid) = self.exact_class_meta_id(class_name) else {
+            return false;
+        };
+        let cid_idx = cid as usize;
         // Hit path without allocations: the cached raw type and the
         // instance's binding are borrowed, and the dimension verdict is
         // read by `&str`.
         {
             let cache = self.prop_raw_ty_cache.borrow();
-            if let Some(hit) = cache.get(class_name).and_then(|m| m.get(member)) {
+            if let Some(hit) = cache
+                .get(cid_idx)
+                .and_then(|o| o.as_ref())
+                .and_then(|m| m.get(member))
+            {
                 let Some(raw) = hit.as_deref() else {
                     return false;
                 };
@@ -1920,7 +1936,8 @@ impl Simulator {
             let hit = self
                 .prop_raw_ty_cache
                 .borrow()
-                .get(class_name)
+                .get(cid_idx)
+                .and_then(|o| o.as_ref())
                 .and_then(|m| m.get(member))
                 .cloned();
             if let Some(hit) = hit {
@@ -1939,10 +1956,12 @@ impl Simulator {
                         None => break None,
                     }
                 };
-                self.prop_raw_ty_cache
-                    .borrow_mut()
-                    .entry(class_name.to_string())
-                    .or_default()
+                let mut cache = self.prop_raw_ty_cache.borrow_mut();
+                if cache.len() <= cid_idx {
+                    cache.resize_with(cid_idx + 1, || None);
+                }
+                cache[cid_idx]
+                    .get_or_insert_with(HashMap::default)
                     .insert(member.to_string(), computed.clone());
                 computed
             }
@@ -6480,21 +6499,22 @@ impl Simulator {
 
     /// Is `name` a static method of `class_name` or any ancestor?
     pub(super) fn is_static_method(&self, class_name: &str, name: &str) -> bool {
-        if let Some(cached) = self
-            .is_static_method_memo
-            .borrow()
-            .get(class_name)
-            .and_then(|methods| methods.get(name))
+        let Some(cid) = self.exact_class_meta_id(class_name) else {
+            return false;
+        };
+        let slot = self.intern_method_slot(name);
+        if let Some(mslot) = slot
+            && let Some(&cached) = self.is_static_method_memo.borrow().get(&(cid, mslot))
         {
-            return *cached;
+            return cached;
         }
         // Whole-chain static-name set (frozen): a miss answers definitively.
         if !self.class_member_names().static_methods.contains(name) {
-            self.is_static_method_memo
-                .borrow_mut()
-                .entry(class_name.to_string())
-                .or_default()
-                .insert(name.to_string(), false);
+            if let Some(mslot) = slot {
+                self.is_static_method_memo
+                    .borrow_mut()
+                    .insert((cid, mslot), false);
+            }
             return false;
         }
         let mut cur: Option<&str> = Some(class_name);
@@ -6510,11 +6530,11 @@ impl Simulator {
                 break;
             }
         }
-        self.is_static_method_memo
-            .borrow_mut()
-            .entry(class_name.to_string())
-            .or_default()
-            .insert(name.to_string(), found);
+        if let Some(mslot) = slot {
+            self.is_static_method_memo
+                .borrow_mut()
+                .insert((cid, mslot), found);
+        }
         found
     }
 

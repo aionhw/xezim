@@ -53,6 +53,7 @@ pub(super) struct ClassMetaTable {
     pub(super) origins_pool: Vec<u32>,
     pub(super) canon_to_id: HashMap<String, u32>,
     pub(super) alias_to_id: HashMap<String, Option<u32>>,
+    pub(super) exact_to_id: HashMap<String, u32>,
     pub(super) type_gen: u64,
 }
 
@@ -135,6 +136,26 @@ impl Simulator {
             tbl.alias_to_id.insert(name.to_string(), ans);
         }
         ans
+    }
+
+    /// Resolve an exact `self.module.classes` key to a dense `u32` ID
+    /// without unrolling typedefs, stripping `#(...)`, or collapsing
+    /// package/outer-class aliases onto `cd.name`.
+    #[inline]
+    pub(super) fn exact_class_meta_id(&self, class_name: &str) -> Option<u32> {
+        if let Some(&id) = self.class_meta.borrow().exact_to_id.get(class_name) {
+            return Some(id);
+        }
+        if !self.module.classes.contains_key(class_name) {
+            return None;
+        }
+        let mut tbl = self.class_meta.borrow_mut();
+        if let Some(&id) = tbl.exact_to_id.get(class_name) {
+            return Some(id);
+        }
+        let id = tbl.exact_to_id.len() as u32;
+        tbl.exact_to_id.insert(class_name.to_string(), id);
+        Some(id)
     }
 
     fn canonical_class_entry<'a>(
