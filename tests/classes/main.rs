@@ -832,6 +832,7 @@ mod wp4_type_op_static_ctor;
 mod wp5_bits_spec_extends;
 mod wp6_null_cast_reference_alignment;
 mod wp7_method_scope_scrub_formal;
+mod wp8_prop_sizing_stream_array;
 
 mod blocking_task_super_nested_module;
 

@@ -2355,6 +2355,18 @@ impl Simulator {
                     } else { full };
                     &fitted
                 } else { val };
+                let fitted_range;
+                let val = if !elem_scaled && physical.is_none() {
+                    let sel_w = (msb_i - src_base + 1).max(0) as u32;
+                    if sel_w > 0 && (val.width != sel_w || val.is_fill) {
+                        fitted_range = val.resize_for_assign(sel_w);
+                        &fitted_range
+                    } else {
+                        val
+                    }
+                } else {
+                    val
+                };
                 // Fall-through for LHS range-select on storage NOT backed by
                 // signal_table — local-stack vars (`logic [3:0] r; r[3:0] = ...`
                 // inside an initial/task), this.<prop> instance fields, and

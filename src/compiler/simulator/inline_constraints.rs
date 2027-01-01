@@ -439,11 +439,10 @@ impl Simulator {
             })?;
         match sel {
             Sel::All => {
-                if !self.module.dynamic_arrays.contains(&name)
-                    && !self.module.queue_vars.contains(&name)
-                    && !self.module.associative_arrays.contains_key(&name)
+                if !self.has_dynamic_array(&name)
+                    && !self.is_associative_array(&name)
                     && !self.has_array_2d_or_nd(&name)
-                    && let Some(&(alo, ahi, ew)) = self.module.arrays.get(&name)
+                    && let Some((alo, ahi, ew)) = self.array_bounds_opt(&name)
                 {
                     let ew = ew.max(1);
                     let (lo, hi) = (alo.min(ahi), alo.max(ahi));
@@ -512,9 +511,7 @@ impl Simulator {
                     }
                     return Some(Value::concat_refs(vals.iter()));
                 }
-                if self.module.dynamic_arrays.contains(&name)
-                    && !self.has_array_2d_or_nd(&name)
-                {
+                if self.has_dynamic_array(&name) && !self.has_array_2d_or_nd(&name) {
                     let len = self.get_queue_size(&name) as usize;
                     let mut buf = String::with_capacity(name.len() + 16);
                     {
