@@ -3111,6 +3111,46 @@ impl Simulator {
         if self.clocking_meta.contains_key(&raw) {
             return Some(raw);
         }
+        // §14.11/§14.12: elaboration stamps a cycle-delay marker with the
+        // scope it was written in (`g.__xz_default_clocking` for a `##N`
+        // inside a named block `g`), so each scope resolves against its own
+        // default clocking. Only the marker suffixes are recognised here;
+        // the enclosing block's prefix is arbitrary (`g`, `top.u.m.g`, a
+        // generate label). A scope that declares its own `default clocking`
+        // gets a `{scope}.__xz_default_clocking` alias in `clocking_meta`,
+        // so match the marker's scope (walking up through enclosing scopes)
+        // to the innermost such alias first; otherwise sync to THIS module's
+        // default clocking block (`default_clocking_cb`). Resolving the
+        // scoped marker to a signal literally named `g.__xz_default_clocking`
+        // (nonexistent) left the wait rejecting at t=0 — an `##N` in a named
+        // block never advanced. Markers are never combined with other
+        // segments, so the suffix test on the joined path is exact.
+        if raw.ends_with(".__xz_default_clocking")
+            || raw.ends_with(".__xz_default_clocking0")
+        {
+            let marker = if raw.ends_with(".__xz_default_clocking0") {
+                "__xz_default_clocking0"
+            } else {
+                "__xz_default_clocking"
+            };
+            // §14.12: scan the marker's own scope outward for a scope-scoped
+            // default alias (`g.__xz_default_clocking`), matching how a bare
+            // `g.cb` resolves through its instance; if none, use the module's
+            // default clocking block.
+            let scope = raw.strip_suffix(&format!(".{marker}")).unwrap_or("");
+            let mut cur = scope;
+            loop {
+                let cand = format!("{cur}.{marker}");
+                if self.clocking_meta.contains_key(&cand) {
+                    return Some(cand);
+                }
+                cur = match cur.rsplit_once('.') {
+                    Some((parent, _)) => parent,
+                    None => break,
+                };
+            }
+            return self.default_clocking_cb.clone();
+        }
         // §14.3: a clocking block declared in a module or interface INSTANCE
         // is registered under its instance path (`m.cb`). A bare `@(cb)` in
         // that instance's own task or process resolves through the executing

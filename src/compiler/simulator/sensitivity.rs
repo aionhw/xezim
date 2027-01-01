@@ -7296,6 +7296,8 @@ impl Simulator {
             EventControl::Identifier(id) => {
                 id.name == "__xz_default_clocking"
                     || id.name == "__xz_default_clocking0"
+                    || id.name.ends_with(".__xz_default_clocking")
+                    || id.name.ends_with(".__xz_default_clocking0")
                     || self.clocking_meta.contains_key(&id.name)
             }
             // The bare `@cb` form (a HierIdentifier) is a clocking event too,
