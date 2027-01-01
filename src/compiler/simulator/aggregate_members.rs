@@ -4151,14 +4151,16 @@ impl Simulator {
             if k + 1 >= pending.len() {
                 break; // nothing may hang below the base
             }
-            let mut bh = h.clone();
-            bh.path.truncate(k + 1);
-            if let Some(seg) = bh.path.last_mut() {
-                seg.selects.clear();
-            }
-            bh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
-            bh.cached_resolved_name = crate::ast::cache::NameCache::new();
-            let base = Expression::new(ExprKind::Ident(Box::new(*bh)), cur.span);
+            let bh = Self::member_prefix_hier(
+                h,
+                k,
+                |idx| match pending.get(idx) {
+                    Some(PendingSel::Member(m)) => Some((*m).to_string()),
+                    _ => None,
+                },
+                cur.span,
+            );
+            let base = Expression::new(ExprKind::Ident(Box::new(bh)), cur.span);
             let Some((handle, prop)) = self.class_prop_receiver(&base) else {
                 continue;
             };
@@ -4174,6 +4176,37 @@ impl Simulator {
         // nothing) and walk.
         let steps = self.pending_select_steps(&pending)?;
         self.class_member_select_split(h, cur.span, &steps)
+    }
+
+    /// Build a hierarchical prefix identifier up to segment `k` (inclusive),
+    /// appending any trailing `MemberAccess` segments that were peeled into
+    /// `pending`/`steps` beyond `h.path.len()`.
+    fn member_prefix_hier(
+        h: &crate::ast::expr::HierarchicalIdentifier,
+        k: usize,
+        member_name_at: impl Fn(usize) -> Option<String>,
+        span: crate::ast::Span,
+    ) -> crate::ast::expr::HierarchicalIdentifier {
+        let mut bh = h.clone();
+        if k < bh.path.len() {
+            bh.path.truncate(k + 1);
+            if let Some(seg) = bh.path.last_mut() {
+                seg.selects.clear();
+            }
+        } else {
+            for idx in bh.path.len()..=k {
+                if let Some(name) = member_name_at(idx) {
+                    bh.path.push(crate::ast::expr::HierPathSegment {
+                        name: crate::ast::Identifier { name, span },
+                        selects: Vec::new(),
+                        scoped: false,
+                    });
+                }
+            }
+        }
+        bh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+        bh.cached_resolved_name = crate::ast::cache::NameCache::new();
+        bh
     }
 
     /// The root-first `pending` steps with every select evaluated (§11.5.1:
@@ -4232,13 +4265,15 @@ impl Simulator {
             if k + 1 >= steps.len() {
                 break; // nothing may hang below the base
             }
-            let mut bh = h.clone();
-            bh.path.truncate(k + 1);
-            if let Some(seg) = bh.path.last_mut() {
-                seg.selects.clear();
-            }
-            bh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
-            bh.cached_resolved_name = crate::ast::cache::NameCache::new();
+            let bh = Self::member_prefix_hier(
+                h,
+                k,
+                |idx| match steps.get(idx) {
+                    Some(MemberSel::Member(m)) => Some(m.clone()),
+                    _ => None,
+                },
+                span,
+            );
             let base = Expression::new(ExprKind::Ident(Box::new(bh)), span);
             let Some((handle, prop)) = self.class_prop_receiver(&base) else {
                 continue;
@@ -8160,7 +8195,7 @@ impl Simulator {
                     return false;
                 }
                 let fitted;
-                let val = if val.width < *w {
+                let val = if val.width != *w || val.is_fill {
                     fitted = val.resize_for_assign(*w);
                     &fitted
                 } else {

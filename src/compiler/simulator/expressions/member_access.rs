@@ -46,16 +46,66 @@ impl Simulator {
     /// Unknown, an unsigned sibling (`p.s + 1 < l.s + b.u`) did not make the
     /// relation unsigned, and the signed side was sign-extended (§11.8.2).
     pub(super) fn member_signed_hint(&mut self, expr: &Expression) -> Option<bool> {
-        if let Some(ClassAggRef::Packed { signed, .. }) = self.class_agg_member(expr) {
-            return Some(signed);
+        match self.class_agg_member(expr) {
+            Some(ClassAggRef::Packed { signed, .. }) => return Some(signed),
+            Some(ClassAggRef::Unpacked { handle, key, .. }) => {
+                if let Some(v) = self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_ref())
+                    .and_then(|i| i.get_unslotted_prop(&key))
+                {
+                    return (!v.is_real).then_some(v.is_signed);
+                }
+            }
+            _ => {}
         }
-        let ExprKind::Ident(h) = &expr.kind else {
-            return None;
+        // §11.8.1: a class property (`o.u`, `this.u`) or nested member of one
+        // carries its declared integral signedness so unsigned properties make
+        // enclosing conditional/arithmetic expressions unsigned.
+        if !self.module.classes.is_empty()
+            && let Some((base, field)) = Self::split_trailing_member(expr)
+            && let Some(class) = self.declared_receiver_class(&base)
+        {
+            let base_cls = class.split('#').next().unwrap_or(&class).trim();
+            if let Some((_, cd)) = self.prop_owners(base_cls).get(&field)
+                && !cd.array_properties.contains_key(&field)
+                && !cd.array_nd_properties.contains_key(&field)
+                && !cd.queue_properties.contains_key(&field)
+                && !cd.assoc_properties.contains_key(&field)
+                && !cd.string_properties.contains(&field)
+                && let Some(sig) = cd.properties.get(&field)
+                && !sig.is_real
+            {
+                if let Some(dt) = self.class_prop_decl_type(cd, &field) {
+                    let resolved = Self::resolve_type_ref(dt, &self.module.typedef_types);
+                    let is_integral = matches!(
+                        resolved,
+                        DataType::IntegerAtom { .. }
+                            | DataType::IntegerVector { .. }
+                            | DataType::Implicit { .. }
+                            | DataType::Enum(_)
+                    ) || matches!(resolved, DataType::Struct(su) if su.packed);
+                    if is_integral {
+                        return Some(super::elaborate::is_type_signed_resolved(
+                            dt,
+                            &self.module.typedef_types,
+                        ));
+                    }
+                }
+            }
+        }
+        // §7.2.1: a packed-struct member in either Ident or MemberAccess form.
+        // Type probes must never execute side-effecting index expressions.
+        let name = match &expr.kind {
+            ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
+                self.resolve_hier_name(h).into_owned()
+            }
+            ExprKind::MemberAccess(_) if Self::cond_expr_is_effect_free(expr, false) => {
+                self.flat_member_name(expr)?
+            }
+            _ => return None,
         };
-        if h.path.iter().any(|s| !s.selects.is_empty()) {
-            return None;
-        }
-        let name = self.resolve_hier_name(h).into_owned();
         let (base, ..) = self.packed_leaf_of_hier(&name)?;
         let field = name.strip_prefix(&base)?.strip_prefix('.')?;
         Some(self.struct_member_signed(&base, field))

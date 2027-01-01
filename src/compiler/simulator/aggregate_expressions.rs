@@ -680,7 +680,7 @@ impl Simulator {
         if lsb + out_w as u64 > elem.width as u64 {
             return None;
         }
-        let piece = val.resize(out_w);
+        let piece = val.resize_for_assign(out_w);
         let mut nv = elem.clone();
         for i in 0..(out_w as usize) {
             nv.set_bit(lsb as usize + i, piece.get_bit(i));
@@ -2033,9 +2033,42 @@ impl Simulator {
             .as_ref()?
             .class_name
             .to_string();
-        let layout = self.class_elem_layout(&cn, Some(handle), None, &prop)?;
         let unpacked_dims = self.class_store_dims(&store_name, &cn, &prop)?;
-        self.class_elem_access(store_name, unpacked_dims, &layout, below)
+        if let Some(layout) = self.class_elem_layout(&cn, Some(handle), None, &prop) {
+            return self.class_elem_access(store_name, unpacked_dims, &layout, below);
+        }
+        // §7.2, §7.5, §7.10: a class queue, dynamic array, associative array,
+        // or fixed array whose element is an unpacked struct (`item_t q[$]`
+        // with `hdr_t hdr`) keeps packed-struct fields below each element's
+        // leaf signal (`<h>#q[i].hdr.len`). Only enter when there is at least
+        // one packed member/select below the struct member (`below > unpacked + 1`).
+        let unpacked = unpacked_dims.len();
+        if below > unpacked + 1
+            && (self.has_dynamic_array(&store_name) || self.is_associative_array(&store_name))
+            && let Some(su) = self.collection_elem_struct(handle, &prop)
+            && Self::spreads_member_wise(&su)
+        {
+            return Some(DeclaredPackedAccess {
+                storage: store_name,
+                params: None,
+                is_signed: false,
+                static_target: None,
+                assoc_target: None,
+                assoc_struct_owner: None,
+                unpacked_dims,
+                unpacked_struct: Some(su.clone()),
+                offset: 0,
+                width: 0,
+                elem_width: 0,
+                dimensions: Vec::new(),
+                element_type: std::rc::Rc::new(DataType::Struct(su)),
+                unpacked,
+                invalid: false,
+                from_unpacked: true,
+                has_packed_or_member: false,
+            });
+        }
+        None
     }
 
     /// The access of the unindexed collection `storage` of `layout` elements.
@@ -3203,9 +3236,16 @@ impl Simulator {
                         for d in &m.declarators {
                             if d.name.name == member.name {
                                 // Whole members of fixed or sequential struct
-                                // elements retain their own port and net storage.
+                                // elements (and class collection elements)
+                                // retain their own port and net storage.
                                 // Only descend into their layout for a further select.
-                                if below == 0 && access.assoc_struct_owner.is_none() {
+                                if below == 0
+                                    && (access.assoc_struct_owner.is_none()
+                                        || access.storage.contains('#'))
+                                {
+                                    return None;
+                                }
+                                if !d.dimensions.is_empty() && access.storage.contains('#') {
                                     return None;
                                 }
                                 // Typedef-owned unpacked bounds are resolved by

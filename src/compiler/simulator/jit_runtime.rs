@@ -1426,11 +1426,17 @@ impl Simulator {
             let type_name = cd.properties.get(&name).and_then(|s| s.type_name.clone());
             let whole_w = cd.properties.get(&name).map(|s| s.value.width());
             if last {
-                return if seg.selects.is_empty() && !indexed_last {
-                    whole_w.filter(|w| *w > 0)
-                } else {
-                    elem_w.filter(|w| *w > 0)
-                };
+                if seg.selects.is_empty() && !indexed_last {
+                    if let Some(&(lo, hi, w)) = cd.array_properties.get(&name)
+                        && !cd.queue_properties.contains_key(&name)
+                        && !cd.assoc_properties.contains_key(&name)
+                    {
+                        let count = (hi - lo).unsigned_abs() as u32 + 1;
+                        return w.checked_mul(count).filter(|&tw| tw > 0);
+                    }
+                    return whole_w.filter(|w| *w > 0);
+                }
+                return elem_w.filter(|w| *w > 0);
             }
             if !seg.selects.is_empty() {
                 return None;

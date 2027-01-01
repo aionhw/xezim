@@ -2609,13 +2609,14 @@ impl Simulator {
         !self.is_associative_array(&name) && !self.root_coll_shape(&name).is_some()
     }
 
-    /// `(declared store name, element width)` for a bare queue/dynamic-array
-    /// stream target, or `None`.
-    fn stream_queue_info(&mut self, e: &Expression) -> Option<(String, u32)> {
+    pub(super) fn stream_array_store_name(&mut self, e: &Expression) -> Option<String> {
         let e = match &e.kind {
             ExprKind::Paren(i) => i.as_ref(),
             _ => e,
         };
+        if let Some(name) = self.array_operand_name(e) {
+            return Some(name);
+        }
         let ExprKind::Ident(h) = &e.kind else {
             return None;
         };
@@ -2623,6 +2624,16 @@ impl Simulator {
             return None;
         }
         let name = self.resolve_hier_name(h);
+        (self.has_array_entry(&*name)
+            || self.has_dynamic_array(&*name)
+            || self.has_array_2d_or_nd(&*name))
+        .then(|| name.into_owned())
+    }
+
+    /// `(declared store name, element width)` for a bare queue/dynamic-array
+    /// stream target, or `None`.
+    fn stream_queue_info(&mut self, e: &Expression) -> Option<(String, u32)> {
+        let name = self.stream_array_store_name(e)?;
         if !self.has_dynamic_array(&name) && !self.has_array_entry(&name) {
             return None;
         }
@@ -2631,7 +2642,7 @@ impl Simulator {
             .map(|t| t.2)
             .unwrap_or(8)
             .max(1);
-        Some((name.to_string(), ew))
+        Some((name, ew))
     }
 
     /// Whether a stream LHS target is a resizable (flexible) collection:
@@ -2649,8 +2660,9 @@ impl Simulator {
         // A bare queue/dynamic-array target is flexible, but a FIXED 1-D
         // array is not (mirrors the `r2` predicate in the fixed-total width
         // check below).
-        !matches!(&e.kind, ExprKind::Ident(h)
-            if self.is_fixed_1d_array(&self.resolve_hier_name(h)))
+        !self
+            .stream_array_store_name(e)
+            .is_some_and(|n| self.is_fixed_1d_array(&n))
     }
 
     /// §11.4.14.3: the total fixed width of the targets AFTER index `i` in
@@ -2674,8 +2686,7 @@ impl Simulator {
     /// §11.4.14.3 fixed-total width check so a fixed-array target is sized
     /// exactly, not `infer_lhs_width`'s raw signal-table estimate.
     pub(super) fn stream_target_width_bits(&mut self, e: &Expression) -> u32 {
-        if let ExprKind::Ident(h) = &e.kind {
-            let n = self.resolve_hier_name(h);
+        if let Some(n) = self.stream_array_store_name(e) {
             if self.is_fixed_1d_array(&n)
                 && let Some((lo, hi, ew)) = self.array_bounds_opt(&n)
             {
@@ -5164,8 +5175,7 @@ impl Simulator {
                     return;
                 }
             }
-            if let ExprKind::Ident(lh) = &lvalue.kind {
-                let lname = self.resolve_hier_name(lh).to_string();
+            if let Some(lname) = self.stream_array_store_name(lvalue) {
                 // §11.4.14.3: a FIXED-size target fills its elements in
                 // stream order (leftmost element first: a descending `[2:0]`
                 // array from index 2, a 2-D array row by row); elements the
@@ -5333,18 +5343,17 @@ impl Simulator {
                 let r1 = self.dyn_stream_operand(e).is_some();
                 // A bare queue/dynamic-array target is flexible, but a FIXED
                 // 1-D array is not (its width must be matched exactly).
-                let queue_is_fixed = matches!(&e.kind, ExprKind::Ident(h)
-                    if self.is_fixed_1d_array(&self.resolve_hier_name(h)));
+                let store = self.stream_array_store_name(e);
+                let queue_is_fixed = store
+                    .as_deref()
+                    .is_some_and(|n| self.is_fixed_1d_array(n));
                 let r2 = self.is_plain_stream_queue(e) && !queue_is_fixed;
                 let r3 = is_last
-                    && matches!(&e.kind, ExprKind::Ident(h)
-                        if {
-                            let n = self.resolve_hier_name(h);
-                            self.has_dynamic_array(&*n)
-                                || self.has_array_2d_or_nd(&*n)
-                                || (self.has_array_entry(&*n)
-                                    && !self.is_fixed_1d_array(&*n))
-                        });
+                    && store.as_deref().is_some_and(|n| {
+                        self.has_dynamic_array(n)
+                            || self.has_array_2d_or_nd(n)
+                            || (self.has_array_entry(n) && !self.is_fixed_1d_array(n))
+                    });
                 let r = r1 || r2 || r3;
                 r
             });
@@ -5376,25 +5385,23 @@ impl Simulator {
             let mut dyn_last_elem_w: u32 = 8;
             for (i, e) in exprs.iter().enumerate() {
                 let is_last = i == exprs.len() - 1;
-                if is_last && self.dyn_stream_operand(e).is_none() {
-                    if let ExprKind::Ident(h) = &e.kind {
-                        let n = self.resolve_hier_name(h);
-                        if self.has_dynamic_array(&*n)
-                            || self.has_array_entry(&*n)
-                            || self.has_array_2d_or_nd(&*n)
-                        {
-                            let ew = match self.stream_elem_order(&n) {
-                                Some((_, ew)) if !self.has_dynamic_array(&*n) => ew,
-                                _ => self
-                                    .lookup_signal_width(&format!("{}[0]", n))
-                                    .unwrap_or_else(|| {
-                                        self.array_bounds_opt(&*n).map(|t| t.2).unwrap_or(8)
-                                    }),
-                            };
-                            dyn_last = Some(n.to_string());
-                            dyn_last_elem_w = ew;
-                        }
-                    }
+                if is_last
+                    && self.dyn_stream_operand(e).is_none()
+                    && let Some(n) = self.stream_array_store_name(e)
+                    && (self.has_dynamic_array(&n)
+                        || self.has_array_entry(&n)
+                        || self.has_array_2d_or_nd(&n))
+                {
+                    let ew = match self.stream_elem_order(&n) {
+                        Some((_, ew)) if !self.has_dynamic_array(&n) => ew,
+                        _ => self
+                            .lookup_signal_width(&format!("{}[0]", n))
+                            .unwrap_or_else(|| {
+                                self.array_bounds_opt(&n).map(|t| t.2).unwrap_or(8)
+                            }),
+                    };
+                    dyn_last = Some(n);
+                    dyn_last_elem_w = ew;
                 }
             }
             let mut msb = total; // bit position just above the MSB

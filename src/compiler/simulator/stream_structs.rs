@@ -309,8 +309,9 @@ impl Simulator {
     fn fixed_stream_bits(&mut self, e: &Expression) -> usize {
         let Some(s) = self.struct_stream(e) else {
             if self.dyn_stream_operand(e).is_some() || self.is_plain_stream_queue(e) {
-                let fixed = matches!(&e.kind, ExprKind::Ident(h)
-                    if self.is_fixed_1d_array(&self.resolve_hier_name(h)));
+                let fixed = self
+                    .stream_array_store_name(e)
+                    .is_some_and(|n| self.is_fixed_1d_array(&n));
                 if !fixed {
                     return 0;
                 }
