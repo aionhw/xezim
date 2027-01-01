@@ -830,6 +830,7 @@ mod waiting_vif_formal_name_reuse_1478;
 mod wp3_rng_vif;
 mod wp4_type_op_static_ctor;
 mod wp5_bits_spec_extends;
+mod wp6_null_cast_reference_alignment;
 
 mod blocking_task_super_nested_module;
 
