@@ -633,10 +633,10 @@ impl Simulator {
         }
         self.local_meta_reapplies += 1;
         let claims = std::mem::take(&mut self.local_meta_claims);
-        for (i, c) in claims.iter().enumerate().rev() {
-            if !self.local_meta_cache.contains_key(&c.name)
-                || claims[i + 1..].iter().any(|d| d.name == c.name)
-            {
+        // The names a later claim decided.
+        let mut decided: HashSet<&str> = HashSet::default();
+        for c in claims.iter().rev() {
+            if !self.local_meta_cache.contains_key(&c.name) || !decided.insert(&c.name) {
                 continue;
             }
             self.install_local_meta(&c.name, c.origin);

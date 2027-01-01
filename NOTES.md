@@ -8,6 +8,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Performance** — Returning from a subroutine whose caller has many locals
+  that share names with other declarations takes time in proportion to their
+  number, not its square, and a design without classes no longer looks for
+  the class of each member select's receiver (§6.21, §13.3.1, §8.14).
+
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).
