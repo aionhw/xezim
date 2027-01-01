@@ -7,23 +7,20 @@
 // declared with it has to be given real storage from the net type alone.
 // Declared as a plain net it lands as a bit vector and every value is
 // rounded on write -- 2.5 reads back 3.0, 1.25 reads back 1.0, and a
-// negative value wraps to a huge unsigned integer. Every value below is
-// therefore deliberately non-integer.
+// negative value wraps to a huge unsigned integer. The fractional values
+// below expose this rounding.
 //
-// Multi-driver resolution is the second half. Verilog-AMS leaves it
-// tool-defined; summing is the resolution that makes a current-summing
-// wrapper mean what it says -- several stages each drive their contribution
-// onto a shared node and the node sees the total, which is Kirchhoff's
-// current law. Bitwise wire resolution would instead call two drivers a
-// conflict and yield x.
+// Verilog-AMS 2023 §6.5.3 allows at most one driver. Xezim extends this
+// to multiple drivers by summing their contributions onto a shared node.
 //
 //   A: a scalar wreal keeps a fractional value            (rounding)
-//   B: an undriven wreal reads 0.0
+//   B: two drivers of 0.0 sum to 0.0
 //   C: two drivers on one wreal sum                       (resolution)
 //   D: the sum is signed, not an unsigned wrap
 //   E: a wreal crossing a module port keeps its fraction
 //   F: ONE driver is passed through, not doubled          (fold identity)
 //   G: three drivers sum                                  (fold is n-ary)
+//   H: an undriven wreal starts and stays at 0.0          (VAMS-2023 §3.7)
 //
 // F is the half of the resolution rule that a two-driver test cannot see: the
 // driver chain folds with `+`, so an accumulator seeded wrong gives 2x on a
@@ -72,7 +69,12 @@ module top;
   idrv e1 (.i(t2), .o(trio));
   idrv e2 (.i(t3), .o(trio));
 
+  // ---- H: no assignment or port connection ----
+  wreal undriven;
+
   initial begin
+    `SVTEST_CHECK((undriven == 0.0) === 1'b1,
+                  "H: an undriven wreal starts at 0.0")
     a = 0.0;
     b = 0.0;
     lone = 0.0;
@@ -86,6 +88,9 @@ module top;
 
     `SVTEST_CHECK(node > -0.0001 && node < 0.0001,
                   "B: two drivers of 0.0 sum to 0.0")
+
+    `SVTEST_CHECK((undriven == 0.0) === 1'b1,
+                  "H: an undriven wreal stays at 0.0 after a time step")
 
     a = 1.5;
     b = 2.25;

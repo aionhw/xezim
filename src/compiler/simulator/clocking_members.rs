@@ -87,7 +87,7 @@ impl Simulator {
 
     /// §23.9: does `name` name a local of the running subroutine or a property
     /// of its class? Either hides a clocking block of an enclosing scope.
-    fn names_visible_variable(&self, name: &str) -> bool {
+    pub(super) fn names_visible_variable(&self, name: &str) -> bool {
         self.local_stack.last().is_some_and(|frame| frame.contains_key(name))
             || self.this_prop_names_receiver(name)
     }

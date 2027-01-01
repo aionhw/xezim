@@ -244,3 +244,32 @@ endmodule
         assert!(o.contains(want), "want {want}; got: {o}");
     }
 }
+
+/// §19.6.1.2: a cross `with` bin over wide implicit coverpoints
+/// (`cross a, b` with `int a, b`, whose automatic bins each span
+/// millions of values) completes and selects the sampled tuple
+/// instead of enumerating bin values product by product.
+#[test]
+fn cross_with_wide_implicit_coverpoints_completes() {
+    let o = cov(r#"
+module t;
+  int a = 2, b = 2;
+  covergroup cg;
+    ca: coverpoint a { bins lo = {[0:3]}; }
+    cb: coverpoint b { bins lo = {[0:3]}; }
+    X: cross a, b { bins c = X with (a == b); }
+  endgroup
+  cg h = new;
+  initial begin
+    h.sample();
+    $display("XWITH cov>0=%0d", h.get_inst_coverage() > 0);
+    a = 5; b = 9; h.sample();
+    $display("XWITH2 cov>0=%0d", h.get_inst_coverage() > 0);
+    $finish;
+  end
+endmodule
+"#);
+    for want in ["XWITH cov>0=1", "XWITH2 cov>0=1"] {
+        assert!(o.contains(want), "want {want}; got: {o}");
+    }
+}

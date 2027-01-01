@@ -542,11 +542,20 @@ impl Simulator {
         if !def.items.iter().any(|it| {
             matches!(it, CovergroupItem::Coverpoint(cp)
             if cp.bins.iter().any(|b| b.set_expr.is_some()))
+                || matches!(it, CovergroupItem::Cross(cr) if cr.bins.iter().any(|b| Self::contains_cross_set(&b.select)))
         }) {
             return None;
         }
         let mut bound = Box::new(def.clone());
         for item in &mut bound.items {
+            if let CovergroupItem::Cross(cr) = item {
+                let mut bins = std::mem::take(&mut cr.bins);
+                for bin in &mut bins {
+                    self.bind_cross_set(def, cr, &mut bin.select);
+                }
+                cr.bins = bins;
+                continue;
+            }
             let CovergroupItem::Coverpoint(cp) = item else {
                 continue;
             };
@@ -772,6 +781,21 @@ impl Simulator {
         };
         let mut resolved: Vec<SensitivityId> = Vec::new();
         for (expr, edge, iff) in terms {
+            if let ExprKind::SystemCall(sc) = &expr.kind
+                && sc.name == "$__xz_block_event"
+                && let [when, target] = sc.args.as_slice()
+                && let ExprKind::StringLiteral(kind) = &when.kind
+                && let ExprKind::Ident(h) = &target.kind
+            {
+                let name = h.path.iter().map(|seg| seg.name.name.as_str())
+                    .collect::<Vec<_>>().join(".");
+                let events = self.cg_task_events.entry(name).or_default();
+                let event = (handle, kind == "end");
+                if !events.contains(&event) {
+                    events.push(event);
+                }
+                continue;
+            }
             let expr = Self::cg_subst_refs(&expr, &refs);
             if edge.is_none()
                 && let Some(slot) = self.cg_event_slot(owner, &expr)
@@ -1626,7 +1650,7 @@ impl Simulator {
     /// The declared type of the plain name `name` where covergroup
     /// `def` was declared: a constructor/sample formal, a property of
     /// the embedding class, then a design variable.
-    fn cg_name_decl_type(
+    pub(super) fn cg_name_decl_type(
         &self,
         def: &CovergroupDeclaration,
         name: &str,
@@ -1674,7 +1698,7 @@ impl Simulator {
     /// coverpoint commonly samples: a variable, a class property, a
     /// cast, or a function call. `None` when the shape is not typed
     /// here; such a point keeps the width-based automatic bins.
-    fn cg_expr_decl_type(
+    pub(super) fn cg_expr_decl_type(
         &self,
         def: &CovergroupDeclaration,
         e: &Expression,
@@ -2931,11 +2955,52 @@ impl Simulator {
             CrossSelect::Or(a, b) => {
                 self.cg_select(a, cr, axes, prod, ctor) || self.cg_select(b, cr, axes, prod, ctor)
             }
-            CrossSelect::With(a, e) => {
+            CrossSelect::With(a, e, policy) => {
                 self.cg_select(a, cr, axes, prod, ctor)
-                    && self.cg_with_holds(e, cr, axes, prod, ctor)
+                    && self.cg_with_holds(e, cr, axes, prod, ctor, policy.as_ref())
+            }
+            CrossSelect::Set { .. } => false,
+            CrossSelect::Tuples { tuples, matches } => {
+                let needed = self.cg_match_count(matches.as_ref(), axes, prod, ctor);
+                let mut seen = HashSet::default();
+                for row in tuples {
+                    let values: Option<Vec<_>> = row.iter()
+                        .map(|e| self.cg_const_i64(e, ctor)).collect();
+                    if let Some(vs) = values
+                        && vs.len() == prod.len()
+                        && vs.iter().enumerate().all(|(k, &v)| {
+                            let shape = &axes[k].shape;
+                            Self::cg_in_ranges(v, &shape.bins[prod[k]].ranges)
+                                && !Self::cg_in_ranges(v, &shape.excl)
+                        }) {
+                        seen.insert(vs);
+                        if seen.len() >= needed { return true; }
+                    }
+                }
+                false
             }
             CrossSelect::All => true,
+        }
+    }
+
+    // §19.6.1.2: matches $ requires every distinct tuple in this product.
+    fn cg_match_count(&self, policy: Option<&crate::ast::decl::CrossMatches>,
+        axes: &[CrossAxis], prod: &[usize], ctor: &[(String, Value)]) -> usize {
+        use crate::ast::decl::CrossMatches;
+        match policy {
+            None => 1,
+            Some(CrossMatches::Count(e)) => self.cg_const_i64(e, ctor).unwrap_or(1).max(1) as usize,
+            Some(CrossMatches::All) => prod.iter().enumerate().fold(1usize, |n,(k,&b)| {
+                let shape = &axes[k].shape;
+                let mut total = 0i128;
+                for &(l,h) in &shape.bins[b].ranges {
+                    total += h as i128 - l as i128 + 1;
+                    for &(a,z) in &shape.excl {
+                        total -= (z.min(h) as i128 - a.max(l) as i128 + 1).max(0);
+                    }
+                }
+                n.saturating_mul(usize::try_from(total).unwrap_or(usize::MAX))
+            }),
         }
     }
 
@@ -2948,24 +3013,93 @@ impl Simulator {
         axes: &[CrossAxis],
         prod: &[usize],
         ctor: &[(String, Value)],
+        policy: Option<&crate::ast::decl::CrossMatches>,
     ) -> bool {
+        let mut needed = self.cg_match_count(policy, axes, prod, ctor);
         const MAX_VALUES: usize = 256;
         const MAX_TUPLES: usize = 1 << 16;
+        // A crossed implicit coverpoint over a wide type (`cross a, b`
+        // with `int a, b`) has automatic bins spanning millions of
+        // values each; enumerating the first MAX_VALUES of every bin
+        // for every product of bins made `get_coverage` effectively
+        // hang (§19.6.1.2). Small bins still enumerate exactly. For a
+        // wide bin, probe the values a `with` expression can
+        // distinguish at a boundary: range ends, -1/0/1, the other
+        // axes' range ends clamped into this bin (where an equality
+        // or ordering against another crossed item can change), and
+        // the expression's own constants +-1.
+        let mut consts: Vec<i64> = Vec::new();
+        fn collect_consts(e: &Expression, out: &mut Vec<i64>) {
+            match &e.kind {
+                ExprKind::Number(_) => {
+                    if let Some(v) =
+                        super::elaborate::const_eval_i64_with_params(e, None)
+                    {
+                        out.push(v);
+                    }
+                }
+                ExprKind::Unary { operand, .. } => collect_consts(operand, out),
+                ExprKind::Binary { left, right, .. } => {
+                    collect_consts(left, out);
+                    collect_consts(right, out);
+                }
+                ExprKind::Paren(inner) => collect_consts(inner, out),
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    collect_consts(condition, out);
+                    collect_consts(then_expr, out);
+                    collect_consts(else_expr, out);
+                }
+                _ => {}
+            }
+        }
+        collect_consts(e, &mut consts);
         let sets: Vec<Vec<i64>> = prod
             .iter()
             .enumerate()
             .map(|(k, &b)| {
-                let mut vs = Vec::new();
-                'fill: for &(l, h) in &axes[k].shape.bins[b].ranges {
-                    let mut v = l;
-                    while v <= h {
-                        if vs.len() >= MAX_VALUES {
-                            break 'fill;
+                let ranges = &axes[k].shape.bins[b].ranges;
+                let total: i128 = ranges
+                    .iter()
+                    .map(|&(l, h)| h as i128 - l as i128 + 1)
+                    .sum();
+                let mut vs: Vec<i64> = Vec::new();
+                let push = |v: i64, vs: &mut Vec<i64>| {
+                    if Self::cg_in_ranges(v, ranges)
+                        && !Self::cg_in_ranges(v, &axes[k].shape.excl)
+                        && !vs.contains(&v)
+                    {
+                        vs.push(v);
+                    }
+                };
+                if total <= MAX_VALUES as i128 {
+                    for &(l, h) in ranges {
+                        for v in l..=h {
+                            push(v, &mut vs);
                         }
-                        if !Self::cg_in_ranges(v, &axes[k].shape.excl) {
-                            vs.push(v);
+                    }
+                } else {
+                    for &(l, h) in ranges {
+                        for v in [l, l.saturating_add(1), h.saturating_sub(1), h, -1, 0, 1] {
+                            push(v.clamp(l, h), &mut vs);
                         }
-                        v += 1;
+                        for (j, &bj) in prod.iter().enumerate() {
+                            if j != k {
+                                for &(ol, oh) in &axes[j].shape.bins[bj].ranges {
+                                    for v in [ol.saturating_sub(1), ol, ol.saturating_add(1), oh.saturating_sub(1), oh, oh.saturating_add(1)] {
+                                        push(v.clamp(l, h), &mut vs);
+                                    }
+                                }
+                            }
+                        }
+                        for &c in &consts {
+                            for v in [c.saturating_sub(1), c, c.saturating_add(1), c.saturating_neg()] {
+                                push(v.clamp(l, h), &mut vs);
+                            }
+                        }
                     }
                 }
                 vs
@@ -2983,7 +3117,8 @@ impl Simulator {
             if super::elaborate::const_eval_i64_with_params(e, Some(&params))
                 .is_some_and(|v| v != 0)
             {
-                return true;
+                needed = needed.saturating_sub(1);
+                if needed == 0 { return true; }
             }
             let mut k = idx.len();
             loop {
@@ -3476,6 +3611,16 @@ impl Simulator {
         guard: Option<&Expression>,
     ) -> bool {
         self.sample_covergroup_with(handle, HashMap::default(), guard)
+    }
+
+    pub(super) fn sample_task_events(&mut self, name: &str, end: bool) {
+        if let Some(events) = self.cg_task_events.get(name).cloned() {
+            for (handle, on_end) in events {
+                if end == on_end {
+                    self.sample_covergroup_guarded(handle, None);
+                }
+            }
+        }
     }
 
     /// Sample every covergroup waiting on a fired event.

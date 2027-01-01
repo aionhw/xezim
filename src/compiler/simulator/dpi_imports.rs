@@ -160,7 +160,16 @@ impl Simulator {
     pub(super) fn fit_scalar_formal_seed(
         &self,
         port: &crate::ast::decl::FunctionPort,
+        value: Value,
+    ) -> Value {
+        self.fit_formal_with_width(port, value, None)
+    }
+
+    pub(super) fn fit_formal_with_width(
+        &self,
+        port: &crate::ast::decl::FunctionPort,
         mut value: Value,
+        width_override: Option<u32>,
     ) -> Value {
         if !port.dimensions.is_empty() {
             return value;
@@ -187,6 +196,7 @@ impl Simulator {
             _ => None,
         };
         if let Some((width, signed)) = integral {
+            let width = width_override.unwrap_or(width);
             if value.is_real {
                 value = Self::real_to_int(value.to_f64(), width.max(1));
             } else if width > 0 && width != value.width {

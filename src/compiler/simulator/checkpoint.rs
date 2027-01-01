@@ -134,7 +134,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.7: SuspendedProc carries the event waiter it re-arms on resume.
 // §8.25: the widths of properties per specialization are no longer saved.
 // §6.24.1, §11.8.1: saved code gives a cast to an integral type that type's sign.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc0";
+// §9.4.3, §14.13: Simulator::cond_waiter_polled and ::cond_waiter_checks.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc3";
 
 #[derive(Default)]
 struct Session {
@@ -1318,6 +1319,11 @@ impl Simulator {
         // §16.5.1: the restored samples are compared with every cell at the
         // next slot (the watch flags are not saved).
         self.sva_preponed_watched = false;
+        // §16.5.1: the saved slot has settled. Its pre-NBA edge baseline
+        // must not become the first sample of the following slot.
+        for i in 0..self.preponed_ids.len() {
+            self.seed_prev_from_current(self.preponed_ids[i]);
+        }
         // Caches keyed by an address in the run that wrote the checkpoint.
         self.recv_call_memo.clear();
         // §23.10: the scopes that have parameters come from the restored table.
@@ -1337,6 +1343,10 @@ impl Simulator {
         self.gate_lane_valid = false;
         // §9.4.2: the clock-tree memo waits until the restored copies agree.
         self.edge_group_resync = true;
+        // The saving run may have used another `XEZIM_COND_GATE`.
+        if self.cond_gate_mode == 0 {
+            self.ungate_polled_cond_waiters();
+        }
         self.rehook_cond_waiter_signals();
         self.build_mux_guards();
         self.method_plans.borrow_mut().clear();
@@ -1590,6 +1600,7 @@ checkpoint_state!(
     case_ctl_by_entry,
     case_ctl_dsts,
     case_ctl_rearm_pending,
+    cg_task_events,
     cg_event_waiters,
     cg_heap,
     cg_instance_event_waiters,
@@ -1664,7 +1675,9 @@ checkpoint_state!(
     cond_read_union_dirty,
     cond_repass_recheck,
     cond_waiter_conditions,
+    cond_waiter_checks,
     cond_waiter_gate,
+    cond_waiter_polled,
     cond_waiter_reads,
     cond_waiter_rechecks,
     cond_waiter_sig_gate,
@@ -2076,6 +2089,7 @@ checkpoint_state!(
     sva_preponed,
     sva_preponed_names,
     sva_preponed_slot,
+    has_guarded_assertion_clock,
     sva_sites,
     sync_name_pool,
     t0_delay_deferred,

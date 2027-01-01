@@ -5783,6 +5783,9 @@ impl Simulator {
                 {
                     return v.is_real;
                 }
+                if let Some(v) = self.package_constant_value(h) {
+                    return v.is_real;
+                }
                 let n = self.resolve_hier_name(h);
                 self.lookup_signal_real(&n)
             }

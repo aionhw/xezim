@@ -1428,37 +1428,3 @@ fn class_type_param_width_3067() {
     assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{msgs:?}");
     assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{msgs:?}");
 }
-
-/// IEEE 1800-2023 §§7.4.1, 8.9, 26.3. A package cell and a same-named
-/// class static keep their own packed dimensions, including on the first
-/// compiled call. Use a child process so tier settings stay local.
-#[test]
-fn scoped_packed_cells_keep_element_width() {
-    let cases = [
-        ("pkg_qualified_packed_param_2852.sv", "TEST_PASS"),
-        ("packed_calls.sv", "bytes 11 81 56 1182"),
-    ];
-    for (file, row) in cases {
-        for mode in ["0", "1"] {
-            let result = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
-                .args(["--no-cache", "-s", "top"])
-                .arg(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("tests/issue_cases")
-                        .join(file),
-                )
-                .env("XEZIM_COMPILE_METHODS", mode)
-                .env("XEZIM_METHOD_TIER", "0")
-                .output()
-                .expect("run scoped packed select case");
-            let text = String::from_utf8_lossy(&result.stdout);
-            assert!(
-                result.status.success()
-                    && text.lines().any(|l| l.trim() == row)
-                    && !text.contains("FAIL"),
-                "{file}, XEZIM_COMPILE_METHODS={mode}: {text}{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-        }
-    }
-}

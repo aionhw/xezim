@@ -1098,6 +1098,10 @@ impl Simulator {
         // §13.5: the parser has resolved inherited types. A remaining
         // implicit formal is integral, including scalar `input v`.
         port.dimensions.is_empty()
+            // Packed arrays need per-frame element widths and range labels.
+            && !matches!(&port.data_type,
+                DataType::IntegerVector { dimensions, .. }
+                | DataType::Implicit { dimensions, .. } if dimensions.len() > 1)
             && matches!(
                 port.data_type,
                 DataType::IntegerAtom { .. }
@@ -2109,8 +2113,7 @@ impl Simulator {
         // unpacked struct, or that carries an unpacked dimension, has no
         // storage of its own — only the leaves beneath it do. Binding only the
         // top level left `p.inner.x` and `p.arr[i]` unbound in the callee.
-        let mut leaves = Vec::new();
-        self.unpacked_struct_leaves(port_name, arg, &su, 0, &mut leaves);
+        let leaves = self.struct_formal_leaves_cached(port_name, arg, &su);
         self.any_struct_formal_markers = true;
         self.note_struct_root(port_name);
         locals.insert(format!("{}.", port_name), Value::zero(1));
@@ -2193,7 +2196,8 @@ impl Simulator {
         };
         let mut leaf_pos = 0usize;
         let mut backs = Vec::new();
-        for (key, caller_expr, w, is_real) in leaves {
+        for (key, caller_expr, w, is_real) in leaves.iter() {
+            let (key, w, is_real) = (key.clone(), *w, *is_real);
             if copies_in {
                 let v = if let Some(pv) = &pattern_vals {
                     pv[leaf_pos].clone()
@@ -2216,7 +2220,7 @@ impl Simulator {
                 locals.insert(key.clone(), seed);
             }
             if copies_out {
-                backs.push((key, caller_expr));
+                backs.push((key, caller_expr.clone()));
             }
         }
         Some(backs)
@@ -3551,6 +3555,28 @@ impl Simulator {
         {
             self.map_formal_dyn(&port.name.name, &caller);
             return Some((caller, String::new(), lo, hi));
+        }
+        // §13.5.1: a fixed outer dimension with variable-size rows
+        // copies each row by declaration position, not as a scalar slot.
+        if matches!(dims.as_slice(), [_, UD::Queue { .. } | UD::Unsized(_)])
+            && matches!(port.direction, PortDirection::Input)
+            && let Some((first, last, reverse)) = self.fixed_array_top_bounds(&caller)
+            && last.abs_diff(first) == hi.abs_diff(lo)
+        {
+            let width = self.array_bounds_opt(&caller)?.2;
+            let param = self.array_formal_key(port);
+            self.register_formal_shape(&param, &dims);
+            self.note_formal_direction(&param, descending);
+            class_metadata!(self.module.arrays, insert(param.clone(), (lo, hi, width)));
+            for i in lo..=hi {
+                let pos = if descending { hi - i } else { i - lo };
+                let idx = if reverse { last - pos } else { first + pos };
+                let src = Self::name_with_index(&caller, idx);
+                let dst = Self::name_with_index(&param, i);
+                self.register_dyn_row_like(&dst, &src);
+                self.copy_whole_queue(&dst, &src);
+            }
+            return Some((param, String::new(), lo, hi));
         }
         // §13.5.2 multi-dimensional formal (`int a[R][C]`, `a[X][Y][Z]`): copy
         // every element of the caller's array in under the formal's name and

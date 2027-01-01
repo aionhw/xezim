@@ -13,6 +13,55 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   them ran in the interpreter. One that works on a record, on another array or
   on one sized at run time, or calls one that does, still does
   (docs/vhdl-guide.md, "Limits").
+- **Correctness** — Package constant selects keep their inferred width in
+  methods. Unknown indices yield X and partially out-of-range reads retain
+  the in-range bits (§11.5.1, §26.3).
+- **Correctness** — A method's local variables and queue arguments shadow
+  outer declarations. Nested calls preserve the element class of a queue
+  and the width of each property in a concatenation (§23.9, §11.6).
+- **Correctness** — Fixed arrays of queues or dynamic arrays pass their
+  rows by value. String queue arguments sort lexicographically (§13.5.1,
+  §7.12.2).
+- **Correctness** — A discarded `$cast` function result is silent on failure.
+  Sizing a conditional arm no longer reads through a null object in a
+  nested property chain (§6.24.2, §11.4.11).
+
+- **Correctness** — A multiclocked property starts on its semantic leading
+  clock (§16.16.1). A typed sequence or property formal converts an input
+  actual before substitution (§16.8.1). Procedural assertions accept
+  `const'(expr)` (§6.24.1, §16.14.6.1).
+- **Correctness** — A typed coverpoint converts its sampled expression
+  (§19.5.7). Covergroups can sample on task entry and return (§19.3).
+  Cross bins can select tuples from a cross function and use a `matches`
+  count (§19.6.1.2–4).
+- **Correctness** — An ANSI port can give its external name and internal
+  expression separately (§23.2.2.2). An enum initializer can use an earlier
+  member of its enum (§6.19). `randsequence()` starts with the first
+  production (§18.17).
+- **Correctness** — Reject reversed fixed part-selects (§11.5.1). A typed
+  assignment pattern can unpack a value on the left of an assignment
+  (§10.9). Output and inout arrays copy back entire dynamic rows (§13.5.2).
+  Two-state static locals and their packed fields clear X and Z bits (§6.11.2).
+- **Correctness** — Method formals use their own packed dimensions even
+  when a module variable has the same name (§7.4.1, §23.9). An early
+  return of an unpacked struct keeps its result fields (§13.4.1). Constant
+  expressions use the declared widths of built-in types (§20.6.2).
+- **Correctness** — A VHDL condition evaluates its temporary expressions
+  before the branch. Static aggregates keep positional elements preceding
+  `others`. Runtime slice positions preserve a constant slice width.
+- **Correctness** — UPF repeaters react when a supply becomes partially on.
+  Retention updates keep the asynchronous set/reset policy. Supply and
+  timescale diagnostics use a stable order.
+- **Performance** — Compile eligible functions with array and unpacked
+  struct arguments, locals or results. Calls in casts preserve side effects.
+  Continuous assignments can access packed fields of array elements in
+  bytecode. Concurrent assertions compile more sampled-value operands.
+- **Performance** — Skip fork frame lookups for childless processes. Avoid
+  rechecking eligible waits until a clocking input or a task-local queue
+  changes. VHDL text input reads vector digits together.
+
+Thanks to akashlevy, davekeeshan, Dragon-Git, shabbarvejlani, vrajeshprakhya
+and Weiyet for contributions to the simulator, core and parser.
 
 ### 0.12.0 — mixed-language simulation and SystemVerilog correctness (December 2026)
 

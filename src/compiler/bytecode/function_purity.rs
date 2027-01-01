@@ -271,7 +271,14 @@ impl BytecodeCompiler<'_> {
                     // reads registers (an inlined body's formals included).
                     let real_math = super::reals::real_math_bytecode_on()
                         && super::RealMathOp::from_name(name).is_some_and(|(_, n)| n == args.len());
-                    (matches!(name.as_str(), "$sformatf" | "$psprintf" | "$signed" | "$unsigned")
+                    // §20.8.1: `$clog2` is pure too; only one that folds to a
+                    // constant compiles.
+                    let clog2 =
+                        name == "$clog2" && !me.unresolved_drivers && me.fold_const(e).is_some();
+                    (matches!(
+                        name.as_str(),
+                        "$sformatf" | "$psprintf" | "$signed" | "$unsigned"
+                    ) || clog2
                         || real_math
                         || (me.allow_waits && stepped_math_function(name)))
                         && args.iter().all(|a| expr_ok(a, bound, me, ext))
@@ -623,12 +630,28 @@ impl BytecodeCompiler<'_> {
                 // arm out branded ALL of them impure, which kept the whole
                 // enclosing assign on the AST interpreter. The `matches`
                 // pattern/guard form stays conservative.
-                StatementKind::Case { expr, items, .. } => {
+                StatementKind::Case {
+                    kind, expr, items, ..
+                } => {
+                    // §12.5.4, §11.4.13: a `case inside` item can also be a
+                    // range, which reads nothing when both bounds are
+                    // constants (`[ADD:MAX]` of an enum).
+                    let inside = matches!(kind, crate::ast::stmt::CaseKind::CaseInside)
+                        && !me.unresolved_drivers;
+                    let range_ok = |p: &Expression| match &p.kind {
+                        ExprKind::Range(lo, hi) if inside => {
+                            set_member_ok(lo, bound, me) && set_member_ok(hi, bound, me)
+                        }
+                        _ => false,
+                    };
                     expr_ok(expr, bound, me, ext)
                         && items.iter().all(|it| {
                             it.pattern.is_none()
                                 && it.guard.is_none()
-                                && it.patterns.iter().all(|p| expr_ok(p, bound, me, ext))
+                                && it
+                                    .patterns
+                                    .iter()
+                                    .all(|p| range_ok(p) || expr_ok(p, bound, me, ext))
                                 && stmt_ok(&it.stmt, &mut bound.clone(), me, ext)
                         })
                 }

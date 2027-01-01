@@ -614,6 +614,8 @@ impl Simulator {
             },
             SvaNode::Eventually(e) => SvaNode::Eventually(self.sva_fold_leaf(e, consts)),
             SvaNode::Always(e) => SvaNode::Always(self.sva_fold_leaf(e, consts)),
+            SvaNode::AlwaysProp(a) => SvaNode::AlwaysProp(sub(a)),
+            SvaNode::EventuallyProp(a) => SvaNode::EventuallyProp(sub(a)),
             SvaNode::Abort {
                 cond,
                 accept,

@@ -130,3 +130,44 @@ fn cached_edge_block_keeps_its_time_scope() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sampled_defaults_survive_cache_hit_3246() {
+    let dir = std::env::temp_dir().join(format!("sampled_cache_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("top.sv");
+    std::fs::write(&source, r#"
+module leaf(input logic clk, input logic [3:0] n);
+  bit [3:0] v, p;  // 5 from time 0 on; their default sampled value is 0
+  always_comb v = n;
+  always_comb p = n;
+  item: assert property (@(posedge clk) $past(v) == 5)
+    else $display("%0t item:  $past(v)=%0d", $time, $past(v));
+  always @(posedge clk)
+    block: assert property ($past(p) == 5)
+      else $display("%0t block: $past(p)=%0d", $time, $past(p));
+endmodule
+
+module top;
+  logic clk = 0;
+  bit [3:0] w = 5;
+  leaf u(.clk, .n(w));
+  always #5 clk = ~clk;
+  initial #22 $finish;
+endmodule
+
+"#).unwrap();
+    for _ in 0..2 {
+        let out = Command::new(xezim_bin())
+            .args(["-s", "top", "--cache-dir"]).arg(&dir).arg(&source)
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut samples: Vec<_> = text.lines().filter(|l| l.contains("$past("))
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        samples.sort();
+        assert_eq!(samples, ["5 block: $past(p)=0", "5 item: $past(v)=0"]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

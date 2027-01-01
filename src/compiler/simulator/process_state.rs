@@ -5,8 +5,8 @@ use super::*;
 
 thread_local! {
     /// Current `run_process_stmts` recursion depth. The suspend-aware loop
-    /// handlers trampoline through the event queue (instead of recursing) once
-    /// this exceeds `RPS_TRAMPOLINE_DEPTH`, bounding the stack for long
+    /// handlers trampoline through `run_process_to_wait` (instead of recursing)
+    /// once this exceeds `RPS_TRAMPOLINE_DEPTH`, bounding the stack for long
     /// synchronous loops that would otherwise recurse until stack overflow.
     pub(super) static RPS_DEPTH: Cell<usize> = const { Cell::new(0) };
 }

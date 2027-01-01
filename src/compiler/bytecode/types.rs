@@ -558,14 +558,33 @@ impl<'a> BytecodeCompiler<'a> {
         scoped_arrays::resolve_type_width(dt, self.params, self.typedefs, &view, widths)
     }
 
+    // §6.20.3: use the receiver's specialization for both the packed
+    // stride and the register's bounds. Explicit scopes keep their owner.
+    pub(super) fn local_packed_binding(
+        &self,
+        dt: &crate::ast::types::DataType,
+    ) -> Option<&crate::ast::types::DataType> {
+        match dt {
+            crate::ast::types::DataType::TypeReference { name, dimensions, .. }
+                if dimensions.is_empty() && !name.has_scope() =>
+            {
+                self.local_typedef_types.get(&name.name.name)
+            }
+            _ => None,
+        }
+    }
+
     /// §7.4.1: is the outermost packed dimension of `dt` other than the
     /// normalized `[N-1:0]` (`u8_t [0:3]`, `logic [1:4][7:0]`)? A
     /// register-backed local's element select slices `[i*ew +: ew]`, which
     /// addresses only that shape: an ascending local came back reversed.
     pub(super) fn decl_outer_dim_unnormalized(&self, dt: &crate::ast::types::DataType) -> bool {
-        let (Some(p), Some(tt)) = (self.params, self.typedef_types) else {
+        let dt = self.local_packed_binding(dt).unwrap_or(dt);
+        let Some(tt) = self.typedef_types else {
             return false;
         };
+        let empty = HashMap::default();
+        let p = self.params.unwrap_or(&empty);
         crate::compiler::elaborate::packed_full_dims_of(dt, p)
             .or_else(|| crate::compiler::elaborate::packed_full_dims_chained(dt, p, tt))
             .and_then(|d| d.first().copied())
@@ -599,7 +618,12 @@ impl<'a> BytecodeCompiler<'a> {
         dt: &crate::ast::types::DataType,
         scope: Option<&str>,
     ) -> Option<u32> {
-        if let (Some(p), Some(t)) = (self.params, self.typedefs) {
+        let dt = self.local_packed_binding(dt).unwrap_or(dt);
+        // Class methods can have fully specialized literal dimensions
+        // without a module parameter environment.
+        if let Some(t) = self.typedefs {
+            let empty = HashMap::default();
+            let p = self.params.unwrap_or(&empty);
             if let Some(ew) = crate::compiler::elaborate::packed_inner_elem_width(dt, p, t) {
                 return Some(ew);
             }

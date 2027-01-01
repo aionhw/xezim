@@ -748,6 +748,17 @@ impl Simulator {
                         return v.width.max(1);
                     }
                 }
+                // §23.9, §11.6: caller locals in the shared width table
+                // cannot determine the width of a callee's property.
+                if let [seg] = h.path.as_slice()
+                    && seg.selects.is_empty()
+                    && let Some(Some(handle)) = self.this_stack.last().copied()
+                    && !self.method_local_shadows(&seg.name.name)
+                    && let Some(width) = self.heap_prop_width(handle, &seg.name.name)
+                    && width > 0
+                {
+                    return width;
+                }
                 let is_ambiguous_leaf = h.path.len() == 1 && !h.path[0].name.name.contains('.');
                 if let Some(id) = h.cached_signal_id.get() {
                     if !is_ambiguous_leaf {

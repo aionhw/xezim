@@ -9,6 +9,15 @@ use crate::{log_eprintln as eprintln, log_println as println};
 /// processes are tried again.
 const QUIET_MISS_RETRY: u64 = 1024;
 
+/// What a drain does with a gated waiter that keeps an ungated one's place
+/// (`Simulator::polled_waiter_turn`).
+#[derive(PartialEq)]
+enum PolledTurn {
+    Resume,
+    Leave,
+    Idle,
+}
+
 impl Simulator {
     pub(super) fn eval_waiter_condition(&mut self, waiter_pid: usize, cond: &Expression) -> bool {
         let saved_hint = self.name_resolve_hint.borrow().clone();
@@ -238,6 +247,104 @@ impl Simulator {
         self.promote_true_ungated_waiters_slow()
     }
 
+    /// Whether a write since the last look may have changed what the gated
+    /// waiter `pid` reads: a signal in `dirty_sigs` or a name in `written`.
+    fn cond_waiter_hit(&self, pid: usize, written: &WriteFilter, dirty_sigs: &[u32]) -> bool {
+        self.cond_waiter_sig_gate
+            .get(&pid)
+            .is_some_and(|sigs| Self::cond_sigs_hit_dirty(sigs, dirty_sigs))
+            || matches!(
+                self.cond_waiter_gate.get(&pid),
+                Some(Some(keys)) if keys.iter().any(|&k| written.may_have(k))
+            )
+    }
+
+    /// What a drain does with waiter `pid` of `cond_waiter_polled`: `Resume`
+    /// if a write could have made its condition true. An ungated waiter is
+    /// re-checked by the first re-pass drain of a time step and by no later
+    /// one: there it is `Leave`, and a write that drain saw is owed to the
+    /// next ordinary one. Otherwise `Idle`: the condition is false now.
+    fn polled_waiter_turn(
+        &mut self,
+        pid: usize,
+        written: &WriteFilter,
+        dirty_sigs: &[u32],
+        from_repass: bool,
+    ) -> PolledTurn {
+        let owed = self.cond_waiter_polled.get(&pid) == Some(&true);
+        let due = owed || self.cond_waiter_hit(pid, written, dirty_sigs);
+        if from_repass && self.note_repass_recheck(pid) {
+            self.cond_waiter_polled.insert(pid, due);
+            PolledTurn::Leave
+        } else if due {
+            PolledTurn::Resume
+        } else {
+            PolledTurn::Idle
+        }
+    }
+
+    /// Decide on the `Idle` waiters of a drain, given as `(position, pid)`
+    /// in `parked`. An ungated waiter evaluates its condition when its turn
+    /// comes, after the processes queued before it (§4.4.2.2), which may make
+    /// the condition true. So a waiter with a process before it, already
+    /// queued or woken with a lower pid, is marked in `wake` and takes its
+    /// turn. The others would find their condition false and park again, so
+    /// they stay parked. A skip counts as the late resume that this turn is:
+    /// the late passes of `run_one_tick` hang on it, and they also deliver
+    /// the edges and events of a process that `drain_edge_cascade` resumed
+    /// last.
+    fn skip_idle_waiters(
+        &mut self,
+        parked: &PidVec<ProcCont>,
+        wake: &mut [bool],
+        idle: &[(usize, usize)],
+    ) {
+        if idle.is_empty() {
+            return;
+        }
+        let queued = self.event_queue.next_time() == Some(self.time);
+        let woken = parked.iter().zip(&*wake).filter(|(_, w)| **w);
+        let first = woken.map(|((pid, _), _)| *pid).min();
+        for &(at, pid) in idle {
+            if queued || first.is_some_and(|first| first < pid) {
+                wake[at] = true;
+            } else {
+                self.check_skipped_cond_waiter(pid);
+                self.late_resume_epoch += 1;
+            }
+        }
+    }
+
+    /// Record that a re-pass drain re-checks waiter `pid` in this time step;
+    /// `true` if one already did.
+    fn note_repass_recheck(&mut self, pid: usize) -> bool {
+        // Entries only matter for the current time slot; drop older ones so
+        // the map stays bounded.
+        if self.cond_repass_recheck.len() > 4096 {
+            let now = self.time;
+            self.cond_repass_recheck.retain(|_, t| *t == now);
+        }
+        self.cond_repass_recheck.insert(pid, self.time) == Some(self.time)
+    }
+
+    /// `XEZIM_COND_GATE=2`: the condition of a waiter that the gate skips
+    /// must be false, or a write to one of its operands went unnoted.
+    #[inline]
+    fn check_skipped_cond_waiter(&mut self, pid: usize) {
+        if self.cond_gate_mode != 2 {
+            return;
+        }
+        let Some(cond) = self.cond_waiter_conditions.get(&pid).cloned() else {
+            return;
+        };
+        assert!(
+            !self.eval_waiter_condition(pid, &cond),
+            "XEZIM_COND_GATE=2: at time {} process {pid} was not re-checked although its wait is \
+             true: {cond:?}",
+            self.time,
+        );
+    }
+
     #[inline(never)]
     fn promote_true_ungated_waiters_slow(&mut self) -> bool {
         if self.condition_waiters.is_empty() {
@@ -256,7 +363,13 @@ impl Simulator {
         let mut i = 0;
         while i < self.condition_waiters.len() {
             let (pid, _) = self.condition_waiters[i];
-            if let Some(sigs) = self.cond_waiter_sig_gate.get(&pid) {
+            if let Some(&owed) = self.cond_waiter_polled.get(&pid) {
+                if !owed && !self.cond_waiter_hit(pid, &store_writes(), &dirty_sigs) {
+                    self.check_skipped_cond_waiter(pid);
+                    i += 1;
+                    continue;
+                }
+            } else if let Some(sigs) = self.cond_waiter_sig_gate.get(&pid) {
                 if dirty_sigs.is_empty() || !Self::cond_sigs_hit_dirty(sigs, &dirty_sigs) {
                     i += 1;
                     continue;
@@ -269,6 +382,7 @@ impl Simulator {
                 i += 1;
                 continue;
             };
+            self.cond_waiter_checks += 1;
             if self.eval_waiter_condition(pid, &cond) {
                 let (wpid, wcont) = self.condition_waiters.remove(i);
                 self.unindex_cond_waiter(wpid);
@@ -807,7 +921,7 @@ impl Simulator {
     /// pre-Phase-3 inline body for context.
 
     /// How deep `exec_forever_sched` may re-enter itself before it stops
-    /// recursing and trampolines through the event queue instead. Small: real
+    /// recursing and trampolines (`run_on_after_unwind`) instead. Small: real
     /// designs suspend on the first iteration, so any depth beyond a handful
     /// means the loop is not actually blocking.
     pub(super) const FOREVER_RECURSION_LIMIT: u32 = 32;
@@ -1894,10 +2008,19 @@ impl Simulator {
             }
             // Decide first, then move only the woken entries out: the ones
             // that stay parked keep their place and their pid counts.
-            let wake: Vec<bool> = parked
+            let mut idle = Vec::new();
+            let mut wake: Vec<bool> = parked
                 .iter()
-                .map(|(cpid, _)| {
-                    if let Some(sigs) = self.cond_waiter_sig_gate.get(cpid) {
+                .enumerate()
+                .map(|(at, (cpid, _))| {
+                    if self.cond_waiter_polled.contains_key(cpid) {
+                        let turn =
+                            self.polled_waiter_turn(*cpid, &written, &dirty_sigs, from_repass);
+                        if turn == PolledTurn::Idle {
+                            idle.push((at, *cpid));
+                        }
+                        turn == PolledTurn::Resume
+                    } else if let Some(sigs) = self.cond_waiter_sig_gate.get(cpid) {
                         let sig_hit =
                             !dirty_sigs.is_empty() && Self::cond_sigs_hit_dirty(sigs, &dirty_sigs);
                         let name_hit = matches!(
@@ -1914,6 +2037,7 @@ impl Simulator {
                 .collect();
             dirty_sigs.clear();
             self.cond_dirty_scratch = dirty_sigs;
+            self.skip_idle_waiters(&parked, &mut wake, &idle);
             let mut woken = parked.take_marked(&wake);
             // Same pid-order discipline as the `ready` path above.
             if woken.len() > 1 {
@@ -1921,13 +2045,7 @@ impl Simulator {
             }
             for (cpid, cont) in woken {
                 if from_repass {
-                    // Entries only matter for the current time slot; drop
-                    // older ones so the map stays bounded.
-                    if self.cond_repass_recheck.len() > 4096 {
-                        let now = self.time;
-                        self.cond_repass_recheck.retain(|_, t| *t == now);
-                    }
-                    self.cond_repass_recheck.insert(cpid, self.time);
+                    self.note_repass_recheck(cpid);
                 }
                 self.unindex_cond_waiter(cpid);
                 self.cond_waiter_conditions.remove(&cpid);
@@ -3927,6 +4045,7 @@ impl Simulator {
             "[PROF] condition_waiter_rechecks={}",
             self.cond_waiter_rechecks
         );
+        chatter!("[PROF] condition_waiter_checks={}", self.cond_waiter_checks);
         chatter!("[PROF] vm_direct_calls={}", self.vm_direct_calls);
         chatter!("[PROF] queue_elem_moves={}", self.queue_elem_moves);
         chatter!(
@@ -3941,6 +4060,7 @@ impl Simulator {
             "[PROF] timescale_scope_walks={}",
             self.timescale_scope_walks.get()
         );
+        chatter!("[PROF] fork_frame_sync_visits={}", self.fork_sync_visits);
         chatter!(
             "[PROF] spec_width_param_copies={}",
             self.spec_width_param_copies.get()
