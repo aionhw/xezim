@@ -3270,8 +3270,10 @@ impl Simulator {
                     .map(|key| {
                         if is_str {
                             Self::name_key_value(key)
+                        } else if kw > 64 {
+                            Value::from_str_radix(key, 16, kw)
                         } else {
-                            let mut v = Value::from_u64(key.parse::<i64>().unwrap_or(0) as u64, kw);
+                            let mut v = Value::from_u64(key.parse::<i128>().unwrap_or(0) as u64, kw);
                             v.is_signed = ks_sign;
                             v
                         }

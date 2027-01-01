@@ -3,6 +3,14 @@
 use super::aggregate_assignments::PushedRow;
 use super::*;
 
+// §7.9: the backing store can omit leading zeros in a hexadecimal
+// numeric key. Compare significant digits before comparing their values.
+fn wide_key_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
 /// Names the staged copy of a struct formal's queue or dynamic array member
 /// between the callee's return and the copy back (`stage_queue_param`).
 const STRUCT_MEMBER_WB: &str = "@wbs#";
@@ -6921,7 +6929,7 @@ impl Simulator {
                         if all_numeric {
                             k.parse::<i128>().ok().cmp(&cur_num)
                         } else if wide.is_some() {
-                            k.cmp(cur_str.as_str())
+                            wide_key_order(k, &cur_str)
                         } else {
                             (*decode_name_key(k)).cmp(cur_str.as_str())
                         }
@@ -7824,7 +7832,7 @@ impl Simulator {
                         if all_numeric {
                             k.parse::<i128>().ok().cmp(&cur_num)
                         } else if wide.is_some() {
-                            k.cmp(cur_str.as_str())
+                            wide_key_order(k, &cur_str)
                         } else {
                             (*decode_name_key(k)).cmp(cur_str.as_str())
                         }

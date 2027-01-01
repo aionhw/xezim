@@ -1763,6 +1763,19 @@ impl Simulator {
                 }
             }
         }
+        // §8.25, §25.10: a specialized static collection carries the
+        // interface token in its element just like a queue of interfaces.
+        if let ExprKind::Index { expr, .. } = &lvalue.kind
+            && let ExprKind::MemberAccess(m) = &expr.kind
+            && m.scoped
+            && let Some((class, _)) = Self::extract_call_spec(&m.expr)
+            && self.member_is_static_coll(&class, &m.member.name)
+            && let Some(bound) = self.resolve_vif_rhs_name_strict(rvalue)
+        {
+            self.vif_tokens_stored = true;
+            self.assign_value(lvalue, &Value::from_u64(Self::iface_handle_token(&bound), 32));
+            return true;
+        }
         // §25.10: ELEMENT-wise binding of a module/block-scope vif ARRAY —
         // `varr[0] = b0;`. Only the whole-array form was recorded, so the
         // per-element alias `indexed_iface_alias_for` looks up never existed:
@@ -1868,7 +1881,7 @@ impl Simulator {
                 let mut owner = h.clone();
                 owner.path.truncate(n - 1);
                 let owner_expr = Expression::new(ExprKind::Ident(Box::new(*owner)), lvalue.span);
-                let handle = self.eval_handle_expr(&owner_expr).unwrap_or(0);
+                let handle = self.eval_handle_expr(&owner_expr).or_else(|| self.record_handle(&owner_expr)).unwrap_or(0);
                 (handle, h.path[n - 1].name.name.clone())
             }
             ExprKind::MemberAccess(bx_member_access17) => {let (expr, member) = (&bx_member_access17.expr, &bx_member_access17.member);
@@ -3970,7 +3983,7 @@ impl Simulator {
                 _ => {
                     let owner = Self::hier_ident_expr(segs.to_vec(), first.name.span);
                     rest = &[];
-                    self.instance_handle(&owner)?
+                    self.instance_handle(&owner).or_else(|| self.record_handle(&owner))?
                 }
             },
             // An element of a handle collection (`ag[0].cfg`).
@@ -4001,6 +4014,21 @@ impl Simulator {
         Some((self.heap.get(h)?.as_ref()?.class_name.as_str(), h))
     }
 
+    // §7.2, §25.9: a handle in an unpacked record occupies a flattened
+    // cell, including when the record is a queue element.
+    fn record_handle(&self, owner: &Expression) -> Option<usize> {
+        let mut path = Vec::new();
+        let mut cell = String::new();
+        self.vif_member_path(owner, &mut path, &mut cell)?;
+        if path.len() < 2 {
+            return None;
+        }
+        let v = self.get_local_or_signal(&cell)?;
+        let h = v.to_u64()? as usize;
+        self.heap.get(h)?.as_ref()?;
+        Some(h)
+    }
+
     /// The owner of `owner.prop`: `this`, a class scope, or any handle chain
     /// `eval_handle_expr` resolves side-effect-free (a local or formal
     /// handle, `a.cfg`, `arr[i].cfg`).
@@ -4012,7 +4040,7 @@ impl Simulator {
             ExprKind::This => self.this_stack.last().copied().flatten()?,
             ExprKind::Ident(h) if h.root.is_none() => return self.vif_owner_of_path(&h.path),
             ExprKind::Paren(inner) => return self.vif_owner_of_expr(inner),
-            _ => self.eval_handle_expr(owner)?,
+            _ => self.eval_handle_expr(owner).or_else(|| self.record_handle(owner))?,
         };
         if h == 0 {
             return None;

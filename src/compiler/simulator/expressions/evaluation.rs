@@ -3259,7 +3259,8 @@ impl Simulator {
                 {
                     let want_ones = matches!(op, BinaryOp::BitOr);
                     let r0 = self.eval_expr_ctx(right, self_det_w);
-                    if Self::absorbs_operand(&r0, want_ones) {
+                    if (!want_ones || r0.width >= self_det_w)
+                        && Self::absorbs_operand(&r0, want_ones) {
                         let w = self_det_w.max(1);
                         return if want_ones {
                             Value::ones(w)
@@ -3334,7 +3335,8 @@ impl Simulator {
                 // Restricted to <=64 bits, where `raw_bits` sees every bit.
                 if matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr) && pre_r.is_none() {
                     let want_ones = matches!(op, BinaryOp::BitOr);
-                    if Self::absorbs_operand(&l, want_ones) && self.pure_call_name(right).is_some()
+                    if (!want_ones || l.width >= self_det_w)
+                        && Self::absorbs_operand(&l, want_ones) && self.pure_call_name(right).is_some()
                     {
                         let w = self_det_w.max(1);
                         return if want_ones {
@@ -3900,6 +3902,28 @@ impl Simulator {
                 inner.replicate(n as usize)
             }
             ExprKind::Index { expr, index } => {
+                // §7.4.1: packed record parameters have one entry for
+                // each declared element of an array member.
+                let param_member = match &expr.kind {
+                    ExprKind::Ident(h) if h.path.len() == 2 && h.path[0].selects.is_empty()
+                        && h.path[1].selects.is_empty() && !h.path[1].scoped =>
+                        Some((&h.path[0].name.name, &h.path[1].name.name)),
+                    ExprKind::MemberAccess(m) if !m.scoped => match &m.expr.kind {
+                        ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                            Some((&h.path[0].name.name, &m.member.name)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((name, field)) = param_member
+                    && self.module.parameters.contains_key(name)
+                    && self.frame_get(name).is_none()
+                    && !self.enclosing_class_property_shadows(name)
+                    && let Some(i) = self.eval_scalar_self(index)
+                    && let Some(v) = self.module.parameters.get(&format!("{name}.{field}[{i}]"))
+                {
+                    return v.clone();
+                }
                 // §7.8.1, §11.4.2: probing whether an associative row is
                 // a queue must not consume the first key's side effects.
                 if self.has_any_assoc_arrays()

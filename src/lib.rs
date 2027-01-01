@@ -246,7 +246,7 @@ fn design_cache_key_for(
     // diagnostics (§3.13, §6.18, §25.3, §26.2) were added.
     hash.text("qualified-package-array-storage-and-pr-validation-v3");
     // §6.20.2, §27.5: preserve resolved parameter bounds and generated types.
-    hash.text("scoped-value-parameter-types-v2");
+    hash.text("scoped-value-parameter-types-v3");
     // §11.2.1/§27.5: validate folded indices in package parameter generate conditions.
     hash.text("scoped-generate-constant-selects-v1");
     hash.text("constant-methods-v1");
