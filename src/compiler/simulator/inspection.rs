@@ -45,6 +45,12 @@ impl Simulator {
         self.decl_param_rows.get()
     }
 
+    /// Deterministic §4.4 work: the hashes of the whole simulation state taken
+    /// to tell a cycling cascade or process from one that makes progress.
+    pub fn state_hashes(&self) -> u64 {
+        self.state_hashes.get()
+    }
+
     /// Deterministic §23.9 work: the design-wide signals compared to find a
     /// bare name by its last segment.
     pub fn leaf_name_candidates(&self) -> u64 {

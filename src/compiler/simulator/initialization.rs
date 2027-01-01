@@ -5838,6 +5838,7 @@ impl Simulator {
             aggregate_type_work: Default::default(),
             spec_opt_work: Default::default(),
             decl_param_rows: Default::default(),
+            state_hashes: Default::default(),
             leaf_name_candidates: Default::default(),
             process_loop_cell_lookups: Default::default(),
             aggregate_type_generation: Default::default(),

@@ -1394,6 +1394,10 @@ pub struct Simulator {
     /// copied (`Simulator::decl_param_rows`).
     #[serde(skip)]
     decl_param_rows: std::cell::Cell<u64>,
+    /// Hashes of the whole simulation state taken to find a cycle
+    /// (`Simulator::state_hashes`).
+    #[serde(skip)]
+    state_hashes: std::cell::Cell<u64>,
     /// Signals compared to find a bare name by its last segment
     /// (`Simulator::leaf_name_candidates`).
     #[serde(skip)]
