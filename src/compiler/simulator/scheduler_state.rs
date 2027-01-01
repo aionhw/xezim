@@ -935,7 +935,7 @@ pub(super) const WHEEL_SIZE: usize = 4096;
 
 /// Prefix of the hidden per-clocking-input sample mirror signals (§14.13).
 /// Not expressible in SV source, so it can never collide with a user name.
-pub(super) const CB_SAMPLE_PREFIX: &str = "__xz_cbsample.";
+pub(in crate::compiler) const CB_SAMPLE_PREFIX: &str = "__xz_cbsample.";
 
 /// §14.5: the hidden clocking names of the operand samples of a clockvar
 /// bound to an expression (`__xz_cbop.sum.0`), and the unresolvable net name

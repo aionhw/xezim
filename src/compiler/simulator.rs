@@ -394,7 +394,8 @@ thread_local! {}
 // 5f91: a variable is not folded to the value of a parameter that it hides (§23.9).
 // 5f92: unpacked struct arguments keep their member bindings across calls (§13.5.1).
 // 5f93: scoped packed selects retain their element width in methods (§7.4.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f93;
+// 5f94: compiled clocking-block input reads through virtual interfaces (§14.13, §25.9).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f94;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -1283,7 +1284,8 @@ pub struct Simulator {
     /// AVIP run). Class/typedef tables are elaboration-static, and per-handle
     /// type bindings are applied AFTER the cached raw lookup, so both maps
     /// are sound to memoize for the life of the run.
-    prop_raw_ty_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<String>>>>,
+    #[serde(skip)]
+    prop_raw_ty_cache: std::cell::RefCell<Vec<Option<HashMap<String, Option<String>>>>>,
     typedef_target_cache:
         std::cell::RefCell<HashMap<String, HashMap<String, Option<crate::ast::types::DataType>>>>,
     collection_dim_cache: std::cell::RefCell<HashMap<String, bool>>,
@@ -1340,8 +1342,9 @@ pub struct Simulator {
     /// lookups instead of four map probes plus a linear scan PER ANCESTOR
     /// LEVEL. `true` = per-instance collection (`<handle>#<member>`);
     /// `Some(class)` = static fixed array owned by that class.
+    #[serde(skip)]
     #[allow(clippy::type_complexity)]
-    class_coll_index: std::cell::RefCell<HashMap<String, HashMap<String, Option<String>>>>,
+    class_coll_index: std::cell::RefCell<Vec<Option<HashMap<String, Option<String>>>>>,
     /// Per class: bare names that NO class in its inheritance chain declares
     /// as a property (locals, module signals, method formals). Every bare
     /// identifier evaluated inside a class method asked
@@ -3038,7 +3041,8 @@ pub struct Simulator {
     /// class-perf Step 7: memoized `is_static_method` (whole-chain — an
     /// ancestor's static declaration wins, exactly like the walk it
     /// replaces).
-    is_static_method_memo: std::cell::RefCell<HashMap<String, HashMap<String, bool>>>,
+    #[serde(skip)]
+    is_static_method_memo: std::cell::RefCell<HashMap<(u32, u16), bool>>,
     /// Current covergroup instance if in sampling context.
     cg_this: Option<usize>,
     /// Processes waiting for join
@@ -4365,13 +4369,11 @@ pub struct Simulator {
     /// restore.
     #[serde(skip)]
     class_bits_plain: Vec<(usize, usize, usize)>,
-    /// TODO(M2.4): High-traffic String-keyed class-metadata memos (`prop_raw_ty_cache`,
-    /// `class_coll_index`, `prop_width_memo`, `method_def_cache`, `nonvirtual_target_cache`,
-    /// `is_static_method_memo`) can be converted to `(ClassId, u16)` / `ClassId` keys using
-    /// `class_meta` and `method_slot_ids` to avoid per-lookup String hashing.
+    /// High-traffic class-metadata memos keyed by `ClassId` / `(ClassId, u16)`
+    /// using `class_meta` and `method_slot_ids`.
     /// See `nonvirtual_target_class`.
-    #[allow(clippy::type_complexity)]
-    nonvirtual_target_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<String>>>>,
+    #[serde(skip)]
+    nonvirtual_target_cache: std::cell::RefCell<HashMap<(u32, u16), Option<String>>>,
     /// `class_is_a` answer cache: (derived, base) -> bool.
     class_is_a_cache: std::cell::RefCell<HashMap<(String, String), bool>>,
     /// O(1) Cohen's display + sorted interface ID table for `$cast` / `class_is_a`.
@@ -4389,8 +4391,8 @@ pub struct Simulator {
     #[allow(clippy::type_complexity)]
     string_keyed_member_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<bool>>>>,
     /// See `method_defining_class`.
-    #[allow(clippy::type_complexity)]
-    method_def_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<MethodDef>>>>,
+    #[serde(skip)]
+    method_def_cache: std::cell::RefCell<HashMap<(u32, u16), Option<MethodDef>>>,
     /// Dense method-name slot ids for VTable dispatch (`u16::MAX` slots max).
     #[serde(skip)]
     method_slot_ids: std::cell::RefCell<HashMap<String, u16>>,
@@ -4417,8 +4419,9 @@ pub struct Simulator {
     prop_owner_index: std::cell::RefCell<HashMap<String, std::rc::Rc<PropOwners>>>,
     /// `class_prop_width_impl` answers that no instance can change, by class
     /// then property; `None` marks a width the instance's bindings decide.
+    #[serde(skip)]
     #[allow(clippy::type_complexity)]
-    prop_width_memo: std::cell::RefCell<HashMap<String, HashMap<String, Option<Option<u32>>>>>,
+    prop_width_memo: std::cell::RefCell<Vec<Option<HashMap<String, Option<Option<u32>>>>>>,
     #[serde(skip)]
     struct_member_offset_memo: std::cell::RefCell<HashMap<(String, String), (u32, u32)>>,
     /// See `instance_packed_type`; valid for `type_tables_gen` of the first

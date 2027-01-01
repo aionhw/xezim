@@ -4704,6 +4704,7 @@ impl Simulator {
                     }
                     compiler.top_module_name = Some(self.module.name.clone());
                     compiler.vif_functions = Some(self.module.functions.as_map());
+                    compiler.clocking_blocks = Some(&self.module.clocking_blocks);
                     compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
                     self.configure_method_collections(cname, &mut compiler);
                     compiler.bound_struct_formals = bound_struct_formals;
@@ -6280,7 +6281,7 @@ impl Simulator {
     }
 
     #[inline]
-    fn intern_method_slot(&self, method: &str) -> Option<u16> {
+    pub(super) fn intern_method_slot(&self, method: &str) -> Option<u16> {
         if let Some(&s) = self.method_slot_ids.borrow().get(method) {
             return Some(s);
         }

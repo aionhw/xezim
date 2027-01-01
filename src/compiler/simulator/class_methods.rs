@@ -101,21 +101,20 @@ impl Simulator {
         if m == "new" {
             return None;
         }
+        let cid = self.exact_class_meta_id(decl_cls)?;
+        let slot = self.intern_method_slot(m);
         // A function of the class tables alone: memoized per (class, method).
-        if let Some(hit) = self
-            .nonvirtual_target_cache
-            .borrow()
-            .get(decl_cls)
-            .and_then(|by_m| by_m.get(m))
+        if let Some(mslot) = slot
+            && let Some(hit) = self.nonvirtual_target_cache.borrow().get(&(cid, mslot))
         {
             return hit.clone();
         }
         let v = self.nonvirtual_target_class_walk(decl_cls, m);
-        self.nonvirtual_target_cache
-            .borrow_mut()
-            .entry(decl_cls.to_string())
-            .or_default()
-            .insert(m.to_string(), v.clone());
+        if let Some(mslot) = slot {
+            self.nonvirtual_target_cache
+                .borrow_mut()
+                .insert((cid, mslot), v.clone());
+        }
         v
     }
 
@@ -2089,11 +2088,10 @@ impl Simulator {
         start_class: &str,
         method_name: &str,
     ) -> Option<MethodDef> {
-        if let Some(hit) = self
-            .method_def_cache
-            .borrow()
-            .get(start_class)
-            .and_then(|m| m.get(method_name))
+        let start_id = self.exact_class_meta_id(start_class)?;
+        let slot = self.intern_method_slot(method_name);
+        if let Some(mslot) = slot
+            && let Some(hit) = self.method_def_cache.borrow().get(&(start_id, mslot))
         {
             return hit.clone();
         }
@@ -2103,11 +2101,12 @@ impl Simulator {
         while let Some(cn) = probe {
             if let Some(m) = self.cached_class_method(cn, method_name) {
                 if cn != start_class
+                    && let Some(mslot) = slot
+                    && let Some(def_id) = self.exact_class_meta_id(cn)
                     && let Some(shared) = self
                         .method_def_cache
                         .borrow()
-                        .get(cn)
-                        .and_then(|map| map.get(method_name))
+                        .get(&(def_id, mslot))
                         .and_then(|opt| opt.as_ref())
                 {
                     found = Some(shared.clone());
@@ -2128,20 +2127,18 @@ impl Simulator {
                 .get(cn)
                 .and_then(|class_def| class_def.extends.as_deref());
         }
-        let mut cache = self.method_def_cache.borrow_mut();
-        if let (Some(cn), Some(md)) = (def_class, &found)
-            && cn != start_class
-        {
-            cache
-                .entry(cn.to_string())
-                .or_default()
-                .entry(method_name.to_string())
-                .or_insert_with(|| Some(md.clone()));
+        if let Some(mslot) = slot {
+            let mut cache = self.method_def_cache.borrow_mut();
+            if let (Some(cn), Some(md)) = (def_class, &found)
+                && cn != start_class
+                && let Some(def_id) = self.exact_class_meta_id(cn)
+            {
+                cache
+                    .entry((def_id, mslot))
+                    .or_insert_with(|| Some(md.clone()));
+            }
+            cache.insert((start_id, mslot), found.clone());
         }
-        cache
-            .entry(start_class.to_string())
-            .or_default()
-            .insert(method_name.to_string(), found.clone());
         found
     }
 
