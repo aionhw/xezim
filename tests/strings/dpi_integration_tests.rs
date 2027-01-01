@@ -399,7 +399,8 @@ fn vpi_object_model_test() {
     );
 }
 
-/// IEEE 1800-2017 Clause 39 / Clause 40: `vpi_iterate(vpiAssertion, ...)`,
+/// IEEE 1800-2023 Clause 39 / Clause 40: `vpi_iterate(vpiAssertion, ...)`
+/// (a scope, and §39.3.1 a NULL reference for all assertions in the design),
 /// `vpi_register_assertion_cb`, `vpi_remove_cb` on assertion callback handles,
 /// `vpi_control` assertion operations (`vpiAssertionDisable`,
 /// `vpiAssertionEnable`, `vpiAssertionKill`), and assertion coverage queries.
@@ -424,6 +425,13 @@ fn vpi_assertion_test() {
         "OBJ vpiPropertyInst top.p_a",
         "OBJ vpiAssert top.A2",
         "OBJ vpiCover top.C1",
+        // §39.3.1: a NULL reference iterates all assertions in the design.
+        "NULLASSERT vpiAssertion 5",
+        "NULLASSERT vpiConcurrentAssertion 3",
+        "NULLASSERT vpiAssert 2",
+        "NULLASSERT vpiCover 1",
+        "NULLASSERT vpiPropertyDecl 1",
+        "NULLASSERT vpiPropertyInst 1",
         "COVER C1 success=10 failure=0",
     ] {
         assert_eq!(
