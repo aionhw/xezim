@@ -6,6 +6,20 @@ use crate::{log_eprintln as eprintln, log_println as println};
 use std::io::{self, Read};
 
 const BAD_FILE_DESCRIPTOR: (i32, &str) = (9, "Bad file descriptor");
+const ILLEGAL_SEEK: (i32, &str) = (29, "Illegal seek");
+
+/// IEEE 1800-2023 §21.3.1: pre-opened standard input descriptor.
+pub(super) const FD_STDIN: i32 = 0x8000_0000u32 as i32;
+
+fn read_stdin_once(buf: &mut [u8]) -> io::Result<usize> {
+    let mut stdin = io::stdin().lock();
+    loop {
+        match stdin.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => return other,
+        }
+    }
+}
 
 /// §21.3.7: the error code and the description `$ferror` reports. The text is
 /// the C library's description (`No such file or directory`), without the
@@ -55,6 +69,7 @@ enum ScanInput<'a> {
 struct ScanFile {
     fd: i32,
     failed: bool,
+    eof: bool,
 }
 
 impl ScanInput<'_> {
@@ -74,12 +89,17 @@ impl ScanInput<'_> {
             Self::File(file) => {
                 let mut byte = [0];
                 let fd = file.fd;
+                if file.eof && sim.ungetc_buf.get(&fd).is_none_or(|b| b.is_empty()) {
+                    return None;
+                }
                 if file.failed && sim.ungetc_buf.get(&fd).is_some_and(|b| !b.is_empty()) {
                     file.failed = false;
                 }
                 if sim.fread_bytes(fd, &mut byte) == 0 {
                     if sim.file_errors.contains_key(&fd) {
                         file.failed = true;
+                    } else if sim.file_eof.contains(&fd) {
+                        file.eof = true;
                     }
                     return None;
                 }
@@ -129,12 +149,17 @@ impl ScanInput<'_> {
             Self::File(file) => {
                 let mut byte = [0];
                 let fd = file.fd;
+                if file.eof && sim.ungetc_buf.get(&fd).is_none_or(|b| b.is_empty()) {
+                    return None;
+                }
                 if file.failed && sim.ungetc_buf.get(&fd).is_some_and(|b| !b.is_empty()) {
                     file.failed = false;
                 }
                 if sim.fread_bytes(fd, &mut byte) == 0 {
                     if sim.file_errors.contains_key(&fd) {
                         file.failed = true;
+                    } else if sim.file_eof.contains(&fd) {
+                        file.eof = true;
                     }
                     return None;
                 }
@@ -412,13 +437,21 @@ impl Simulator {
         }
     }
 
+    pub(super) fn is_readable_fd(&self, fd: i32) -> bool {
+        fd == FD_STDIN || self.file_handles.contains_key(&fd)
+    }
+
     pub(super) fn read_file_byte(&mut self, fd: i32, track_eof: bool) -> Option<u8> {
         if let Some(c) = self.ungetc_buf.get_mut(&fd).and_then(Vec::pop) {
             self.clear_file_error(fd);
             return Some(c);
         }
         let mut byte = [0];
-        let result = self.file_handles.get_mut(&fd)?.read(&mut byte);
+        let result = if fd == FD_STDIN {
+            read_stdin_once(&mut byte)
+        } else {
+            self.file_handles.get_mut(&fd)?.read(&mut byte)
+        };
         match self.file_io_result(fd, result)? {
             0 => {
                 if track_eof {
@@ -836,11 +869,15 @@ impl Simulator {
                 }
             })
             .unwrap_or_default();
-        if !self.file_handles.contains_key(&fd) {
+        if !self.is_readable_fd(fd) {
             return -1;
         }
         self.clear_file_error(fd);
-        let mut input = ScanInput::File(ScanFile { fd, failed: false });
+        let mut input = ScanInput::File(ScanFile {
+            fd,
+            failed: false,
+            eof: false,
+        });
         self.scan_format(&mut input, &fmt, args.get(2..).unwrap_or_default())
     }
 
@@ -865,7 +902,9 @@ impl Simulator {
     ///     sentinel absent from the table so reads/seeks on stdout no-op.
     ///   * FD  channel  → key = the raw FD value (0x8000_0000+), a large negative
     ///     i32 disjoint from the MCD range. Pre-opened STDIN/STDOUT/STDERR are
-    ///     never inserted, so they naturally miss.
+    ///     never inserted into `file_handles`; reads on STDIN and writes/flushes
+    ///     on STDOUT/STDERR are dispatched inline so close/flush/checkpoint
+    ///     continue to iterate only user-opened files.
     pub(super) fn resolve_channel_key(&self, raw: i32) -> i32 {
         let rawu = raw as u32;
         if rawu & 0x8000_0000 != 0 {
@@ -1021,12 +1060,21 @@ impl Simulator {
         self.file_errors.insert(fd, (code, message.into()));
     }
 
+    fn illegal_seek(&mut self, fd: i32) {
+        let (code, message) = ILLEGAL_SEEK;
+        self.file_errors.insert(fd, (code, message.into()));
+    }
+
     /// §21.3.5: `$ftell` returns the logical position (pushed-back bytes
     /// are still unread, so they lie before it), or EOF (-1) on error,
     /// with `$ferror` reporting the cause. A closed or never-opened
     /// descriptor is an error, not position 0.
     pub(super) fn ftell_impl(&mut self, fd: i32) -> i64 {
         use std::io::Seek;
+        if fd == FD_STDIN {
+            self.illegal_seek(fd);
+            return -1;
+        }
         let pushback = self.ungetc_buf.get(&fd).map_or(0, Vec::len) as u64;
         let Some(f) = self.file_handles.get_mut(&fd) else {
             self.bad_file_descriptor(fd);
@@ -1084,6 +1132,10 @@ impl Simulator {
                 return -1;
             }
         };
+        if fd == FD_STDIN {
+            self.illegal_seek(fd);
+            return -1;
+        }
         let Some(f) = self.file_handles.get_mut(&fd) else {
             self.bad_file_descriptor(fd);
             return -1;
@@ -1262,6 +1314,13 @@ impl Simulator {
                 self.file_writes_pending |= f.has_pending();
                 self.file_io_result(k, result);
                 written += 1;
+            } else if ku == 0x8000_0000 {
+                let (code, message) = BAD_FILE_DESCRIPTOR;
+                self.file_errors.insert(k, (code, message.into()));
+                self.warn_system_task_once(
+                    "$fwrite-stdin",
+                    "Warning: output to STDIN (0x80000000) ignored: standard input is read-only (IEEE 1800 §21.3.1)",
+                );
             } else {
                 let (code, message) = BAD_FILE_DESCRIPTOR;
                 self.file_errors.insert(k, (code, message.into()));
@@ -1294,6 +1353,8 @@ impl Simulator {
                 let ku = k as u32;
                 if ku == 0 || ku == 0x8000_0001 {
                     self.flush_stdout();
+                } else if ku == 0x8000_0000 {
+                    self.clear_file_error(k);
                 } else if ku == 0x8000_0002 {
                     let mut err = std::io::stderr();
                     self.file_io_result(k, err.flush());
@@ -1343,6 +1404,27 @@ impl Simulator {
         }
         if got == buf.len() {
             return got; // filled entirely from pushback
+        }
+        if fd == FD_STDIN {
+            let mut hit_end = false;
+            while got < buf.len() {
+                match read_stdin_once(&mut buf[got..]) {
+                    Ok(0) => {
+                        hit_end = true;
+                        break;
+                    }
+                    Ok(n) => got += n,
+                    Err(e) => {
+                        update_file_error(&mut self.file_errors, fd, &Err::<(), _>(e));
+                        return got;
+                    }
+                }
+            }
+            if hit_end {
+                self.file_eof.insert(fd);
+            }
+            self.clear_file_error(fd);
+            return got;
         }
         let Some(f) = self.file_handles.get_mut(&fd) else {
             return got;

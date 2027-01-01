@@ -6195,7 +6195,7 @@ pub struct Simulator {
     /// channel id derived from the MCD/FD value (see `resolve_channel_key`):
     /// MCD channels use their bit number (1..=30), FD channels use the raw FD
     /// value (0x8000_0000+). FD STDOUT/STDERR/STDIN and MCD bit 0 are never
-    /// inserted — they are handled inline at write time.
+    /// inserted — they are handled inline at read/write time.
     #[serde(skip)]
     file_handles: HashMap<i32, sv_file::SvFile>,
     /// `$save`/`$incsave`/`$restart` requests for the end of this slot.

@@ -8,7 +8,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
-
+- **Correctness** — Pre-opened `STDIN` (`32'h8000_0000`) is readable through
+  `$fscanf`, `$fgets`, `$fgetc`, `$fread`, `$ungetc`, `$feof` and `$ferror`,
+  and task-form `$fgets` records EOF like the function form (§21.3.1,
+  §21.3.4, §21.3.8).
 - **Correctness** — Preserve inherited members and static state across
   parameterized class specializations (§8.25).
 - **Correctness** — A null VPI reference can iterate assertions across

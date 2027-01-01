@@ -6454,7 +6454,7 @@ impl Simulator {
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                if raw == -1 || !self.file_handles.contains_key(&fd) {
+                if raw == -1 || !self.is_readable_fd(fd) {
                     Value::from_u64(u32::MAX as u64, 32)
                 } else {
                     self.ungetc_buf.entry(fd).or_default().push(raw as u8);
@@ -6489,7 +6489,7 @@ impl Simulator {
                     .first()
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                let flag = self.file_eof.contains(&fd) || !self.file_handles.contains_key(&fd);
+                let flag = self.file_eof.contains(&fd) || !self.is_readable_fd(fd);
                 Value::from_u64(flag as u64, 32)
             }
             "$fgetc" => {
