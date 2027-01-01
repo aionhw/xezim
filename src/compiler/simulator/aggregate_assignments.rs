@@ -3584,6 +3584,33 @@ impl Simulator {
         }
     }
 
+    /// §7.2.2/§6.7.1: a net of unpacked-struct type with a built-in net
+    /// type ignores the members' declared defaults; each leaf starts at
+    /// the net's default value (z for a wire, x for a trireg, …), as a
+    /// scalar net does. A user-defined nettype is not in `net_types` and
+    /// keeps the variable seeding.
+    fn seed_net_struct_leaves(
+        &mut self,
+        base: &str,
+        su: &crate::ast::types::StructUnionType,
+        net_type: crate::ast::types::NetType,
+    ) {
+        use crate::ast::types::NetType;
+        for (leaf, width, is_real) in self.unpacked_struct_leaf_keys(base, su) {
+            if is_real || width == 0 {
+                continue;
+            }
+            let v = match net_type {
+                NetType::Supply0 | NetType::Tri0 => Value::zero(width),
+                NetType::Supply1 | NetType::Tri1 => Value::ones(width),
+                NetType::TriReg => Value::all_x(width),
+                NetType::Wreal => continue,
+                _ => Value::all_z(width),
+            };
+            self.set_signal_value_by_name(&leaf, v);
+        }
+    }
+
     /// Whether `src` actually has per-member storage for `su` — guards against
     /// treating an unrelated same-named scalar as a struct source.
     /// §6.8/§7.2.1: a member of an UNPACKED struct with a 2-STATE type
@@ -3663,10 +3690,26 @@ impl Simulator {
                     _ => Vec::new(),
                 };
                 for e in elems {
-                    self.zero_two_state_members(&e, &su);
-                    // §7.2.2: each element starts with its members' declared
-                    // defaults, as a scalar variable of the type does.
-                    self.apply_struct_member_defaults(&e, &su, 0);
+                    if let Some(&net_type) = self.module.net_types.get(&vname) {
+                        self.seed_net_struct_leaves(&e, &su, net_type);
+                    } else {
+                        self.zero_two_state_members(&e, &su);
+                        // §7.2.2: each element starts with its members'
+                        // declared defaults, as a scalar variable of the
+                        // type does.
+                        self.apply_struct_member_defaults(&e, &su, 0);
+                    }
+                }
+                continue;
+            }
+            if let Some(&net_type) = self.module.net_types.get(&vname) {
+                // §7.2.2: member defaults are ignored for a net without a
+                // user-defined nettype; seed the net default instead. A
+                // packed struct net is one signal and needs no seeding.
+                if let DataType::Struct(su) = self.resolve_dt(&dt)
+                    && Self::spreads_member_wise(&su)
+                {
+                    self.seed_net_struct_leaves(&vname, &su, net_type);
                 }
                 continue;
             }
@@ -6386,10 +6429,107 @@ impl Simulator {
             }
             return;
         }
+        if dst != src && n > 0 && self.copy_plain_elems(dst, src, n) {
+            self.set_queue_size(dst, n);
+            return;
+        }
+        self.coll_elem_copies += n;
         for i in 0..n {
             self.queue_copy_elem(src, i, dst, i);
         }
         self.set_queue_size(dst, n);
+    }
+
+    /// §7.6, §7.5: copy the `n` elements of `src` to `dst` without spelling a
+    /// name for each. Returns false, with nothing copied, unless both are
+    /// queues or dynamic arrays of plain values held in placeholder cells and
+    /// one run after them (`plain_queue_cells`), where the element type is
+    /// found once for all.
+    pub(super) fn copy_plain_elems(&mut self, dst: &str, src: &str, n: u64) -> bool {
+        // A property (`<handle>#m`), a static or a row has storage or an
+        // element type of its own.
+        let special = |name: &str| {
+            name.contains(['[', '\\'])
+                || name.contains("::")
+                || name.split_once('#').is_some_and(|(h, _)| h.parse::<usize>().is_ok())
+        };
+        if special(dst)
+            || special(src)
+            || !self.has_dynamic_array(dst)
+            || self.is_associative_array(src)
+            || self.is_associative_array(dst)
+            || self.signed_class_coll(dst)
+        {
+            return false;
+        }
+        let (Ok(from), Ok(to)) = (self.plain_queue_cells(src), self.plain_queue_cells(dst)) else {
+            return false;
+        };
+        let (n_from, n_to) = (from.map_or(0, |(_, c)| c.min(n)), to.map_or(0, |(_, c)| c.min(n)));
+        if n > n_to && !self.signals.run_accepts(dst, n_to) {
+            return false;
+        }
+        let elem = if n == n_to || dst == "__xz_ret_coll__" {
+            // A cell has its type; §13.4.1: the callee has converted the
+            // values of the return snapshot.
+            None
+        } else {
+            let elem = self.integral_queue_elem(dst);
+            if elem.is_none() && self.coll_elem_real_kind(dst).is_some() {
+                return false;
+            }
+            elem
+        };
+        let mut items = if n > n_from {
+            match self.signals.clone_run(src, n_from, n) {
+                Some(items) => items,
+                None => return false,
+            }
+        } else {
+            std::collections::VecDeque::new()
+        };
+        // §6.11.1: as a read by name does, a stored element takes the
+        // signedness of the declared element type.
+        if self.module.var_decl_types.get(src).is_some_and(|dt| {
+            super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
+        }) {
+            for v in items.iter_mut().filter(|v| !v.is_real) {
+                v.is_signed = true;
+            }
+        }
+        if let Some((first, _)) = from {
+            for id in (first..first + n_from as usize).rev() {
+                let mut v = self.signal_table[id].clone();
+                if self.signal_signed[id] {
+                    v.is_signed = true;
+                }
+                items.push_front(v);
+            }
+        }
+        let mut changed = n > n_to;
+        if let Some((first, _)) = to {
+            for (i, v) in items.drain(..n_to as usize).enumerate() {
+                changed |= self.store_named_cell(first + i, v);
+            }
+        }
+        if let Some((w, signed, two_state)) = elem {
+            for v in &mut items {
+                // Most copies are between equal types.
+                if v.width != w
+                    || v.is_signed != signed
+                    || v.is_real
+                    || v.is_fill
+                    || two_state && v.has_xz()
+                {
+                    *v = Self::fit_queue_elem_to(elem, v.clone());
+                }
+            }
+        }
+        self.signals.store_run(dst, n_to, items);
+        if changed {
+            self.touch_queue(dst);
+        }
+        true
     }
 
     /// Populate a per-instance queue / dynamic-array member from an inline

@@ -523,7 +523,7 @@ impl Simulator {
                 if !self.has_dynamic_array(&*name) {
                     if let Some(ew) = self.array_bounds_opt(&*name).map(|a| a.2) {
                         return self
-                            .assoc_missing_elem_value(&name)
+                            .coll_missing_elem_value(&name)
                             .unwrap_or_else(|| Value::new(ew.max(1)));
                     }
                 }

@@ -1035,6 +1035,19 @@ pub(super) struct AssertionStat {
     pub(super) fail_count: u64,
 }
 
+/// The event of an always block or of an assertion that can clock the
+/// sampled-value calls in it.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(super) struct BlockClock {
+    /// 1 posedge, 2 negedge, 3 either edge, 0 any change.
+    pub(super) edge: u8,
+    pub(super) signal: usize,
+    /// §16.14.6: this is the block's inferred clock, which comes before the
+    /// default clocking. Otherwise it's only the best of the block's edges,
+    /// for a call that has no default clocking either.
+    pub(super) inferred: bool,
+}
+
 /// One `$rose/$fell/$stable/$changed/$past(x, @(edge clk))` call site.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct SampledWatch {
@@ -1078,6 +1091,10 @@ pub(super) struct SampledWatch {
     /// The concurrent assertion that clocks this watch, if any.
     #[serde(default)]
     pub(super) site: Option<usize>,
+    /// `activation_scope` where the call is evaluated. A sampled-value call in
+    /// the operand or the gate has its clock and history by it
+    /// (`in_watch_context`).
+    pub(super) scope: Option<String>,
     /// The program of the operand (`pure_code`), built at the first tick.
     /// Not saved: a restored watch builds it again.
     #[serde(skip)]

@@ -3110,6 +3110,25 @@ impl Simulator {
         if self.clocking_meta.contains_key(&raw) {
             return Some(raw);
         }
+        // §14.12: inlining a task inside a generate block can put
+        // the block path on the marker. Stop at the enclosing instance.
+        if let Some((scope, marker)) = raw.rsplit_once('.')
+            && matches!(marker, "__xz_default_clocking" | "__xz_default_clocking0")
+        {
+            for outer in self.scopes_to_instance(scope).skip(1) {
+                let key = format!("{outer}.{marker}");
+                if self.clocking_meta.contains_key(&key) {
+                    return Some(key);
+                }
+            }
+            // A generate block directly under the top has no instance
+            // prefix. Only its own module's default is eligible.
+            if !self.scopes_to_instance(scope).any(|s| self.instance_by_path(s).is_some())
+                && self.clocking_meta.contains_key(marker)
+            {
+                return Some(marker.to_owned());
+            }
+        }
         // §14.3: a clocking block declared in a module or interface INSTANCE
         // is registered under its instance path (`m.cb`). A bare `@(cb)` in
         // that instance's own task or process resolves through the executing

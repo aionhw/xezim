@@ -3060,20 +3060,20 @@ impl<'a> BytecodeCompiler<'a> {
             // Handle `base.field` for unpacked struct member signals.
             // e.g. `a.field1 = Tsum(...).field1;` where `a.field1` is a separate signal.
             ExprKind::MemberAccess(bx_member_access7) => {let (expr, member) = (&bx_member_access7.expr, &bx_member_access7.member);
-                if let ExprKind::Ident(hier) = &expr.kind {
-                    if hier.path.len() == 1 {
-                        let base_name = hier.path[0].name.name.as_str();
-                        let dotted = format!("{}.{}", base_name, member.name);
-                        if let Some(id) = self.lookup_signal_id_by_name(&dotted) {
-                            let w = if width == 0 {
-                                self.signal_widths.get(id).copied().unwrap_or(0)
-                            } else {
-                                width
-                            };
-                            self.emit(Insn::BlockingAssign(as_sig_id(id), val_reg, w));
-                            return true;
-                        }
+                if let Some((id, name)) = self.member_signal(lhs) {
+                    if self.in_subroutine()
+                        && self.string_signals.is_some_and(|s| s.contains(&name))
+                    {
+                        self.emit(Insn::BlockingAssignString(as_sig_id(id), val_reg));
+                        return true;
                     }
+                    let w = if width == 0 {
+                        self.signal_widths.get(id).copied().unwrap_or(0)
+                    } else {
+                        width
+                    };
+                    self.emit(Insn::BlockingAssign(as_sig_id(id), val_reg, w));
+                    return true;
                 }
                 // `arr[i].m = v` — same operands as the NBA arm.
                 if let Some((array, idx_reg, hi_reg, lo_reg, resized)) =

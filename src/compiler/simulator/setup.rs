@@ -2735,18 +2735,11 @@ impl Simulator {
                     // sampled-value calls in its body; registered with the
                     // edge blocks' (`register_sampled_watches`).
                     if Self::stmt_has_sampled_call(&body) {
-                        if let Some((ec, cid)) = resolved.iter().find_map(|s| match s.edge {
-                            EdgeKind::Posedge => Some((1u8, s.signal_id)),
-                            EdgeKind::Negedge => Some((2u8, s.signal_id)),
-                            _ => None,
-                        }) {
-                            self.proc_sampled_blocks.push((
-                                body.clone(),
-                                ab.scope.clone(),
-                                ec,
-                                cid,
-                            ));
-                        }
+                        self.proc_sampled_blocks.push((
+                            body.clone(),
+                            ab.scope.clone(),
+                            resolved.clone(),
+                        ));
                     }
                     // This body already leaves the edge path for the process path
                     // (§9.2.2: edges arriving mid-flight are missed). A compiled process

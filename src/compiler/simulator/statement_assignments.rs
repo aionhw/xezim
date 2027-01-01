@@ -1966,7 +1966,7 @@ impl Simulator {
             if cd
                 .property_types
                 .get(*seg)
-                .is_some_and(|dt| self.class_dt_is_event(&cd.name, dt))
+                .is_some_and(|dt| self.object_prop_is_event(h, &cd.name, seg, dt))
             {
                 return None;
             }
@@ -5034,7 +5034,9 @@ impl Simulator {
                     // An unpacked-struct element has no `<src>[i]` signal,
                     // only its member leaves.
                     let member_wise = self.queue_elem_struct(&src).is_some();
-                    for i in 0..sz {
+                    let copied = src != dst && self.copy_plain_elems(&dst, &src, sz);
+                    for i in if copied { sz } else { 0 }..sz {
+                        self.coll_elem_copies += 1;
                         if member_wise {
                             self.queue_copy_elem(&src, i, &dst, i);
                         } else if let Some(v) =

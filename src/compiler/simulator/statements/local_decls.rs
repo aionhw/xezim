@@ -129,6 +129,11 @@ impl Simulator {
         // with the object's `W`, which the design's parameters do not hold.
         let mut spec_res_used = false;
         let bound_typedef = match tp_concrete.as_deref() {
+            // §6.17: `T l;` with `T` bound to `event` declares an event.
+            Some("event") => Some(DataType::Simple {
+                kind: crate::ast::types::SimpleType::Event,
+                span: crate::ast::Span::dummy(),
+            }),
             Some(c) => self.bound_typedef_dt(c),
             None => self
                 .struct_with_bound_members(eff_for_spec)

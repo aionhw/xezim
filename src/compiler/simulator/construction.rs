@@ -5523,6 +5523,7 @@ impl Simulator {
                 .any(|c| !c.type_param_names.is_empty());
         if chain_is_param {
             self.respec_member_elem_widths(handle, &classes_to_init);
+            self.note_event_type_params(handle, &classes_to_init);
         }
         // Per-instance TYPE-PARAM-BOUND collection members
         // (`#(type T=int) data;` instantiated with T bound to a queue/array

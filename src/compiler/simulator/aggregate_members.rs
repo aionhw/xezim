@@ -2019,6 +2019,61 @@ impl Simulator {
         })
     }
 
+    /// §7.2: whether `e` is an unpacked-struct formal or local of the current
+    /// frame (`r`) or a member of one that is a struct itself (`r.x`), so
+    /// that it cannot be a class handle.
+    fn names_frame_struct(&self, e: &Expression) -> bool {
+        self.frame_struct_type(e).is_some()
+    }
+
+    fn frame_struct_type(&self, e: &Expression) -> Option<&crate::ast::types::StructUnionType> {
+        let dt = match &e.kind {
+            ExprKind::Paren(inner) => return self.frame_struct_type(inner),
+            ExprKind::MemberAccess(ma) => Self::struct_member_type(
+                self.frame_struct_type(&ma.expr)?,
+                &ma.member.name,
+            )?,
+            ExprKind::Ident(h) => {
+                if h.root.is_some() || h.path.iter().any(|s| s.scoped || !s.selects.is_empty()) {
+                    return None;
+                }
+                let (root, members) = h.path.split_first()?;
+                let name = &root.name.name;
+                // The frame marks each struct it holds with the key `<name>.`.
+                let frame = self.local_stack.last()?;
+                if frame.contains_key(name) || !frame.contains_key(&format!("{name}.")) {
+                    return None;
+                }
+                let mut dt = self.module.var_decl_types.get(name)?;
+                for m in members {
+                    let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
+                        return None;
+                    };
+                    dt = Self::struct_member_type(su, &m.name.name)?;
+                }
+                dt
+            }
+            _ => return None,
+        };
+        match self.resolve_dt_ref(dt) {
+            DataType::Struct(su) => Some(su),
+            _ => None,
+        }
+    }
+
+    /// The declared type of member `name` of `su`, unless it is an array.
+    pub(super) fn struct_member_type<'a>(
+        su: &'a crate::ast::types::StructUnionType,
+        name: &str,
+    ) -> Option<&'a DataType> {
+        su.members.iter().find_map(|m| {
+            m.declarators
+                .iter()
+                .any(|d| d.name.name == name && d.dimensions.is_empty())
+                .then_some(&m.data_type)
+        })
+    }
+
     pub(super) fn chain_base_packed_struct(
         &mut self,
         e: &Expression,
@@ -2061,6 +2116,13 @@ impl Simulator {
                 let Some(su) = self.chain_base_packed_struct(expr) else {
                     // §8.4/§7.2.1: a packed-struct property of a class
                     // object (`h.r` in `h.r.hdr.a`, `a[0].r.f`).
+                    // No handle is read where no object exists or the
+                    // receiver is a struct: its value is all its members,
+                    // packed for this alone.
+                    if self.no_class_objects() || self.names_frame_struct(expr) {
+                        return None;
+                    }
+                    self.member_receiver_reads += 1;
                     let h = self.eval_expr(expr).to_u64().unwrap_or(0) as usize;
                     if h == 0 || self.heap.get(h).and_then(|o| o.as_ref()).is_none() {
                         return None;

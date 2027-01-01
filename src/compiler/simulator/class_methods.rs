@@ -460,7 +460,7 @@ impl Simulator {
             ident_slow.extend(self.struct_capable_names().iter().cloned());
             for (cn, cd) in self.module.classes.iter() {
                 for (p, dt) in &cd.property_types {
-                    if self.class_dt_is_event(cn, dt) {
+                    if self.class_dt_is_event(cn, dt) || self.event_param_prop(cn, p, dt) {
                         ident_slow.insert(p.clone());
                     }
                 }
@@ -2801,7 +2801,7 @@ impl Simulator {
                         .filter(|_| arg_supplied(i))
                         .or_else(|| Self::default_actual(port));
                     let is_event_port =
-                        port.dimensions.is_empty() && self.class_dt_is_event(cname, &port.data_type);
+                        port.dimensions.is_empty() && self.method_dt_is_event(handle, cname, &port.data_type);
                     // Freeze the actual in the caller, before installing this method's
                     // receiver and locals. Ref writes go directly to that storage.
                     let ref_storage = if !is_event_port
@@ -3496,7 +3496,7 @@ impl Simulator {
                     let mut init = if matches!(
                         &method.kind,
                         ClassMethodKind::Function(f)
-                            if self.class_dt_is_event(cname, &f.return_type)
+                            if self.method_dt_is_event(handle, cname, &f.return_type)
                     ) {
                         self.note_event_handle_live();
                         let k = self.fresh_unbacked_event_key(rn);
@@ -3937,7 +3937,7 @@ impl Simulator {
                 };
                 self.fn_ret_ctx_stack.push(method_ret_ctx);
                 let frame = match &method.kind {
-                    ClassMethodKind::Function(f) if self.class_dt_is_event(cname, &f.return_type) => {
+                    ClassMethodKind::Function(f) if self.method_dt_is_event(handle, cname, &f.return_type) => {
                         ReturnPatternType::Event
                     }
                     ClassMethodKind::Function(f) if Self::ret_may_take_pattern(&f.return_type) => {

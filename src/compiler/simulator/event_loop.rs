@@ -693,7 +693,11 @@ impl Simulator {
                 if self.cascade_limit_explicit {
                     break;
                 }
-                if (cascade_iter - cascade_limit).is_multiple_of(SAMPLE)
+                // The first sample can only be compared with a later one, so it
+                // waits a window too: a cascade that ends soon (a few deltas
+                // of a long relay) never pays for a hash of the whole state.
+                if cascade_iter - cascade_limit >= SAMPLE
+                    && (cascade_iter - cascade_limit).is_multiple_of(SAMPLE)
                     && self
                         .progress_state_hash(None)
                         .is_some_and(|state| !seen_states.insert(state))
@@ -4048,6 +4052,7 @@ impl Simulator {
         chatter!("[PROF] condition_waiter_checks={}", self.cond_waiter_checks);
         chatter!("[PROF] vm_direct_calls={}", self.vm_direct_calls);
         chatter!("[PROF] queue_elem_moves={}", self.queue_elem_moves);
+        chatter!("[PROF] coll_elem_copies={}", self.coll_elem_copies);
         chatter!(
             "[PROF] row_clear_keys={}",
             super::statements::ROW_CLEAR_KEYS.load(std::sync::atomic::Ordering::Relaxed)

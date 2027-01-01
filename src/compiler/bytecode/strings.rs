@@ -954,8 +954,16 @@ impl<'a> BytecodeCompiler<'a> {
                     && h.path.last().is_some_and(|s| s.selects.is_empty())
                     && self.lookup_array_name(h).is_none()
             }
-            ExprKind::MemberAccess(bx_member_access9) if self.method_mode => {let (base, member) = (&bx_member_access9.expr, &bx_member_access9.member);
-                self.dotted_string_member(base, &member.name)
+            ExprKind::MemberAccess(bx_member_access9) => {
+                let (base, member) = (&bx_member_access9.expr, &bx_member_access9.member);
+                // §6.16, §7.2, §23.6: in a subroutine also a string that is a
+                // signal of its own, in an unpacked-struct variable, instance
+                // or interface.
+                (self.method_mode && self.dotted_string_member(base, &member.name))
+                    || self.in_subroutine()
+                        && self.member_signal(lhs).is_some_and(|(_, name)| {
+                            self.string_signals.is_some_and(|s| s.contains(&name))
+                        })
             }
             _ => false,
         }

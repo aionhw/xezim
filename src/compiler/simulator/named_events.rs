@@ -62,6 +62,188 @@ impl Simulator {
         false
     }
 
+    /// The spellings that can name the `event` type as a class type argument:
+    /// `event` and the typedefs of it (§6.18).
+    fn event_type_names(&self) -> &HashSet<String> {
+        self.event_type_names_cell.get_or_init(|| {
+            let mut names: HashSet<String> = HashSet::default();
+            names.insert("event".to_string());
+            let mut add = |n: &str| {
+                names.insert(n.to_string());
+                names.insert(n.rsplit(['.', ':']).next().unwrap_or(n).to_string());
+            };
+            for (n, dt) in &self.module.typedef_types {
+                if self.is_event_data_type(dt) {
+                    add(n);
+                }
+            }
+            for (cn, cd) in &self.module.classes {
+                for (n, dt) in &cd.typedef_targets {
+                    if self.class_dt_is_event(cn, dt) {
+                        add(n);
+                    }
+                }
+            }
+            names
+        })
+    }
+
+    /// Does `bound`, what a class type parameter is bound to, name `event`?
+    pub(super) fn type_binding_is_event(&self, bound: &str) -> bool {
+        let bound = bound.trim();
+        self.event_type_names().contains(bound)
+            && (bound == "event"
+                || self
+                    .resolve_type_binding_dt(bound)
+                    .is_some_and(|dt| self.is_event_data_type(&dt)))
+    }
+
+    /// The type parameter of class `cn` that `dt` names, through the class's
+    /// own typedefs.
+    fn class_dt_type_param<'a>(&'a self, cn: &str, mut dt: &'a DataType) -> Option<&'a str> {
+        let cd = self.module.classes.get(cn)?;
+        if cd.type_param_names.is_empty() {
+            return None;
+        }
+        for _ in 0..16 {
+            let DataType::TypeReference {
+                name,
+                dimensions,
+                type_args,
+                ..
+            } = dt
+            else {
+                return None;
+            };
+            if !dimensions.is_empty() || !type_args.is_empty() || !name.scopes.is_empty() {
+                return None;
+            }
+            let tn = name.name.name.as_str();
+            if cd.type_param_names.iter().any(|t| t == tn) {
+                return Some(tn);
+            }
+            dt = self.class_local_typedef(cn, tn)?;
+        }
+        None
+    }
+
+    /// §8.25: is `dt`, the type of a formal, local or return value of a method
+    /// of class `cn`, `event` for the object `handle` (0: for the active
+    /// specialization), a type parameter bound to `event` included?
+    pub(super) fn method_dt_is_event(&self, handle: usize, cn: &str, dt: &DataType) -> bool {
+        self.class_dt_is_event(cn, dt)
+            || self.class_dt_type_param(cn, dt).is_some_and(|tp| {
+                (handle != 0)
+                    .then(|| self.obj_type_param(handle, cn, tp))
+                    .flatten()
+                    .or_else(|| self.resolve_type_param_with(tp, &self.current_spec))
+                    .is_some_and(|b| self.type_binding_is_event(&b))
+            })
+    }
+
+    /// §8.25: is property `field` of the object `handle`, declared `dt` in
+    /// class `cn`, an `event`, a type parameter bound to `event` included?
+    /// `note_event_type_params` lists the latter by name, so other properties
+    /// are decided without looking a binding up.
+    pub(super) fn object_prop_is_event(
+        &self,
+        handle: usize,
+        cn: &str,
+        field: &str,
+        dt: &DataType,
+    ) -> bool {
+        self.class_dt_is_event(cn, dt)
+            || (self.event_param_prop(cn, field, dt)
+                && self
+                    .class_dt_type_param(cn, dt)
+                    .and_then(|tp| self.obj_type_param(handle, cn, tp))
+                    .is_some_and(|b| self.type_binding_is_event(&b)))
+    }
+
+    /// Is property `field` of class `cn`, declared `dt`, one that a type
+    /// parameter makes an `event` in some object constructed so far?
+    pub(super) fn event_param_prop(&self, cn: &str, field: &str, dt: &DataType) -> bool {
+        self.class_event_prop_names
+            .as_ref()
+            .is_some_and(|n| n.contains(field))
+            && self.class_dt_type_param(cn, dt).is_some()
+    }
+
+    /// §8.25: a class that binds a type parameter of a base to `event`
+    /// (`extends C#(event)`) runs the methods of `C` with events, so it shares
+    /// no compiled plan with a class extending another specialization: a
+    /// `(class, "event")` key for the object `handle` of such a class.
+    #[inline]
+    pub(super) fn event_binding_spec(&self, handle: usize) -> Option<(String, String)> {
+        if self.event_param_classes.is_empty() {
+            return None;
+        }
+        let inst = self.heap.get(handle)?.as_ref()?;
+        self.event_param_classes
+            .contains(inst.class_name.as_str())
+            .then(|| (inst.class_name.to_string(), "event".to_string()))
+    }
+
+    /// §8.25, §15.5: list the properties of the new object `handle` that a
+    /// type parameter of its class (`chain[0]`) or of an ancestor makes an
+    /// `event`, beside the ones declared so (`class_event_names`).
+    pub(super) fn note_event_type_params(
+        &mut self,
+        handle: usize,
+        chain: &[std::sync::Arc<super::elaborate::ElaboratedClass>],
+    ) {
+        let named = {
+            let names = self.event_type_names();
+            self.heap
+                .get(handle)
+                .and_then(|o| o.as_ref())
+                .is_some_and(|i| i.type_bindings().values().any(|b| names.contains(b.trim())))
+                || chain.iter().any(|cd| {
+                    cd.extends_type_args.iter().any(|a| names.contains(a.trim()))
+                        || cd.type_param_defaults.iter().any(|(_, d)| names.contains(d.trim()))
+                })
+        };
+        if !named {
+            return;
+        }
+        let mut found: Vec<String> = Vec::new();
+        let binds = chain.iter().any(|cd| {
+            cd.type_param_names.iter().any(|tp| {
+                self.obj_type_param(handle, &cd.name, tp)
+                    .is_some_and(|b| self.type_binding_is_event(&b))
+            })
+        });
+        if !binds {
+            return;
+        }
+        if let Some(leaf) = chain.first()
+            && !self.event_param_classes.contains(&leaf.name)
+        {
+            self.event_param_classes.insert(leaf.name.clone());
+        }
+        for cd in chain {
+            for (p, dt) in &cd.property_types {
+                if let Some(tp) = self.class_dt_type_param(&cd.name, dt)
+                    && self
+                        .obj_type_param(handle, &cd.name, tp)
+                        .is_some_and(|b| self.type_binding_is_event(&b))
+                {
+                    found.push(p.clone());
+                }
+            }
+        }
+        let known = self.class_event_names();
+        found.retain(|p| !known.contains(p));
+        if found.is_empty() {
+            return;
+        }
+        let mut names = (*known).clone();
+        names.extend(found);
+        self.class_event_prop_names = Some(std::rc::Rc::new(names));
+        // `ident_slow` lists these names too.
+        self.class_member_names_cell = std::cell::OnceCell::new();
+    }
+
     pub(super) fn note_event_handle_live(&mut self) {
         if self.next_event_obj_id == 0 {
             self.next_event_obj_id = 1;
@@ -824,10 +1006,22 @@ impl Simulator {
         if self.module.classes.contains_key(&cls) {
             self.static_class_event_key_named(&cls, field)
         } else {
-            let (base, sig) = self.resolve_class_scope_prefix(&cls)?;
+            let Some((base, sig)) = self.resolve_class_scope_prefix(&cls) else {
+                return self.handle_static_event_key(&cls, field);
+            };
             let spec = sig.map(|sig| (base.clone(), sig));
             self.static_class_event_key_named_spec(&base, field, spec.as_ref())
         }
+    }
+
+    /// §8.9: the static event `field` named through the handle variable
+    /// `var`, which needs no object: the event of the variable's class.
+    fn handle_static_event_key(&self, var: &str, field: &str) -> Option<(usize, String)> {
+        if !self.class_member_names().static_or_param.contains(field) {
+            return None;
+        }
+        let (class, spec) = self.declared_class_own_spec(var, None)?;
+        self.static_class_event_key_named_spec(&class, field, spec.as_ref())
     }
 
     pub(super) fn static_class_event_key_named(
@@ -907,7 +1101,7 @@ impl Simulator {
                 break;
             };
             if let Some(dt) = cd.property_types.get(field) {
-                return self.class_dt_is_event(&cn, dt);
+                return self.object_prop_is_event(handle, &cn, field, dt);
             }
             cur = cd.extends.clone();
         }
@@ -1807,19 +2001,24 @@ impl Simulator {
         })
     }
 
-    /// §15.5.5: the identity key of a class-property event: the null key once
-    /// the property holds `null`, else the event object its slot holds, or the
-    /// slot itself while it has never shared one.
+    /// §15.5.5: the identity key of the class event in slot `k`: the null key
+    /// once the property holds `null`, else the event object the slot holds, or
+    /// the slot itself while it has never shared one.
+    fn class_event_canon(&self, k: &(usize, String)) -> String {
+        match self.event_obj_ids.get(k).copied() {
+            Some(Self::EVENT_OBJ_NULL_ID) => Self::EVENT_NULL_KEY.to_string(),
+            Some(id) => format!("\u{2}obj{id}"),
+            None => {
+                let stamp = Self::instance_event_stamp_key(k);
+                self.event_aliases.get(&stamp).cloned().unwrap_or(stamp)
+            }
+        }
+    }
+
+    /// `class_event_canon` of the class-property event that `e` names.
     fn class_event_operand_key(&mut self, e: &Expression) -> Option<String> {
         if let Some(k) = self.expr_instance_event_elem(e) {
-            return Some(match self.event_obj_ids.get(&k).copied() {
-                Some(Self::EVENT_OBJ_NULL_ID) => Self::EVENT_NULL_KEY.to_string(),
-                Some(id) => format!("\u{2}obj{id}"),
-                None => {
-                    let stamp = Self::instance_event_stamp_key(&k);
-                    self.event_aliases.get(&stamp).cloned().unwrap_or(stamp)
-                }
-            });
+            return Some(self.class_event_canon(&k));
         }
         let leaf = match &e.kind {
             ExprKind::Ident(h) => h
@@ -1844,14 +2043,7 @@ impl Simulator {
         let k = self
             .instance_event_slot(e)
             .filter(|k| self.class_prop_declared_event(k.0, &k.1))?;
-        Some(match self.event_obj_ids.get(&k).copied() {
-            Some(Self::EVENT_OBJ_NULL_ID) => Self::EVENT_NULL_KEY.to_string(),
-            Some(id) => format!("\u{2}obj{id}"),
-            None => {
-                let stamp = Self::instance_event_stamp_key(&k);
-                self.event_aliases.get(&stamp).cloned().unwrap_or(stamp)
-            }
-        })
+        Some(self.class_event_canon(&k))
     }
 
     /// `.triggered` stamp key for a per-instance class event. Instance events
@@ -2090,7 +2282,7 @@ impl Simulator {
                 return false;
             };
             if let Some(dt) = cd.property_types.get(field) {
-                return self.class_dt_is_event(&cn, dt)
+                return self.object_prop_is_event(handle, cn, field, dt)
                     && (cd.array_properties.contains_key(field)
                         || cd.array_nd_properties.contains_key(field));
             }
@@ -2447,14 +2639,471 @@ impl Simulator {
             let now = self.time;
             let obj_key = format!("\u{2}obj{id}");
             self.event_triggered_time.insert(obj_key.clone(), now);
-            let woken = self.instance_event_waiters.take_key(&(0, obj_key));
-            for (pid, cont) in woken {
-                self.wake_now(pid, cont);
-            }
+            self.wake_event_waiters(&(0, obj_key));
         }
         for key in slots {
             self.fire_instance_event_slot(&key);
         }
+    }
+
+    /// The event `key` has been triggered: resume the processes waiting for
+    /// it, in this time slot. One whose `iff` condition is false stays parked
+    /// (§9.4.2.3).
+    fn wake_event_waiters(&mut self, key: &(usize, String)) {
+        let mut held: Vec<u64> = Vec::new();
+        for (seq, pid, guard) in self.instance_event_waiters.guards(key) {
+            if !self.event_guard_true(pid, &guard) {
+                held.push(seq);
+            }
+        }
+        let woken = self.instance_event_waiters.take_key(key, &held);
+        let mut ended: Vec<usize> = Vec::new();
+        for (pid, cont) in woken {
+            if self.instance_event_waiters.is_linked(pid) {
+                self.end_linked_wait(pid);
+                ended.push(pid);
+            } else if ended.contains(&pid) {
+                // Another term of a list with the same event.
+                continue;
+            }
+            self.wake_now(pid, cont);
+        }
+    }
+
+    /// The value of the `iff` condition `guard` for the parked process `pid`,
+    /// read in that process's scope and not in the one of the trigger.
+    fn event_guard_true(&mut self, pid: usize, guard: &Expression) -> bool {
+        // The task the process waits in, or the module its block is in.
+        let task_scope = self.process_contexts.get(&pid).and_then(|ctx| {
+            ctx.task_cleanup
+                .iter()
+                .rev()
+                .find_map(|t| t.frame_scope_hint.clone())
+        });
+        let saved_activation = self.activation_scope.replace(task_scope.clone());
+        let saved_pkgs = std::mem::take(&mut self.pkg_scope_stack);
+        let scope = task_scope
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.process_scope_hint.get(&pid).cloned());
+        let saved_scope =
+            std::mem::replace(&mut self.current_scope, scope.clone().unwrap_or_default());
+        let saved_hint = self.name_resolve_hint.replace(scope);
+        // A process without a stored context has no frames of its own.
+        let aside = (!self.process_contexts.contains_key(&pid)
+            && !self.process_context_is_default())
+        .then(|| self.take_process_context());
+        let held = self.eval_waiter_condition(pid, guard);
+        if let Some(ctx) = aside {
+            self.restore_process_context(ctx);
+        }
+        *self.name_resolve_hint.borrow_mut() = saved_hint;
+        *self.activation_scope.borrow_mut() = saved_activation;
+        self.pkg_scope_stack = saved_pkgs;
+        self.current_scope = saved_scope;
+        held
+    }
+
+    /// §9.4.2: one term of the event list that `pid` waits for has occurred.
+    /// Drop what the process parked for the other terms.
+    pub(super) fn end_linked_wait(&mut self, pid: usize) {
+        self.instance_event_waiters.remove_pid(pid);
+        self.event_waiters.remove_where(true, |p| p == pid);
+        // A condition waiter that is being re-checked sits in the event queue.
+        self.event_queue.remove_pid(pid);
+        self.condition_waiters.retain(|(p, _)| *p != pid);
+        self.ready_condition_waiters.retain(|(p, _)| *p != pid);
+        self.unindex_cond_waiter(pid);
+        if let Some(cond) = self.cond_waiter_conditions.remove(&pid) {
+            self.vc_release(&cond);
+        }
+    }
+
+    /// §9.4.2, §15.5: the receiver of a class event waited for through a null
+    /// handle (`@(c.m)` before `c = new`). There is no event to wait for yet,
+    /// so the process waits for an object first (`object_wait_cond`), as
+    /// `@(c.x)` does. `None` for every other control: a static event has no
+    /// receiver object (§8.9), and an edge needs a value.
+    pub(super) fn null_event_receiver(&mut self, event: &EventControl) -> Option<Expression> {
+        if self.module.classes.is_empty() {
+            return None;
+        }
+        let mut e = match event {
+            EventControl::HierIdentifier(e) => e,
+            EventControl::EventExpr(terms) if terms.len() == 1 && terms[0].edge.is_none() => {
+                &terms[0].expr
+            }
+            _ => return None,
+        };
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        let field = match &e.kind {
+            ExprKind::MemberAccess(m) => m.member.name.as_str(),
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() >= 2
+                    && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
+            {
+                h.path.last()?.name.name.as_str()
+            }
+            _ => return None,
+        };
+        // `string_props` lists the properties of a type parameter's type,
+        // which `class_event_names` has once such an object exists.
+        if !self.class_event_names().contains(field)
+            && !self.class_member_names().string_props.contains(field)
+        {
+            return None;
+        }
+        let receiver = match &e.kind {
+            ExprKind::MemberAccess(m) => (*m.expr).clone(),
+            ExprKind::Ident(h) => {
+                Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), e.span)
+            }
+            _ => return None,
+        };
+        if matches!(receiver.kind, ExprKind::This)
+            || self.eval_handle_expr(&receiver).is_some_and(|h| h != 0)
+        {
+            return None;
+        }
+        let declared = self.null_receiver_class(&receiver)?;
+        let (class, _) = Self::strip_class_specialization(&declared);
+        let var = Self::plain_ident_name(&receiver);
+        self.class_declares_event(&class, field, || {
+            self.spec_for_null_receiver(var.as_deref(), &declared)
+        })
+        .then_some(receiver)
+    }
+
+    /// §8.13, §8.25: does an object of `class` have a non-static `event`
+    /// property `field`, a type parameter bound to `event` included? `spec`
+    /// gives the specialization of `class`; a base has the arguments of the
+    /// `extends` clause that names it.
+    fn class_declares_event(
+        &self,
+        class: &str,
+        field: &str,
+        spec: impl FnOnce() -> Option<(String, String)>,
+    ) -> bool {
+        let mut path: Vec<&super::elaborate::ElaboratedClass> = Vec::new();
+        let mut cur = Some(class);
+        let dt = loop {
+            let Some(cd) = cur.and_then(|cn| self.module.classes.get(cn)) else {
+                return false;
+            };
+            path.push(cd);
+            if path.len() > 64 {
+                return false;
+            }
+            if let Some(dt) = cd.property_types.get(field) {
+                break dt;
+            }
+            cur = cd.extends.as_deref();
+        };
+        let Some((owner, derived)) = path.split_last() else {
+            return false;
+        };
+        if owner.static_properties.contains(field)
+            || owner.array_properties.contains_key(field)
+            || owner.array_nd_properties.contains_key(field)
+            || owner.queue_properties.contains_key(field)
+            || owner.assoc_properties.contains_key(field)
+        {
+            return false;
+        }
+        if self.class_dt_is_event(&owner.name, dt) {
+            return true;
+        }
+        let Some(tp) = self.class_dt_type_param(&owner.name, dt) else {
+            return false;
+        };
+        let mut spec = spec();
+        for (cd, base) in derived.iter().zip(&path[1..]) {
+            let args: Vec<String> = (cd.extends_type_args.iter())
+                .map(|a| {
+                    let a = a.trim();
+                    cd.type_param_names
+                        .iter()
+                        .any(|t| t == a)
+                        .then(|| self.resolve_type_param_with(a, &spec))
+                        .flatten()
+                        .unwrap_or_else(|| a.to_string())
+                })
+                .collect();
+            spec = (!args.is_empty()).then(|| (base.name.clone(), args.join(",")));
+        }
+        self.resolve_type_param_with(tp, &spec)
+            .is_some_and(|b| self.type_binding_is_event(&b))
+    }
+
+    /// The condition that `receiver` refers to an object.
+    pub(super) fn object_wait_cond(receiver: Expression) -> Expression {
+        let span = receiver.span;
+        Expression::new(
+            ExprKind::Binary {
+                op: BinaryOp::Neq,
+                left: Box::new(receiver),
+                right: Box::new(Expression::new(ExprKind::Null, span)),
+            },
+            span,
+        )
+    }
+
+    /// Has the wait of an event list that `park_event_list` parked ended?
+    /// `Some(true)` when only a null receiver got its object, so the process
+    /// waits for the list again: the last operand holds and no awaited value
+    /// has changed.
+    pub(super) fn linked_wait_ended(&mut self, cond: &Expression) -> Option<bool> {
+        let (values, rearm) = match &cond.kind {
+            ExprKind::Binary {
+                op: BinaryOp::LogOr,
+                left,
+                right,
+            } if matches!(right.kind, ExprKind::Paren(_)) => (Some(&**left), &**right),
+            _ => (None, cond),
+        };
+        if values.is_some_and(|v| self.eval_expr(v).is_true()) {
+            return Some(false);
+        }
+        self.eval_expr(rearm).is_true().then_some(true)
+    }
+
+    /// Can term `e` of an event list name an event that has no signal: a class
+    /// property, or a local or formal of the running subroutine?
+    fn term_may_be_unbacked_event(&mut self, e: &Expression) -> bool {
+        let mut e = e;
+        loop {
+            e = match &e.kind {
+                ExprKind::Paren(inner) => inner,
+                ExprKind::Index { expr, .. } => expr,
+                _ => break,
+            };
+        }
+        let leaf = match &e.kind {
+            ExprKind::Ident(h) => match h.path.last() {
+                Some(s) => s.name.name.as_str(),
+                None => return false,
+            },
+            ExprKind::MemberAccess(m) => m.member.name.as_str(),
+            _ => return false,
+        };
+        self.class_event_names().contains(leaf)
+            || (!self.local_stack.is_empty() && self.local_event_handle(leaf).is_some())
+    }
+
+    /// Does a list of several terms name an event without a signal?
+    pub(super) fn event_list_has_class_event(&mut self, event: &EventControl) -> bool {
+        matches!(event, EventControl::EventExpr(terms)
+            if terms.len() > 1 && terms.iter().any(|t| self.term_may_be_unbacked_event(&t.expr)))
+    }
+
+    /// What a process waits for at an event list (§9.4.2) that the signal
+    /// sensitivities alone do not cover: one with a class event, or one that
+    /// mixes a declared event with values that have no signal. `None` for
+    /// every other list, and when no term can be waited for.
+    pub(super) fn event_list_plan(&mut self, event: &EventControl) -> Option<EventListPlan> {
+        let EventControl::EventExpr(terms) = event else {
+            return None;
+        };
+        if terms.len() < 2 || !self.any_events_possible() {
+            return None;
+        }
+        if !self.event_list_has_class_event(event) {
+            let declared = terms.iter().any(|t| {
+                t.edge.is_none()
+                    && Self::plain_ident_name(&t.expr).is_some_and(|n| self.module.events.contains(&n))
+            });
+            if !declared || !terms.iter().any(|t| self.edge_wait_operand(&t.expr)) {
+                return None;
+            }
+        }
+        let mut plan = EventListPlan::default();
+        let (mut named, mut class_event) = (false, false);
+        for t in terms {
+            // §15.5.2: an event is waited for by its trigger. The list keeps
+            // the event a handle refers to now (§15.5.5).
+            if t.edge.is_none()
+                && let Some(canon) = self
+                    .static_class_event_key(&t.expr)
+                    .map(|k| self.class_event_canon(&k))
+                    .or_else(|| self.event_operand_key(&t.expr))
+            {
+                named = true;
+                class_event |= self.term_may_be_unbacked_event(&t.expr);
+                self.plan_event_term(canon, t.iff.clone(), &mut plan);
+                continue;
+            }
+            let one = EventControl::EventExpr(vec![t.clone()]);
+            if let Some(receiver) = self.null_event_receiver(&one) {
+                plan.receivers.push(Self::object_wait_cond(receiver));
+                continue;
+            }
+            let mut inner = &t.expr;
+            while let ExprKind::Paren(p) = &inner.kind {
+                inner = p;
+            }
+            let cond = if t.edge.is_none() && t.iff.is_none() {
+                match self.vif_value_change_cond(&one) {
+                    Some(c) => Some(c),
+                    None => match self.class_prop_value_change_cond(&one) {
+                        Some(c) => Some(c),
+                        // An automatic local is sampled in its frame.
+                        None if Self::plain_ident_name(inner)
+                            .is_some_and(|n| self.is_shadowed_by_non_event_local(&n)) =>
+                        {
+                            Some(self.value_change_cond(inner.clone()))
+                        }
+                        None => None,
+                    },
+                }
+            } else {
+                self.class_prop_edge_cond(&one)
+            };
+            match cond {
+                Some(c) => plan.conds.push(c),
+                None => {
+                    let sens = self.event_to_sens(&one);
+                    plan.sens.extend(sens);
+                }
+            }
+        }
+        for s in plan.sens.iter_mut() {
+            if !self.signal_name_to_id.contains_key(s.signal_name.as_str())
+                && let Some(resolved) = self.resolve_sens_name_via_handles(&s.signal_name)
+            {
+                s.signal_name = resolved;
+            }
+        }
+        let resolved: Vec<bool> = plan.sens.iter().map(|s| self.sens_term_resolves(s)).collect();
+        let mut keep = resolved.into_iter();
+        plan.sens.retain(|_| keep.next().unwrap_or(false));
+        // A class event can also be an alias of one that has a signal.
+        let used = !plan.keys.is_empty()
+            || !plan.guarded.is_empty()
+            || !plan.receivers.is_empty()
+            || (named && !plan.conds.is_empty())
+            || (class_event && !plan.sens.is_empty());
+        if !used {
+            for c in &plan.conds {
+                self.vc_release(c);
+            }
+            return None;
+        }
+        Some(plan)
+    }
+
+    /// Add the event with canonical name `canon` to `plan`, as
+    /// `park_canon_event_wait_cont` waits for a single one.
+    fn plan_event_term(
+        &mut self,
+        canon: String,
+        iff: Option<Expression>,
+        plan: &mut EventListPlan,
+    ) {
+        let key = if canon == Self::EVENT_NULL_KEY {
+            return;
+        } else if let Some(id) = Self::parse_instance_event_obj_id(&canon) {
+            if id == Self::EVENT_OBJ_NULL_ID {
+                return;
+            }
+            (0, canon)
+        } else if let Some(slot) = Self::parse_instance_event_slot_key(&canon) {
+            slot
+        } else if canon.starts_with("\u{3}ev#") {
+            (0, canon)
+        } else if self.signal_name_to_id.contains_key(canon.as_str()) {
+            plan.sens.push(Sensitivity {
+                signal_name: canon,
+                edge: EdgeKind::AnyEdge,
+                iff: iff.map(std::rc::Rc::new),
+                value_of: None,
+            });
+            return;
+        } else {
+            self.unbacked_event_key(&canon)
+        };
+        match iff {
+            Some(guard) => plan.guarded.push((key, guard)),
+            None => plan.keys.push(key),
+        }
+    }
+
+    /// Park `pid` for the terms of `plan`; `cont` runs once, when the first
+    /// of them occurs.
+    pub(super) fn park_event_list(
+        &mut self,
+        pid: usize,
+        plan: EventListPlan,
+        event: &EventControl,
+        span: crate::ast::Span,
+        cont: ProcCont,
+    ) {
+        // Intra-assignment waits share one id; a linked wait needs its own.
+        let pid = if is_intra_nba_pid(pid) {
+            self.alloc_intra_cond_pid()
+        } else {
+            pid
+        };
+        let null = || Box::new(Statement::new(StatementKind::Null, span));
+        // §9.4.2.3: a trigger while the guard is false leaves the process
+        // waiting for the whole list.
+        for (key, guard) in plan.guarded {
+            self.instance_event_waiters.push(InstanceEventWaiter {
+                key: InstanceEventKeys::Linked(vec![key]),
+                pid,
+                continuation: cont.clone(),
+                guard: Some(guard),
+            });
+        }
+        let any = |left: Expression, right: Expression| {
+            Expression::new(
+                ExprKind::Binary {
+                    op: BinaryOp::LogOr,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+                span,
+            )
+        };
+        let values = plan.conds.into_iter().reduce(any);
+        // A null receiver that gets its object makes the process wait for the
+        // list again, now with that object's event (`linked_wait_ended`).
+        let rearm = (plan.receivers.into_iter().reduce(any))
+            .map(|r| Expression::new(ExprKind::Paren(Box::new(r)), span));
+        // The runner skips this statement when a value has changed. Nested in
+        // the wait, it would be cached anew at every wait.
+        let again = rearm.is_some().then(|| {
+            Statement::new(
+                StatementKind::TimingControl {
+                    control: TimingControl::Event(event.clone()),
+                    stmt: null(),
+                },
+                span,
+            )
+        });
+        if let Some(cond) = values.into_iter().chain(rearm).reduce(any) {
+            let wait = Statement::new(
+                StatementKind::Wait {
+                    condition: cond.clone(),
+                    stmt: null(),
+                },
+                span,
+            );
+            let mut continuation = ProcCont::from_vec([wait].into_iter().chain(again).collect());
+            continuation.next = Some(Arc::new(cont.clone()));
+            self.park_condition_waiter(pid, continuation, &cond);
+        }
+        if !plan.sens.is_empty() {
+            let w = self.make_event_waiter_kind(pid, plan.sens, cont.clone(), false);
+            self.park_event_waiter(w);
+        }
+        self.instance_event_waiters.push(InstanceEventWaiter {
+            key: InstanceEventKeys::Linked(plan.keys),
+            pid,
+            continuation: cont,
+            guard: None,
+        });
     }
 
     fn fire_instance_event_slot(&mut self, key: &(usize, String)) {
@@ -2469,10 +3118,7 @@ impl Simulator {
                 self.sample_event_covergroups(w);
             }
         }
-        let woken = self.instance_event_waiters.take_key(key);
-        for (pid, cont) in woken {
-            self.wake_now(pid, cont);
-        }
+        self.wake_event_waiters(key);
     }
 
     /// The class-member event slot `e` names — `h.evs[i]`, `ev` in a method of
@@ -2691,7 +3337,7 @@ impl Simulator {
                 return false;
             };
             if let Some(dt) = cd.property_types.get(base) {
-                return self.class_dt_is_event(&cd.name, dt);
+                return self.object_prop_is_event(handle, &cd.name, base, dt);
             }
             cur = cd.extends.as_deref();
         }
@@ -2828,12 +3474,7 @@ impl Simulator {
             }
             let now = self.time;
             self.event_triggered_time.insert(canon.to_string(), now);
-            let woken = self
-                .instance_event_waiters
-                .take_key(&(0, canon.to_string()));
-            for (pid, cont) in woken {
-                self.wake_now(pid, cont);
-            }
+            self.wake_event_waiters(&(0, canon.to_string()));
             let slots = self.event_obj_slots.get(&id).cloned().unwrap_or_default();
             for slot in slots {
                 self.fire_instance_event_slot(&slot);
@@ -2857,12 +3498,7 @@ impl Simulator {
             }
             let now = self.time;
             self.event_triggered_time.insert(canon.to_string(), now);
-            let woken = self
-                .instance_event_waiters
-                .take_key(&(0, canon.to_string()));
-            for (pid, cont) in woken {
-                self.wake_now(pid, cont);
-            }
+            self.wake_event_waiters(&(0, canon.to_string()));
             self.settle_combinatorial();
             return;
         }
@@ -2931,10 +3567,7 @@ impl Simulator {
             let now = self.time;
             // Its `.triggered` stamp, kept apart per activation like the wait.
             self.event_triggered_time.insert(key.1.clone(), now);
-            let woken = self.instance_event_waiters.take_key(&key);
-            for (pid, cont) in woken {
-                self.wake_now(pid, cont);
-            }
+            self.wake_event_waiters(&key);
         }
         // Preserve scheduler, force, VPI and combinational checkpoints. A
         // listener-only guard would skip work unrelated to this event's fanout.

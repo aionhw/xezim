@@ -1327,6 +1327,7 @@ fn emit_insn_rust(
                 hi,
                 elem_w,
                 elem_two_state,
+                elem_null_default,
                 ..
             } = arr.as_ref()
             else {
@@ -1336,7 +1337,7 @@ fn emit_insn_rust(
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
             let ew = sig_w.get(*first_id).copied().unwrap_or(*elem_w);
-            let xall = if *elem_two_state {
+            let xall = if *elem_two_state || *elem_null_default {
                 0u64
             } else {
                 mask_c(ew.max(rw(*d)).max(1))
@@ -1405,6 +1406,7 @@ fn emit_insn_rust(
                 elem_w,
                 elem_signed,
                 elem_two_state,
+                elem_null_default,
                 ..
             } = arr.as_ref()
             else {
@@ -1420,7 +1422,7 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
-            let xall = if *elem_two_state {
+            let xall = if *elem_two_state || *elem_null_default {
                 0u64
             } else {
                 mask_c((*width).max(1))

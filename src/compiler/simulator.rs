@@ -400,7 +400,8 @@ thread_local! {}
 // 5f96: unpacked-struct results, locals and non-input formals of free functions (§7.2, §13.4.1, §13.5.2).
 // 5f97: packed method formals and results use their own stride (§7.4.1).
 // 5f98: preserve function semantics for discarded $cast results (§6.24.2).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f98;
+// 5f9a: a function lowered from VHDL compiles unless it works on an array sized at run time.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5fa0;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -1005,7 +1006,8 @@ macro_rules! write_sig {
 // parameter that it hides.
 // §10.3.2, §11.5.1: assigns to members of packed array elements compile, and a 2-state member of a
 // formal reads 0 out of range.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TI";
+// §7.4.6, Table 7-1: a dense array operand records a null element default.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TM";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1394,6 +1396,14 @@ pub struct Simulator {
     /// copied (`Simulator::decl_param_rows`).
     #[serde(skip)]
     decl_param_rows: std::cell::Cell<u64>,
+    /// Hashes of the whole simulation state taken to find a cycle
+    /// (`Simulator::state_hashes`).
+    #[serde(skip)]
+    state_hashes: std::cell::Cell<u64>,
+    /// Receivers of a member select evaluated to look for a class handle
+    /// (`Simulator::member_receiver_reads`).
+    #[serde(skip)]
+    member_receiver_reads: u64,
     /// Signals compared to find a bare name by its last segment
     /// (`Simulator::leaf_name_candidates`).
     #[serde(skip)]
@@ -2091,6 +2101,10 @@ pub struct Simulator {
     /// The `default clocking` block's real name — `##0` consults its
     /// `clocking_last_edge` entry to decide "already at the clocking event".
     default_clocking_cb: Option<String>,
+    /// §14.12: the clocking event of each scope's own `default clocking`, by
+    /// the scope's path (empty for the top module). `##N` still reads the one
+    /// `__xz_default_clocking` entry.
+    default_clockings: HashMap<Box<str>, (String, EdgeKind)>,
     /// LRM §14.4 `#1step` input skew — Preponed (slot-entry) value of every
     /// clocking-block INPUT signal, keyed by signal name. Captured at the top
     /// of each time slot BEFORE callback writes and active/NBA regions run,
@@ -2349,6 +2363,13 @@ pub struct Simulator {
     /// (#1149) Whether the `u32::MAX` marker (an entry with no resolvable
     /// read) is in `deferred_proc_entries`.
     deferred_proc_unres: bool,
+    /// Counts the times `deferred_proc_entries` was drained or rebuilt.
+    deferred_proc_gen: u64,
+    /// Per comb entry, the `deferred_proc_gen` in which all its reads were
+    /// listed: until the next drain, listing them again changes nothing.
+    deferred_entry_gen: Vec<u64>,
+    /// Reads visited to list them (`Simulator::deferred_read_visits`).
+    deferred_read_visits: u64,
     /// The buffer of a deferring settle's changed signals: the ones its
     /// process wrote (the dirty seeds), then the outputs its eager entries
     /// changed. A deferred `always` entry lists these, not every signal it
@@ -3734,6 +3755,9 @@ pub struct Simulator {
     class_real_props: HashSet<String>,
     /// Every class property name declared `event`, built on first use.
     class_event_prop_names: Option<std::rc::Rc<HashSet<String>>>,
+    /// The classes of the objects constructed so far that bind a type
+    /// parameter to `event` (`note_event_type_params`).
+    event_param_classes: HashSet<String>,
     /// Fast-path NBA buffer: pre-resolved (signal_id, value) pairs.
     nba_fast: Vec<NbaFast>,
     /// Pattern target writes collected before scheduling their NBA updates.
@@ -4398,6 +4422,9 @@ pub struct Simulator {
     /// See `class_member_names`.
     #[serde(skip)]
     class_member_names_cell: std::cell::OnceCell<ClassMemberNames>,
+    /// The names of the `event` type (`event_type_names`), built on first use.
+    #[serde(skip)]
+    event_type_names_cell: std::cell::OnceCell<HashSet<String>>,
     /// `$bits` operands known to be neither class-typed nor dynamically
     /// sized (§20.6.2), see `special_bits_operand`: a direct-mapped table of
     /// (operand expression address, its name's address, its name's length).
@@ -4613,6 +4640,10 @@ pub struct Simulator {
     /// memoizing them skips the gate + type-resolution re-validation on every
     /// one of the (mostly negative-cached) UVM calls.
     compiled_method_skip: HashSet<(u32, u32, u32)>,
+    /// Functions lowered from VHDL that work on an unpacked struct or an
+    /// array sized at run time, or call one that does, at any depth
+    /// (`generated_function_reaches_struct`).
+    generated_struct_functions: HashMap<String, bool>,
     /// class-perf adaptive tiering: per-interned-(cid, mid) call counters.
     /// Bumped ONLY by methods that passed the skip cache (plausibly
     /// compilable) and only while below the tier threshold; once a method
@@ -4765,6 +4796,10 @@ pub struct Simulator {
     /// moved one at a time by name, because the queue's elements are not a
     /// single run of plain values (`[PROF] queue_elem_moves`).
     queue_elem_moves: u64,
+    /// Elements a whole-collection copy moved one by one, by name
+    /// (`Simulator::coll_elem_copies`).
+    #[serde(skip)]
+    coll_elem_copies: u64,
     /// Stores to an element or member of a packed vector wider than 64 bits
     /// that read the whole vector out and stored it back instead of editing
     /// it in place (`[PROF] select_store_copies`).
@@ -6315,16 +6350,16 @@ pub struct Simulator {
     /// child module shares the call's span, so the scope tells them apart.
     sampled_watch_site: HashMap<usize, Vec<(Box<str>, usize)>>,
     /// §16.9.3: for a `$rose`/`$fell`/`$stable`/`$changed`/`$past` call with no
-    /// explicit `@(...)` argument and no `default clocking`, the clocking event
-    /// is inferred from the ENCLOSING procedural block's event control. Filled
-    /// in by `register_sampled_watches` (call-site span → (edge code, clock
-    /// signal id)) so the history accumulates from time 0. Keyed per
-    /// activation scope like `sampled_watch_site`.
-    sampled_site_clock: HashMap<usize, Vec<(Box<str>, (u8, usize))>>,
+    /// explicit `@(...)` argument, the clocking event of the ENCLOSING
+    /// procedural block's event control. Filled in by
+    /// `register_sampled_watches` (call-site span → `BlockClock`) so the
+    /// history accumulates from time 0. Keyed per activation scope like
+    /// `sampled_watch_site`.
+    sampled_site_clock: HashMap<usize, Vec<(Box<str>, BlockClock)>>,
     /// Edge-controlled always blocks that run as PROCESSES (blocking body)
-    /// and call a sampled-value function: (body, scope, edge code, clock id),
-    /// consumed by `register_sampled_watches` like the edge blocks.
-    proc_sampled_blocks: Vec<(Statement, String, u8, usize)>,
+    /// and call a sampled-value function: (body, scope, events), consumed by
+    /// `register_sampled_watches` like the edge blocks.
+    proc_sampled_blocks: Vec<(Statement, String, Vec<SensitivityId>)>,
     /// §16.9.3: the operand of each `$sampled` call in an always block,
     /// with the scope it resolves in, taken as the blocks are classified and
     /// consumed by `register_procedural_sampled`.

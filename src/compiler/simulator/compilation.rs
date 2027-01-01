@@ -175,21 +175,10 @@ impl Simulator {
         let mut two_state_mirrors: Vec<String> = Vec::new();
         let mut element_mirrors: Vec<(String, u32)> = Vec::new();
         for (cb_name, cd) in self.module.clocking_blocks.iter() {
-            // §14.3/§23.6: the clocking event may name its clock
-            // hierarchically (`@(posedge top.clk)` in a nested program, or
-            // `top.u.clk` from a sibling). The flattened signal table keys
-            // the root scope's signals bare and instance signals by path
-            // below the root, so a name that is not itself a signal
-            // resolves by dropping leading scope segments until one is.
+            // §14.3/§23.6: normalize a rooted clock without treating
+            // a clockvar or packed member as a bare signal of the same name.
             let clk = cd.clock_signal.as_ref().map(|i| {
-                let mut name = i.name.as_str();
-                while !self.signal_name_to_id.contains_key(name) {
-                    match name.split_once('.') {
-                        Some((_, rest)) => name = rest,
-                        None => break,
-                    }
-                }
-                name.to_string()
+                self.clock_signal_path(&i.name).to_string()
             });
             let edge = match cd.clock_edge {
                 Some(crate::ast::stmt::Edge::Negedge) => EdgeKind::Negedge,
@@ -374,6 +363,9 @@ impl Simulator {
                     self.clocking_edge
                         .insert("__xz_default_clocking0".to_string(), edge);
                     self.default_clocking_cb = Some(cb_name.clone());
+                    let scope = cb_name.rsplit_once('.').map_or("", |(scope, _)| scope);
+                    self.default_clockings
+                        .insert(scope.into(), (clk.clone(), edge));
                 }
                 // §14.3 `clocking_skew ::= edge_identifier [delay_control]`
                 // on outputs. A per-signal skew replaces the block default,

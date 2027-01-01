@@ -70,6 +70,7 @@ impl Digest {
 
 impl Simulator {
     pub(super) fn progress_state_hash(&self, current: Option<&ProcCont>) -> Option<u64> {
+        self.state_hashes.set(self.state_hashes.get() + 1);
         let mut d = Digest {
             hash: std::collections::hash_map::DefaultHasher::new(),
             valid: true,

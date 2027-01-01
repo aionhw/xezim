@@ -1221,6 +1221,8 @@ impl Simulator {
                         || lhs_id.is_some_and(|id| {
                             self.gate_fall_delay_by_id.contains_key(&id)
                                 || self.gate_off_delay_by_id.contains_key(&id)
+                                || self.module_paths.as_ref()
+                                    .is_some_and(|mp| mp.table_of(id).is_some())
                         }))
                 {
                     if let Some(id) = lhs_id {
@@ -2647,8 +2649,11 @@ impl Simulator {
         let n = self.dirty_signals.len();
         if self.deferred_proc_seen.len() < n.div_ceil(64) {
             self.deferred_proc_seen.resize(n.div_ceil(64), 0);
+            // Ids that were out of range may be in range now.
+            self.deferred_proc_gen += 1;
         }
         for id in ids {
+            self.deferred_read_visits += 1;
             if id >= n {
                 marker = true;
                 continue;
@@ -2669,6 +2674,7 @@ impl Simulator {
     /// the list (a restored checkpoint holds only the list).
     pub(super) fn rebuild_deferred_proc_seen(&mut self) {
         let n = self.dirty_signals.len();
+        self.deferred_proc_gen += 1;
         self.deferred_proc_seen.clear();
         self.deferred_proc_seen.resize(n.div_ceil(64), 0);
         self.deferred_proc_unres = false;
@@ -2905,6 +2911,7 @@ impl Simulator {
                 }
             }
             self.deferred_proc_unres = false;
+            self.deferred_proc_gen += 1;
             // The list keeps its allocation for the next deferral.
             deferred.clear();
             self.deferred_proc_entries = deferred;
@@ -3718,6 +3725,15 @@ impl Simulator {
                             }
                             self.dirty_any = true;
                         }
+                        // An entry with an unresolved read comes here on every
+                        // blocking write; its reads are listed once per drain.
+                        if self.deferred_entry_gen.len() != entries.len() {
+                            self.deferred_entry_gen.clear();
+                            self.deferred_entry_gen.resize(entries.len(), 0);
+                        }
+                        if self.deferred_entry_gen[eidx] == self.deferred_proc_gen {
+                            continue;
+                        }
                         if !entries[eidx].cold.read_sig_ranges.is_empty() {
                             for &(lo, _) in &entries[eidx].cold.read_sig_ranges {
                                 self.defer_proc_reads([lo], false);
@@ -3728,6 +3744,7 @@ impl Simulator {
                             reads.iter().map(|&x| x as usize),
                             entries[eidx].has_unresolved_reads && reads.is_empty(),
                         );
+                        self.deferred_entry_gen[eidx] = self.deferred_proc_gen;
                         continue;
                     }
                     if has_obs && !obs_pass && observer.get(eidx).copied().unwrap_or(false) {

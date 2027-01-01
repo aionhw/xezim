@@ -2401,6 +2401,10 @@ pub enum ArrayOperand {
         elem_signed: bool,
         #[serde(default)]
         elem_two_state: bool,
+        /// §7.4.6, Table 7-1: the element type reads `null` at an invalid
+        /// index (a class handle or chandle), not `'X`.
+        #[serde(default)]
+        elem_null_default: bool,
     },
     Named(String),
 }
@@ -2416,6 +2420,21 @@ impl ArrayOperand {
     pub fn elem_two_state(&self) -> bool {
         match self {
             Self::Dense { elem_two_state, .. } => *elem_two_state,
+            Self::Named(_) => false,
+        }
+    }
+
+    /// §7.4.6, Table 7-1: whether an invalid-index element read is the
+    /// all-zero value — a 2-state element's `'0` or a handle element's
+    /// `null` — rather than `'X`.
+    #[inline(always)]
+    pub fn elem_miss_is_zero(&self) -> bool {
+        match self {
+            Self::Dense {
+                elem_two_state,
+                elem_null_default,
+                ..
+            } => *elem_two_state || *elem_null_default,
             Self::Named(_) => false,
         }
     }

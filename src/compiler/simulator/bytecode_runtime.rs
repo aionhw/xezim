@@ -882,7 +882,7 @@ impl Simulator {
                                 bytecode_array_elem_width(array_name, array_first_id, signal_table)
                             }
                         };
-                        vm_regs[*dest as usize] = if array_name.elem_two_state() {
+                        vm_regs[*dest as usize] = if array_name.elem_miss_is_zero() {
                             Value::zero(w)
                         } else {
                             Value::new(w)
@@ -937,7 +937,7 @@ impl Simulator {
                     // §7.4.5 / §11.5.1: an x/z or OOB index reads 0 for 2-state
                     // elements and all-x for 4-state elements.
                     let miss_val = || {
-                        if array_name.elem_two_state() {
+                        if array_name.elem_miss_is_zero() {
                             Value::zero((*width).max(1))
                         } else {
                             Value::new((*width).max(1))
@@ -1224,7 +1224,7 @@ impl Simulator {
                         vm_regs[*dest as usize].copy_from(&view[eid]);
                     } else {
                         let w = bytecode_array_elem_width(array_name, array_first_id, view);
-                        vm_regs[*dest as usize] = if array_name.elem_two_state() {
+                        vm_regs[*dest as usize] = if array_name.elem_miss_is_zero() {
                             Value::zero(w)
                         } else {
                             Value::new(w)
@@ -1444,7 +1444,7 @@ impl Simulator {
                     // §7.4.5 / §11.5.1: an x/z or OOB index reads 0 for 2-state
                     // elements and all-x for 4-state elements.
                     let miss_val = || {
-                        if array_name.elem_two_state() {
+                        if array_name.elem_miss_is_zero() {
                             Value::zero((*width).max(1))
                         } else {
                             Value::new((*width).max(1))

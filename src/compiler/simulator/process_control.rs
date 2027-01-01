@@ -271,6 +271,21 @@ impl Simulator {
         if self.suspended_pids.contains(&pid) || self.killed_pids.contains(&pid) {
             return; // already suspended or killed — no effect
         }
+        // An event list with class events (§9.4.2) has a waiter for each kind
+        // of term.
+        if let Some(continuation) = self.instance_event_waiters.linked_continuation(pid) {
+            self.end_linked_wait(pid);
+            self.suspended_pids.insert(pid);
+            self.suspended_proc_info.insert(
+                pid,
+                SuspendedProc {
+                    continuation,
+                    original_delay_expiry: None,
+                    event_waiter: None,
+                },
+            );
+            return;
+        }
         // Try to extract the process from wherever it's parked.
         // 1) Delay (event_queue)
         if let Some((expiry, stmts)) = self.event_queue.remove_pid(pid) {

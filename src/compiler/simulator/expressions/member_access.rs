@@ -395,7 +395,9 @@ impl Simulator {
         // so the property paths below read 0; literals and parameters
         // are registered as `Class::NAME` parameters. A real property
         // of the same name wins.
-        if let Some(decl) = self.declared_receiver_class(expr) {
+        if !self.module.classes.is_empty()
+            && let Some(decl) = self.declared_receiver_class(expr)
+        {
             let mut cur = Some(decl.as_str());
             let mut guard = 0;
             while let Some(cname) = cur {

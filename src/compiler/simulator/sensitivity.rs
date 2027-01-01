@@ -3766,6 +3766,17 @@ impl Simulator {
                 invert: true,
             });
         }
+        // §28.5: a primitive buffer lowers to input ^ '0. For a single
+        // signal bit, AND with itself has the same four-state truth table,
+        // including Z -> X. Keep it on the gate path for VPI delays.
+        if let ExprKind::Binary { op: BinaryOp::BitXor, left, right } = &r.kind
+            && matches!(&right.kind, ExprKind::Number(n)
+                if matches!(**n, crate::ast::expr::NumberLiteral::UnbasedUnsized('0')))
+            && self.signal_gate_driven.get(dst.sig_id as usize) == Some(&true)
+        {
+            let a = self.try_resolve_bit_ref(left, scope_hint)?;
+            return Some(FusedGate::Bin2 { dst, a, b: a, op: GateBin::And, invert: false });
+        }
         // 3) Binary: a & b, a | b, a ^ b
         if let ExprKind::Binary { op, left, right } = &r.kind {
             let gop = match op {

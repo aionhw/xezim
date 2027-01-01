@@ -1097,9 +1097,9 @@ impl Simulator {
             return None;
         }
         let (root, steps, hops, two) = self
-            .frame_packed_geometry(dt, root.clone(), name, &steps)
+            .frame_packed_geometry(&dt, root.clone(), name, &steps)
             .or_else(|| {
-            let dt = self.module.var_decl_types.get(name)?.clone();
+            let dt = self.module.var_decl_types.get(name)?;
             self.frame_packed_geometry(dt, root, name, &steps)
         })?;
         Some((root, name, steps, hops, two))
@@ -1108,9 +1108,9 @@ impl Simulator {
     /// `frame_packed_target`'s layout of the selects `steps` of frame
     /// variable `name` declared `dt`, when it fits the variable's cell.
     #[allow(clippy::type_complexity)]
-    fn frame_packed_geometry<'e>(
-        &self,
-        mut dt: DataType,
+    fn frame_packed_geometry<'e, 't>(
+        &'t self,
+        mut dt: &'t DataType,
         mut root: std::borrow::Cow<'e, Expression>,
         name: &'e str,
         steps: &[PendingSel<'e>],
@@ -1126,14 +1126,13 @@ impl Simulator {
         // not as a packed value at `req`. Walk to that leaf, then use the
         // member's declared packed geometry for the remaining selects. Never
         // derive its shape from a different activation's name-keyed metadata.
-        while matches!(self.resolve_dt_ref(&dt), DataType::Struct(su) if !su.packed) {
+        while let DataType::Struct(su) = self.resolve_dt_ref(dt)
+            && !su.packed
+        {
             let PendingSel::Member(member) = steps.first()? else {
                 return None;
             };
-            let (member_dt, dims) = self.member_decl_type(&dt, member)?;
-            if !dims.is_empty() {
-                return None;
-            }
+            let member_dt = Self::struct_member_type(su, member)?;
             cell = std::borrow::Cow::Owned(format!("{cell}.{member}"));
             root = std::borrow::Cow::Owned(Self::append_member_expr(root.as_ref(), member));
             dt = member_dt;
@@ -1142,7 +1141,7 @@ impl Simulator {
         if steps.is_empty() {
             return None;
         }
-        let (hops, total, two) = self.packed_hops(&dt, &steps)?;
+        let (hops, total, two) = self.packed_hops(dt, &steps)?;
         let valid = if let Some(cur) = self.local_stack.last().and_then(|f| f.get(cell.as_ref())) {
             !cur.is_real && cur.width == total
         } else if self.hoisted_sub_static_names.contains(name) {
@@ -6203,18 +6202,25 @@ impl Simulator {
                 v
             }
             "$ungetc" => {
-                let ch = args
+                // IEEE 1800-2023 §21.3.4.1: $ungetc returns 0 on success
+                // and EOF (-1) on failure; unlike C ungetc it does not
+                // return the pushed-back character.
+                let raw = args
                     .first()
-                    .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as u8)
+                    .map(|a| self.eval_expr(a).to_i64().unwrap_or(0))
                     .unwrap_or(0);
                 let fd = args
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                self.ungetc_buf.entry(fd).or_default().push(ch);
-                self.file_eof.remove(&fd);
-                self.clear_file_error(fd);
-                Value::from_u64(ch as u64, 32)
+                if raw == -1 || !self.file_handles.contains_key(&fd) {
+                    Value::from_u64(u32::MAX as u64, 32)
+                } else {
+                    self.ungetc_buf.entry(fd).or_default().push(raw as u8);
+                    self.file_eof.remove(&fd);
+                    self.clear_file_error(fd);
+                    Value::zero(32)
+                }
             }
             "$fgets" => {
                 let fd = args

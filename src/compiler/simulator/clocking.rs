@@ -989,6 +989,22 @@ impl Simulator {
         }
     }
 
+    pub(super) fn clock_signal_path<'s>(&self, path: &'s str) -> &'s str {
+        if self.signal_name_to_id.contains_key(path) {
+            return path;
+        }
+        let root = self.module.name.as_str();
+        for (pos, _) in path.match_indices(root) {
+            if (pos == 0 || path.as_bytes()[pos - 1] == b'.')
+                && let Some(rest) = path[pos + root.len()..].strip_prefix('.')
+                && self.signal_name_to_id.contains_key(rest)
+            {
+                return rest;
+            }
+        }
+        path
+    }
+
     /// How many clocking blocks sample before one clocked by `clk` can tick.
     fn clocking_clock_depth(&self, clk: &str) -> usize {
         let mut clk = clk;
@@ -1061,18 +1077,7 @@ impl Simulator {
                         .get(block)
                         .and_then(|cd| cd.skew_clock.as_ref())
                         .and_then(|clock| {
-                            // §23.6: as for the block clock, a hierarchical
-                            // skew clock (`top.clk`) keys bare at the root.
-                            let mut name = clock.name.as_str();
-                            loop {
-                                if let Some(id) = self.signal_name_to_id.get(name) {
-                                    break Some(id);
-                                }
-                                match name.split_once('.') {
-                                    Some((_, rest)) => name = rest,
-                                    None => break None,
-                                }
-                            }
+                            self.signal_name_to_id.get(self.clock_signal_path(&clock.name))
                         })
                         .map(|&sid| (sid, Self::clocking_level(&self.signal_table[sid])));
                     ClockingTick {

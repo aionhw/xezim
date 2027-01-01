@@ -7451,34 +7451,9 @@ impl Simulator {
     }
 
     pub(super) fn expr_has_sampled_call(e: &Expression) -> bool {
-        match &e.kind {
-            ExprKind::SystemCall(bx_system_call) => {let (name, args) = (&bx_system_call.name, &bx_system_call.args);
-                matches!(
-                    name.as_str(),
-                    "$rose" | "$fell" | "$stable" | "$changed" | "$past"
-                ) || args.iter().any(Self::expr_has_sampled_call)
-            }
-            ExprKind::Call(bx_call) => { let args = &bx_call.args; args.iter().any(Self::expr_has_sampled_call) },
-            ExprKind::Binary { left, right, .. } => {
-                Self::expr_has_sampled_call(left) || Self::expr_has_sampled_call(right)
-            }
-            ExprKind::Unary { operand, .. } => Self::expr_has_sampled_call(operand),
-            ExprKind::Paren(inner) => Self::expr_has_sampled_call(inner),
-            ExprKind::Conditional {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                Self::expr_has_sampled_call(condition)
-                    || Self::expr_has_sampled_call(then_expr)
-                    || Self::expr_has_sampled_call(else_expr)
-            }
-            ExprKind::Concatenation(items) => items.iter().any(Self::expr_has_sampled_call),
-            ExprKind::Index { expr, index } => {
-                Self::expr_has_sampled_call(expr) || Self::expr_has_sampled_call(index)
-            }
-            _ => false,
-        }
+        let mut sites = Vec::new();
+        Self::collect_sampled_sites_expr(e, &mut sites);
+        !sites.is_empty()
     }
 
     /// A sampled-value call anywhere `scan_sampled_stmt` and
