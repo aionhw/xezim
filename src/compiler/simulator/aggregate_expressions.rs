@@ -4441,6 +4441,31 @@ impl Simulator {
                 let saved = self.current_spec.replace((base.clone(), sig.clone()));
                 let bound = self.class_spec_value_params().unwrap_or_default();
                 self.current_spec = saved;
+                if links.is_empty()
+                    && let Some(cd) = self.module.classes.get(&base)
+                    && let Some(DataType::TypeReference { name: tn, dimensions, .. }) =
+                        cd.typedef_targets.get(leaf)
+                    && !tn.has_scope()
+                    && cd.type_param_names.iter().any(|p| p == &tn.name.name)
+                    && let Some(concrete) =
+                        self.resolve_type_param_with(&tn.name.name, &Some((base.clone(), sig.clone())))
+                    && let Some(elem_w) = atom_type_keyword_width(&concrete)
+                        .or_else(|| vector_fragment_width(&concrete))
+                        .or_else(|| self.module.typedefs.get(&concrete).copied())
+                {
+                    let mult: u64 = dimensions
+                        .iter()
+                        .filter_map(|d| match d {
+                            crate::ast::types::PackedDimension::Range { left, right, .. } => {
+                                let l = super::elaborate::const_eval_i64_with_params(left, None)?;
+                                let r = super::elaborate::const_eval_i64_with_params(right, None)?;
+                                Some(l.abs_diff(r) + 1)
+                            }
+                            _ => None,
+                        })
+                        .product();
+                    return u32::try_from(u64::from(elem_w).saturating_mul(mult)).ok();
+                }
                 super::elaborate::class_scope_typedef_width(
                     &base,
                     &bound,

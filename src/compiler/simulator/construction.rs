@@ -5342,13 +5342,31 @@ impl Simulator {
                 });
                 let shape = own_shape.as_ref().unwrap_or(shape);
                 let (mut fill, elem_su) = self.class_array_elem_fill(cdef, prop, width);
+                let elem_dt = if elem_su.is_none() {
+                    self.class_prop_elem_type(cdef, prop)
+                        .cloned()
+                        .or_else(|| cdef.property_types.get(prop).cloned())
+                } else {
+                    None
+                };
+                if elem_dt.as_ref().is_some_and(|dt| {
+                    let resolved = self.resolve_dt_ref(dt);
+                    super::elaborate::is_type_real_resolved(resolved, &self.module.typedef_types)
+                        || matches!(
+                            resolved,
+                            DataType::TypeReference { name, .. }
+                                if !name.has_scope()
+                                    && instance
+                                        .type_bindings()
+                                        .get(&name.name.name)
+                                        .is_some_and(|b| self.concrete_type_real(b.trim()))
+                        )
+                }) {
+                    fill = Value::from_f64(0.0);
+                }
                 if elem_su.is_none()
                     && self.class_prop_fixed_scalar_nd(cdef, &classes_to_init, prop)
                 {
-                    let elem_dt = self
-                        .class_prop_elem_type(cdef, prop)
-                        .cloned()
-                        .or_else(|| cdef.property_types.get(prop).cloned());
                     if elem_dt.as_ref().is_some_and(|dt| {
                         matches!(
                             self.resolve_dt_ref(dt),

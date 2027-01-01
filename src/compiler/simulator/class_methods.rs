@@ -1869,6 +1869,19 @@ impl Simulator {
         }
         let mut values: HashMap<String, Value> =
             self.instance_value_params(handle).into_iter().collect();
+        if let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) {
+            let cn = inst.class_name.clone();
+            if let Some(prefix) = self.module_class_instance_scope(&cn, handle) {
+                let dot = format!("{prefix}.");
+                for (k, v) in &self.module.parameters {
+                    if let Some(bare) = k.strip_prefix(&dot)
+                        && !bare.contains('.')
+                    {
+                        values.entry(bare.to_string()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
+        }
         for (tp, tw) in self.instance_type_param_widths(handle) {
             values
                 .entry(tp)
@@ -1887,12 +1900,23 @@ impl Simulator {
         if Self::packed_dims_are_literal(dt) {
             return None;
         }
-        // Only a typedef of the class itself can be sized by its parameters;
-        // look before seeding the receiver's specialization.
-        if let DataType::TypeReference { name, .. } = dt
-            && (name.has_scope() || self.class_local_typedef(cname, &name.name.name).is_none())
-        {
-            return None;
+        // Only a typedef of the class itself or a class type parameter can be
+        // sized by its parameters; look before seeding the receiver's
+        // specialization.
+        if let DataType::TypeReference { name, dimensions, .. } = dt {
+            if name.has_scope() {
+                return None;
+            }
+            if dimensions.is_empty()
+                && let Some(bound) = self.obj_type_param(handle, cname, &name.name.name)
+                && let Some(w) = self.concrete_type_width(bound.trim())
+                && w > 0
+            {
+                return Some(w);
+            }
+            if self.class_local_typedef(cname, &name.name.name).is_none() {
+                return None;
+            }
         }
         let saved = self.seed_callee_spec_from_instance(handle, cname);
         self.this_stack.push(Some(handle));
