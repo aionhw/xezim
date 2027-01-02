@@ -8,6 +8,27 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Ignore uninstantiated ported nested modules and
+  implicitly instantiate portless nested modules (§23.4).
+- **Correctness** — Resolve expression aliases in their declared modport
+  even when multiple modports reuse the same name (§25.5.4).
+- **Correctness** — Reset unconnected input drive with `resetall` (§22.9).
+- **Performance** — A store to a constant part-select of a local or of a
+  function's result (`out[92:1] = in[91:0];`) is compiled at any width. One of
+  more than 64 bits left the whole statement that calls the function to the
+  interpreter, where x and z bits of a recursive call's operands could spread
+  to known bits (§11.5.1).
+- **Correctness** — A nonblocking assignment to a `string` class property,
+  static property or local stores the whole text (§6.16, §10.4.2). The text
+  was cut to the length the target already held.
+- **Correctness** — A sampled queue, dynamic-array, or associative-array
+  element continues to exist for assertion evaluation even when the array
+  is deleted or resized in the same time step (§16.6).
+- **Correctness** — Pre-opened `STDIN` (`32'h8000_0000`) is readable through
+  `$fscanf`, `$fgets`, `$fgetc`, `$fread`, `$ungetc`, `$feof` and `$ferror`,
+  and task-form `$fgets` records EOF like the function form (§21.3.1,
+  §21.3.4, §21.3.8).
+
 
 - **Correctness** — Preserve inherited members and static state across
   parameterized class specializations (§8.25).

@@ -491,3 +491,5 @@ mod sim_output;
 mod scoped_language;
 
 mod semantics;
+
+mod reviewed_elaboration;
