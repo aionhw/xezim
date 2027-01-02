@@ -109,6 +109,7 @@ mod gate_rise_fall_delay;
 mod iff_guard_module_scope;
 mod intra_assignment_array_capture;
 mod intra_assignment_delay;
+mod intra_zero_delay_inactive;
 mod intra_assignment_event_identifier;
 mod intra_event_list_multiterm;
 mod event_formal_actuals;
