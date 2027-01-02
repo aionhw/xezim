@@ -549,6 +549,9 @@ impl<'a> BytecodeCompiler<'a> {
         caller: Option<&Self>,
     ) -> Vec<&'s crate::ast::stmt::VarDeclarator> {
         let mut out = Vec::new();
+        // §13.5: judged on a copy in which each call statement's plain output
+        // actuals are written whole after the call (`outputs_as_writes`).
+        let judged: Option<Vec<Statement>> = caller.map(|c| c.outputs_as_writes(stmts));
         for (i, s) in stmts.iter().enumerate() {
             let StatementKind::VarDecl {
                 lifetime,
@@ -568,12 +571,149 @@ impl<'a> BytecodeCompiler<'a> {
                 Some(_) => explicit,
                 None => {
                     let rest = &stmts[i + 1..];
+                    let judged_rest = judged.as_deref().map_or(rest, |j| &j[i + 1..]);
                     !caller.is_some_and(|c| c.first_call_copies_output(&d.name.name, rest))
-                        && Self::static_local_carries(&d.name.name, Some(data_type), rest)
+                        && Self::static_local_carries(&d.name.name, Some(data_type), judged_rest)
                 }
             }));
         }
         out
+    }
+
+    /// §13.5, §13.5.2: `stmts` as the carry analysis reads it. A call
+    /// statement of a task or void function whose formals are all inputs
+    /// or outputs copies each output back to its actual when it returns,
+    /// after reading the inputs, so `f(a, x)` with `x` an output is read as
+    /// `f(a, 0); x = 0;`: the inputs keep their reads, and a plain variable
+    /// actual of an output is written whole. Any other call is left as
+    /// written. The copy is for the analysis only and keeps the shape of
+    /// `stmts` (one statement for one statement).
+    pub(super) fn outputs_as_writes(&self, stmts: &[Statement]) -> Vec<Statement> {
+        let mut out = stmts.to_vec();
+        for s in &mut out {
+            self.outputs_as_writes_in(s);
+        }
+        out
+    }
+
+    fn outputs_as_writes_in(&self, s: &mut Statement) {
+        let span = s.span;
+        if let StatementKind::Expr(e) = &s.kind
+            && let ExprKind::Call(call) = &e.kind
+            && let Some(rewritten) = self.call_outputs_as_writes(call, span)
+        {
+            *s = rewritten;
+            return;
+        }
+        match &mut s.kind {
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.outputs_as_writes_in(then_stmt);
+                if let Some(e) = else_stmt {
+                    self.outputs_as_writes_in(e);
+                }
+            }
+            StatementKind::Case { items, .. } => {
+                for it in items {
+                    self.outputs_as_writes_in(&mut it.stmt);
+                }
+            }
+            StatementKind::For { body, .. }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body } => self.outputs_as_writes_in(body),
+            StatementKind::SeqBlock { stmts, .. } => {
+                for c in stmts.iter_mut() {
+                    self.outputs_as_writes_in(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `f(a, x)` as `begin f(a, 0); x = 0; end` (see `outputs_as_writes`);
+    /// None when the call is not of that kind.
+    fn call_outputs_as_writes(
+        &self,
+        call: &crate::ast::expr::CallData,
+        span: crate::ast::Span,
+    ) -> Option<Statement> {
+        let ExprKind::Ident(h) = &call.func.kind else {
+            return None;
+        };
+        if h.root.is_some() || h.path.iter().any(|seg| !seg.selects.is_empty()) {
+            return None;
+        }
+        let name = Self::hier_raw_name(h);
+        let ports = match (
+            self.tasks.and_then(|t| t.get(&name)),
+            self.functions.and_then(|f| f.get(&name)),
+        ) {
+            (Some(td), _) => &td.ports,
+            (None, Some(fd)) if matches!(fd.return_type, crate::ast::types::DataType::Void(_)) => {
+                &fd.ports
+            }
+            _ => return None,
+        };
+        if ports.len() != call.args.len()
+            || ports
+                .iter()
+                .any(|p| !matches!(p.direction, PortDirection::Input | PortDirection::Output))
+        {
+            return None;
+        }
+        let zero = || {
+            Expression::new(
+                ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Real(0.0))),
+                span,
+            )
+        };
+        let mut args = call.args.clone();
+        let mut writes: Vec<Statement> = Vec::new();
+        for (p, a) in ports.iter().zip(args.iter_mut()) {
+            if !matches!(p.direction, PortDirection::Output) {
+                continue;
+            }
+            let plain = matches!(&a.kind, ExprKind::Ident(ah)
+                if ah.root.is_none() && ah.path.len() == 1 && ah.path[0].selects.is_empty());
+            if !plain {
+                return None;
+            }
+            writes.push(Statement::new(
+                StatementKind::BlockingAssign {
+                    lvalue: a.clone(),
+                    rvalue: zero(),
+                },
+                span,
+            ));
+            *a = zero();
+        }
+        if writes.is_empty() {
+            return None;
+        }
+        let mut stmts = vec![Statement::new(
+            StatementKind::Expr(Expression::new(
+                ExprKind::Call(Box::new(crate::ast::expr::CallData {
+                    func: call.func.clone(),
+                    args,
+                })),
+                span,
+            )),
+            span,
+        )];
+        stmts.extend(writes);
+        Some(Statement::new(
+            StatementKind::SeqBlock {
+                name: None,
+                stmts: stmts.into(),
+            },
+            span,
+        ))
     }
 
     /// §6.21: whether a block whose static locals `carried` carry from one
@@ -792,14 +932,14 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// The register a carried static local's compiled declaration bound,
     /// with the declared default; None for a local not held in one plain
-    /// register (a string, real, class handle, array or collection).
+    /// register (a string, class handle, array or collection). A real is
+    /// one: its register holds the real value the cell keeps (§6.12).
     pub(super) fn static_cell_reg(
         &self,
         name: &str,
         dt: &crate::ast::types::DataType,
     ) -> Option<(RegId, Value)> {
-        if self.local_var_is_real.contains(name)
-            || self.local_var_is_string.contains(name)
+        if self.local_var_is_string.contains(name)
             || self.local_array_regs.contains_key(name)
             || self.local_coll_names.contains(name)
             || self.method_handle_names.contains(name)

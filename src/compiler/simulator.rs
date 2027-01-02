@@ -402,7 +402,9 @@ thread_local! {}
 // 5f97: packed method formals and results use their own stride (§7.4.1).
 // 5f98: preserve function semantics for discarded $cast results (§6.24.2).
 // 5f9a: a function lowered from VHDL compiles unless it works on an array sized at run time.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5fa1;
+// 5fa2: process blocks carry real static locals, split unpacked-struct locals into members,
+//       read void-function outputs as writes and skip unread initial values (§6.21, §7.2, §13.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5fa2;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

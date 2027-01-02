@@ -415,6 +415,88 @@ impl<'a> BytecodeCompiler<'a> {
         Some(true)
     }
 
+    /// §7.2, §6.21: the block `stmts` with its unpacked-struct locals split
+    /// into member locals (`struct_block_locals::rewrite`), or None.
+    fn split_struct_block_locals(
+        &self,
+        stmts: &[Statement],
+    ) -> Option<(
+        Vec<Statement>,
+        Vec<crate::compiler::struct_block_locals::Leaves>,
+    )> {
+        if !stmts
+            .iter()
+            .any(|s| matches!(s.kind, StatementKind::VarDecl { .. }))
+        {
+            return None;
+        }
+        let members_of = |dt: &crate::ast::types::DataType| self.sra_struct_members_of(dt, None);
+        let arg_is_input = |func: &Expression, i: usize| -> Option<bool> {
+            let name = self.resolve_sra_callee(func)?;
+            let fd = self.functions?.get(&name)?;
+            fd.ports
+                .get(i)
+                .map(|p| matches!(p.direction, crate::ast::types::PortDirection::Input))
+        };
+        let env = crate::compiler::struct_block_locals::Env {
+            members_of: &members_of,
+            arg_is_input: &arg_is_input,
+        };
+        crate::compiler::struct_block_locals::rewrite(stmts, &env)
+    }
+
+    /// §7.2, §13.4.1: `r = f(args)` for a split struct local `r`: the call
+    /// inlined once (`compile_struct_call_multi`), each member's output
+    /// moved to the member's local. None for any other statement.
+    fn compile_struct_local_call(&mut self, stmt: &Statement) -> Option<bool> {
+        if self.struct_local_leaves.is_empty() {
+            return None;
+        }
+        let StatementKind::BlockingAssign { lvalue, rvalue } = &stmt.kind else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &lvalue.kind else {
+            return None;
+        };
+        if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+            return None;
+        }
+        let leaves = self.struct_local_leaves.get(&h.path[0].name.name)?.clone();
+        let ExprKind::Call(call) = &rvalue.kind else {
+            self.bail("struct_local_whole");
+            return Some(false);
+        };
+        let Some(outputs) = self.compile_struct_call_multi(&call.func, &call.args) else {
+            self.bail("struct_local_call");
+            return Some(false);
+        };
+        if outputs.len() != leaves.len() {
+            self.bail("struct_local_call");
+            return Some(false);
+        }
+        for (member, leaf) in &leaves {
+            let Some((_, reg, is_real, _)) = outputs.iter().find(|o| &o.0 == member) else {
+                self.bail("struct_local_call");
+                return Some(false);
+            };
+            let Some(&(leaf_reg, leaf_w)) = self.local_var_regs.get(leaf) else {
+                self.bail("struct_local_call");
+                return Some(false);
+            };
+            let leaf_real = self.local_var_is_real.contains(leaf);
+            if leaf_real != *is_real {
+                self.bail("struct_local_call");
+                return Some(false);
+            }
+            self.emit(Insn::Move(leaf_reg, *reg));
+            if !leaf_real && leaf_w > 0 {
+                self.emit(Insn::Resize(leaf_reg, leaf_w));
+                self.emit_local_fit(leaf_reg);
+            }
+        }
+        Some(true)
+    }
+
     fn compile_unpacked_struct_copy(&mut self, stmt: &Statement) -> Option<bool> {
         let map = self.unpacked_structs?;
         let (lvalue, rvalue, nb_delay) = match &stmt.kind {
@@ -859,6 +941,9 @@ impl<'a> BytecodeCompiler<'a> {
         if Self::writes_through_dollar(stmt) {
             self.bail("dollar_lvalue");
             return false;
+        }
+        if let Some(done) = self.compile_struct_local_call(stmt) {
+            return done;
         }
         if let Some(done) = self.compile_unpacked_struct_copy(stmt) {
             if !done {
@@ -2238,14 +2323,46 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_fallback(stmt)
             }
             StatementKind::SeqBlock { name, stmts } => {
+                // §7.2: unpacked-struct locals of a process block become one
+                // register local per member (`struct_block_locals`); the
+                // rewritten block is compiled in place of this one.
+                if !self.method_mode
+                    && self.inlining_stack.is_empty()
+                    && let Some((split, leaves)) = self.split_struct_block_locals(stmts)
+                {
+                    let saved = self.struct_local_leaves.clone();
+                    self.struct_local_leaves.extend(leaves);
+                    let block = Statement::new(
+                        StatementKind::SeqBlock {
+                            name: name.clone(),
+                            stmts: split.into(),
+                        },
+                        stmt.span,
+                    );
+                    let ok = self.compile_stmt(&block);
+                    self.struct_local_leaves = saved;
+                    return ok;
+                }
                 // §6.21: a static local of a process block keeps its value
                 // between activations. The block works on it in a register
                 // seeded from the variable's cell after its declaration and
                 // written back where the block ends (`static_cells_fit`);
                 // any other shape stays with the interpreter.
                 let carried: Vec<String> = if !self.method_mode && self.inlining_stack.is_empty() {
-                    let decls = Self::carried_static_decls(stmts, Some(self));
-                    if !decls.is_empty() && !self.static_cells_fit(stmts, name.as_ref(), &decls) {
+                    // §7.2: a split struct local's `r = f(...)` writes each
+                    // of its member locals whole (`struct_block_locals`).
+                    let judged_owned;
+                    let judged: &[Statement] = if self.struct_local_leaves.is_empty() {
+                        stmts
+                    } else {
+                        judged_owned = crate::compiler::struct_block_locals::judged_for_carry(
+                            stmts,
+                            &self.struct_local_leaves,
+                        );
+                        &judged_owned
+                    };
+                    let decls = Self::carried_static_decls(judged, Some(self));
+                    if !decls.is_empty() && !self.static_cells_fit(judged, name.as_ref(), &decls) {
                         self.bail("static_block_local");
                         return false;
                     }
@@ -2253,6 +2370,39 @@ impl<'a> BytecodeCompiler<'a> {
                 } else {
                     Vec::new()
                 };
+                let saved_written_first = self.decl_written_first.clone();
+                if !self.method_mode && self.inlining_stack.is_empty() {
+                    let judged = crate::compiler::struct_block_locals::judged_for_carry(
+                        stmts,
+                        &self.struct_local_leaves,
+                    );
+                    let judged = self.outputs_as_writes(&judged);
+                    for (i, s) in stmts.iter().enumerate() {
+                        let StatementKind::VarDecl {
+                            declarators,
+                            data_type,
+                            ..
+                        } = &s.kind
+                        else {
+                            continue;
+                        };
+                        for d in declarators {
+                            if d.init.is_none()
+                                && d.dimensions.is_empty()
+                                && !carried.contains(&d.name.name)
+                                && !Self::static_local_carries(
+                                    &d.name.name,
+                                    Some(data_type),
+                                    &judged[i + 1..],
+                                )
+                            {
+                                self.decl_written_first.insert(d.name.name.clone());
+                            } else {
+                                self.decl_written_first.remove(&d.name.name);
+                            }
+                        }
+                    }
+                }
                 let mut cells: Vec<(String, RegId)> = Vec::new();
                 let saved_locals = self.local_var_regs.clone();
                 let saved_decl_locals = self.decl_local_regs.clone();
@@ -2371,6 +2521,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.decl_local_regs = saved_decl_locals;
                 self.frame_array_vars = saved_frame_arrays;
                 self.local_var_is_real = saved_reals;
+                self.decl_written_first = saved_written_first;
                 self.local_var_is_string = saved_strings;
                 ok
             }

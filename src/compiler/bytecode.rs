@@ -1578,6 +1578,13 @@ pub struct BytecodeCompiler<'a> {
     /// `emit_to_real` — a plain register bind would leave an integral actual
     /// as integer bits and `t / 2` style body arithmetic would truncate.
     local_var_is_real: HashSet<String>,
+    /// §7.2: the unpacked-struct locals of the process block being compiled
+    /// that `struct_block_locals` split into one register local per member:
+    /// name -> (member, leaf local) pairs.
+    struct_local_leaves: HashMap<String, Vec<(String, String)>>,
+    /// §6.21: block locals (declared without an initializer) of the process
+    /// block being compiled that every path writes whole before reading.
+    decl_written_first: HashSet<String>,
     /// SMALL fixed-shape local arrays of an inlined pure body (`real row
     /// [0:3]`): one register per element, values kept WHOLE (real elements
     /// stay real — no bit packing). A dynamic index compiles to a
@@ -1853,6 +1860,8 @@ impl<'a> BytecodeCompiler<'a> {
             string_signals: None,
             local_var_is_string: HashSet::default(),
             local_var_is_real: HashSet::default(),
+            struct_local_leaves: HashMap::default(),
+            decl_written_first: HashSet::default(),
             local_var_array: HashMap::default(),
             const_var_binds: HashMap::default(),
             purity_depth: std::cell::Cell::new(0),

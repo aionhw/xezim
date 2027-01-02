@@ -9,6 +9,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 ### Unreleased
 
 
+- **Performance** — Process blocks that declare their working values inside
+  them run compiled: a static `real` local that carries between wakes stays
+  in a register, an unpacked-struct local of scalar members becomes one
+  register local per member (assigned from a struct-returning call, a
+  pattern or another struct, read by member, passed whole to an input
+  formal), void-function outputs count as writes when deciding what
+  carries, and a local written before any read skips its initial value
+  (§6.21, §7.2, §13.5).
 - **Correctness** — Preserve inherited members and static state across
   parameterized class specializations (§8.25).
 - **Correctness** — A null VPI reference can iterate assertions across
