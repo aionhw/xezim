@@ -176,6 +176,7 @@ mod static_typedef_singleton;
 mod stmt_local_scoped_decls;
 mod streaming_and_typedef_array_width;
 mod stream_unpacked_struct_s2;
+mod stream_untagged_union_first_member;
 mod struct_copy_and_queue_ops;
 mod struct_member_array_of_structs_copy;
 mod struct_member_typedef_element_dims;
