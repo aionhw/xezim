@@ -2378,9 +2378,20 @@ impl Simulator {
                         if self.sva_sites[idx].procedural {
                             let mut env = self.sva_sites[idx].lv_init.clone();
                             for (k, name) in &self.sva_sites[idx].captured {
-                                if let Some(v) =
-                                    self.local_stack.last().and_then(|m| m.get(name.as_str()))
-                                {
+                                // §16.14.6.1: an automatic variable is in
+                                // the frame; a static block local captured
+                                // under `const'` lives in its cell.
+                                let v = self
+                                    .local_stack
+                                    .last()
+                                    .and_then(|m| m.get(name.as_str()))
+                                    .or_else(|| {
+                                        self.static_block_decl_names
+                                            .contains(name.as_str())
+                                            .then(|| self.sig_get(name.as_str()))
+                                            .flatten()
+                                    });
+                                if let Some(v) = v {
                                     env[*k] = v.clone();
                                 }
                             }

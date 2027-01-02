@@ -5962,6 +5962,7 @@ impl Simulator {
             active_sva_site: None,
             sva_preponed: HashMap::default(),
             sva_preponed_names: HashMap::default(),
+            sva_static_init_values: HashMap::default(),
             sva_static_before: HashMap::default(),
             sva_sample_depth: 0,
             sva_preponed_slot: None,

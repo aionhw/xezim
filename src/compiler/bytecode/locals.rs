@@ -568,12 +568,41 @@ impl<'a> BytecodeCompiler<'a> {
                 Some(_) => explicit,
                 None => {
                     let rest = &stmts[i + 1..];
-                    !caller.is_some_and(|c| c.first_call_copies_output(&d.name.name, rest))
-                        && Self::static_local_carries(&d.name.name, Some(data_type), rest)
+                    // §16.14.6.1: a procedural concurrent assertion samples
+                    // the variable (or captures it under `const'`), so its
+                    // final value must reach its cell even when the
+                    // procedure itself overwrites it before reading it.
+                    Self::property_assertion_refs(&d.name.name, rest)
+                        || (!caller
+                            .is_some_and(|c| c.first_call_copies_output(&d.name.name, rest))
+                            && Self::static_local_carries(&d.name.name, Some(data_type), rest))
                 }
             }));
         }
         out
+    }
+
+    /// §16.14.6.1: does a procedural concurrent assertion in `stmts` name
+    /// `name`, in its property or its action blocks?
+    fn property_assertion_refs(name: &str, stmts: &[Statement]) -> bool {
+        fn refs(name: &str, s: &Statement) -> bool {
+            if let StatementKind::Assertion(a) = &s.kind
+                && a.is_property
+            {
+                let mut sc = super::fb_scan::FbScan::new(None);
+                sc.expr(&a.expr);
+                for x in a.action.iter().chain(&a.else_action) {
+                    sc.stmt(x);
+                }
+                if sc.names.iter().any(|(n, _)| n == name) {
+                    return true;
+                }
+            }
+            let mut out = false;
+            stmt_children(s, &mut |c| out |= refs(name, c));
+            out
+        }
+        stmts.iter().any(|s| refs(name, s))
     }
 
     /// §6.21: whether a block whose static locals `carried` carry from one

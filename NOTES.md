@@ -8,7 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
-
+- **Correctness** — A procedural concurrent assertion reading a static
+  process-block local uses its Preponed sampled value, while a `const'`
+  cast or an automatic local keeps its queued value (§16.14.6.1).
 - **Correctness** — Preserve inherited members and static state across
   parameterized class specializations (§8.25).
 - **Correctness** — A null VPI reference can iterate assertions across

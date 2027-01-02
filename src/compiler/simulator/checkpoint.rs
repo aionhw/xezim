@@ -142,7 +142,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.25: event_type_names_cell.
 // §9.4.2: InstanceEventKeys::Linked.
 // §9.4.2.3: InstanceEventWaiter::guard.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc5";
+// §16.14.6.1: sva_static_init_values.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xc6";
 
 #[derive(Default)]
 struct Session {
@@ -2099,6 +2100,7 @@ checkpoint_state!(
     suspended_proc_info,
     sva_preponed,
     sva_preponed_names,
+    sva_static_init_values,
     sva_preponed_slot,
     has_guarded_assertion_clock,
     sva_sites,

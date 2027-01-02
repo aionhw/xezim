@@ -1924,6 +1924,10 @@ pub struct Simulator {
     /// associative-array elements that live in `signals` / `assoc_tables`
     /// rather than `signal_table`.
     sva_preponed_names: HashMap<String, Value>,
+    /// §6.21/§16.14.6.1: the declaration value (initializer or default) of
+    /// each static process-block local, recorded when its hoisted
+    /// declaration runs; the sampled value of its first clock cycle.
+    sva_static_init_values: HashMap<String, Value>,
     // §16.5.1: first value before a static property changes in this slot.
     sva_static_before: HashMap<String, Value>,
     sva_sample_depth: usize,
