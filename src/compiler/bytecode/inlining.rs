@@ -1170,7 +1170,7 @@ impl<'a> BytecodeCompiler<'a> {
         (!out.is_empty()).then_some(())
     }
 
-    fn sra_struct_members_of(
+    pub(super) fn sra_struct_members_of(
         &self,
         dt: &crate::ast::types::DataType,
         scope: Option<&str>,
@@ -3472,6 +3472,10 @@ impl<'a> BytecodeCompiler<'a> {
                     self.emit_real_to_int_fit(slot, expr, width);
                 }
             }
+            // §6.21, §6.8: a block local that every path writes whole
+            // before reading it (`decl_written_first`) never shows its
+            // initial value, so the value is not loaded.
+            None if !is_string && self.decl_written_first.contains(&decl.name.name) => {}
             None => {
                 let value = if is_real {
                     Value::from_f64(0.0)
@@ -3482,12 +3486,15 @@ impl<'a> BytecodeCompiler<'a> {
             }
         }
         let name = &decl.name.name;
+        let unloaded = decl.init.is_none() && !is_string && self.decl_written_first.contains(name);
         if is_real {
-            self.emit_to_real(slot);
+            if !unloaded {
+                self.emit_to_real(slot);
+            }
             self.local_var_is_real.insert(name.clone());
         } else {
             self.local_var_is_real.remove(name);
-            if width > 0 {
+            if width > 0 && !unloaded {
                 self.emit(Insn::Resize(slot, width));
                 self.emit_local_fit(slot);
             }
@@ -3519,7 +3526,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         self.local_var_regs.insert(name.clone(), (slot, width));
         self.record_local_packed_type(slot, data_type);
-        if !is_real && width > 0 && !self.local_kinds.contains_key(&slot) {
+        if !is_real && width > 0 && !unloaded && !self.local_kinds.contains_key(&slot) {
             // §6.11.1: a 2-state packed array or struct drops the x and z
             // of its initial value.
             self.emit_local_fit(slot);
