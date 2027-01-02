@@ -169,3 +169,4 @@ mod packed_elem_member_assigns;
 mod const_left_operands;
 mod wide_constant_selects;
 mod deferred_reads_listed_once;
+mod process_block_locals;
