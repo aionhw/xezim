@@ -8,7 +8,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
-
+- **Correctness** — Juxtaposing two clocking events nullifies the first:
+  `@(posedge d) @(posedge c) x` attempts on `c` alone (§16.13.3).
 - **Correctness** — Preserve inherited members and static state across
   parameterized class specializations (§8.25).
 - **Correctness** — A null VPI reference can iterate assertions across

@@ -2344,11 +2344,30 @@ impl Simulator {
                     if clocked.is_none() {
                         clocked = match &resolved_expr.kind {
                             ExprKind::SvaClocked(bx_sva_clocked) => {let (events, body) = (&bx_sva_clocked.events, &bx_sva_clocked.body);
+                                // §16.13.3: juxtaposing two clocking events
+                                // nullifies the first, so `@(d) @(c) x` is
+                                // `@(c) x` — attempts start on `c` alone,
+                                // through any parentheses around the inner
+                                // clocked body.
                                 let mut events = events.clone();
+                                let mut body = (**body).clone();
+                                loop {
+                                    let mut inner = &body;
+                                    while let ExprKind::Paren(p) = &inner.kind {
+                                        inner = p;
+                                    }
+                                    match &inner.kind {
+                                        ExprKind::SvaClocked(bx_inner) => {
+                                            events = bx_inner.events.clone();
+                                            body = (*bx_inner.body).clone();
+                                        }
+                                        _ => break,
+                                    }
+                                }
                                 self.sva_resolve_inferred_events(
                                     &mut events, a.inferred_clock.as_deref(), a.span,
                                 );
-                                Some((events, (**body).clone()))
+                                Some((events, body))
                             }
                             _ => self
                                 .sva_assertion_clock(
