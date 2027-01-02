@@ -3576,7 +3576,8 @@ impl Simulator {
         intra_cycles: Option<u64>,
         rhs_is_string: bool,
     ) {
-        let val = if !val.is_real && !rhs_is_string && self.lvalue_is_string_target(packed_lvalue) {
+        let string_target = !val.is_real && self.lvalue_is_string_target(packed_lvalue);
+        let val = if string_target && !rhs_is_string {
             val.sv_string_strip_nul()
         } else {
             val
@@ -3788,8 +3789,8 @@ impl Simulator {
             && self.lvalue_member_is_string(lvalue)
         {
             w = val.width;
-        } else if self.nba_member_text_kept(packed_lvalue, w, &val) {
-            // §6.16: the member's present text does not bound the new one.
+        } else if string_target || self.nba_member_text_kept(packed_lvalue, w, &val) {
+            // §6.16: the target's present text does not bound the new one.
             w = val.width;
         }
         let d = intra_d.unwrap_or(0);
