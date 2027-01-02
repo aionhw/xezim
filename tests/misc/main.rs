@@ -243,6 +243,7 @@ mod sv_logic_implication;
 mod sva_action_firing;
 mod sva_named_property_in_instance;
 mod sva_preponed_sampling;
+mod sva_sampled_queue_delete;
 mod timescale;
 mod unpacked_struct_in_instance;
 mod unsized_literal_keeps_its_digits;

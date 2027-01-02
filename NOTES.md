@@ -8,7 +8,6 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
-
 - **Correctness** — Preserve inherited members and static state across
   parameterized class specializations (§8.25).
 - **Correctness** — A null VPI reference can iterate assertions across
@@ -19,6 +18,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   the Inactive region (§4.9.3).
 - **Correctness** — Streaming an untagged union uses its first declared
   member (§11.4.14.1).
+- **Correctness** — A sampled queue, dynamic-array, or associative-array
+  element continues to exist for assertion evaluation even when the array
+  is deleted or resized in the same time step (§16.6).
 - **Correctness** — Package constant selects keep their inferred width in
   methods. Unknown indices yield X and partially out-of-range reads retain
   the in-range bits (§11.5.1, §26.3).
