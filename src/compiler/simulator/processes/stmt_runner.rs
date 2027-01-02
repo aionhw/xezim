@@ -1291,7 +1291,17 @@ impl Simulator {
                     },
                 );
                 self.delay_pids.insert(pid, delay > 0);
-                self.event_queue.schedule(self.time + delay, pid, cont);
+                if delay == 0 {
+                    // §4.9.3: "If the delay is 0, the process is scheduled
+                    // as an Inactive event for the current time." Parking
+                    // in the event queue at the current time resumes it in
+                    // the Active region, ahead of Active readers queued by
+                    // the statements before it; they must still see the
+                    // old value (§4.4.2.3, as for a statement `#0`).
+                    self.inactive_queue.push((pid, cont));
+                } else {
+                    self.event_queue.schedule(self.time + delay, pid, cont);
+                }
                 return;
             }
 
