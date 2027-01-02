@@ -162,6 +162,7 @@ mod suspending_loop_depth_and_continue;
 mod sva_delay_operand_forms;
 mod sva_multiclock_delay_then_clock;
 mod multiclock_sequence;
+mod multiclock_local_init;
 mod sva_time0_default_samples;
 mod task_body_delay_scaling;
 mod task_delay_stimulus_fsm;
