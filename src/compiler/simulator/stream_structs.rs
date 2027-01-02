@@ -55,14 +55,29 @@ impl StreamSlot {
 }
 
 impl Simulator {
-    /// Whether `dt` itself is an unpacked struct, not following typedefs.
+    /// Whether `dt` itself is an unpacked struct or an untagged unpacked
+    /// union, not following typedefs. Both need the stream-operand type
+    /// walk: a struct streams member by member, and §11.4.14.1 streams an
+    /// untagged union as its first-declared member only. Gating the walk
+    /// on structs alone streamed a union-only design at its largest
+    /// member's width.
     pub(super) fn dt_has_unpacked_struct(dt: &DataType) -> bool {
-        matches!(dt, DataType::Struct(su) if Self::spreads_member_wise(su))
+        match dt {
+            DataType::Struct(su) => {
+                Self::is_unpacked_agg_elem(su)
+                    || su
+                        .members
+                        .iter()
+                        .any(|m| Self::dt_has_unpacked_struct(&m.data_type))
+            }
+            _ => false,
+        }
     }
 
-    /// Whether any unpacked struct type exists in the design; a design
-    /// without one skips the type walk of every stream operand. A procedural
-    /// local declared later with such a type sets it too.
+    /// Whether any unpacked struct or untagged unpacked union type exists
+    /// in the design; a design without one skips the type walk of every
+    /// stream operand. A procedural local declared later with such a type
+    /// sets it too.
     pub(super) fn design_has_unpacked_structs(&self) -> bool {
         match self.unpacked_struct_presence.get() {
             1 => return false,
