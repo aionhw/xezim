@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Array queries on members of indexed packed-struct arrays
+  use the member's declared packed dimensions instead of its flattened bit
+  width (§7.4.1, §20.7).
 - **Correctness** — Ignore uninstantiated ported nested modules and
   implicitly instantiate portless nested modules (§23.4).
 - **Correctness** — Resolve expression aliases in their declared modport
