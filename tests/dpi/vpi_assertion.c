@@ -3,6 +3,9 @@
  *
  *   - 39.3: the assertions of a scope are objects, reached by
  *     vpi_iterate(vpiAssertion, scope), with the Annex M vpiType spellings;
+ *     39.3.1: vpi_iterate(vpiAssertion, NULL) iterates all assertions in
+ *     the design, and the other assertion relations with a NULL reference
+ *     likewise span every scope;
  *   - 39.4.2: vpi_register_assertion_cb delivers cbAssertionStart, Success
  *     and Failure with the attempt's start time in s_vpi_attempt_info, and
  *     vpi_remove_cb removes such a callback;
@@ -90,6 +93,26 @@ static PLI_INT32 va_setup(PLI_BYTE8 *ud) {
         vpi_printf("OBJ %s %s\n", vpi_get_str(vpiType, o),
                    vpi_get_str(vpiFullName, o));
         objs[n_objs++] = o;
+    }
+    /* 39.3.1: a NULL reference iterates all assertions in the design. */
+    {
+        static const struct { PLI_INT32 type; const char *name; int want; }
+        null_rels[] = {
+            {vpiAssertion, "vpiAssertion", 5},
+            {vpiConcurrentAssertion, "vpiConcurrentAssertion", 3},
+            {vpiAssert, "vpiAssert", 2},
+            {vpiCover, "vpiCover", 1},
+            {vpiPropertyDecl, "vpiPropertyDecl", 1},
+            {vpiPropertyInst, "vpiPropertyInst", 1},
+        };
+        for (unsigned i = 0; i < sizeof null_rels / sizeof null_rels[0]; i++) {
+            vpiHandle nit = vpi_iterate(null_rels[i].type, NULL);
+            int n = 0;
+            vpiHandle no;
+            while (nit && (no = vpi_scan(nit)) != NULL) n++;
+            vpi_printf("NULLASSERT %s %d\n", null_rels[i].name, n);
+            CHECK(n == null_rels[i].want, "NULL-reference assertion iteration");
+        }
     }
     vpiHandle a1 = find("A1", vpiAssert);
     vpiHandle a2 = find("A2", vpiAssert);
