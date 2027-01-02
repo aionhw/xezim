@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Array queries on subroutine formals and locals resolve
+  against the active frame binding rather than a same-named module variable
+  (§20.7, §23.9).
 - **Correctness** — Ignore uninstantiated ported nested modules and
   implicitly instantiate portless nested modules (§23.4).
 - **Correctness** — Resolve expression aliases in their declared modport
