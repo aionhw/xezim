@@ -387,6 +387,8 @@ impl Simulator {
         if let Some(hit) = self.class_prop_dim_cache.borrow().get(&key) {
             return *hit;
         }
+        let has_params = self.class_chain_has_value_params(&key.0)
+            || self.class_chain_has_type_params(&key.0);
         let mut found: Option<(i64, i64)> = None;
         let mut cur = Some(key.0.clone());
         let mut guard = 0;
@@ -400,29 +402,48 @@ impl Simulator {
             };
             if cd.properties.contains_key(&key.1) {
                 if let Some(dt) = self.class_prop_decl_type(cd, &key.1) {
+                    let mut owned_dt: Option<DataType> = None;
+                    if let DataType::TypeReference {
+                        name: tn,
+                        dimensions,
+                        ..
+                    } = dt
+                        && dimensions.is_empty()
+                        && !tn.has_scope()
+                        && cd.type_param_names.contains(&tn.name.name)
+                        && let Some(bound) = self.class_prop_type_name(h, &key.1)
+                    {
+                        let trimmed = bound.trim();
+                        if let Some(bt) = self.module.typedef_types.get(trimmed) {
+                            owned_dt = Some(bt.clone());
+                        } else if let Some((l, r)) =
+                            super::class_state::vector_fragment_single_dim(trimmed)
+                        {
+                            if l < r || r != 0 {
+                                found = Some((l, r));
+                            }
+                            break;
+                        }
+                    }
+                    let dt = owned_dt.as_ref().unwrap_or(dt);
                     let dt =
                         super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types);
-                    if let DataType::IntegerVector { dimensions, .. } = dt {
+                    if let DataType::IntegerVector { dimensions, .. }
+                    | DataType::Implicit { dimensions, .. } = dt
+                    {
                         if let [crate::ast::types::PackedDimension::Range { left, right, .. }] =
                             dimensions.as_slice()
                         {
-                            let params = self.instance_param_scope(h);
-                            let l =
-                                super::elaborate::const_eval_i64_with_params(left, Some(&params))
-                                    .or_else(|| {
-                                        super::elaborate::const_eval_i64_with_params(
-                                            left,
-                                            Some(&self.module.parameters),
-                                        )
-                                    });
-                            let r =
-                                super::elaborate::const_eval_i64_with_params(right, Some(&params))
-                                    .or_else(|| {
-                                        super::elaborate::const_eval_i64_with_params(
-                                            right,
-                                            Some(&self.module.parameters),
-                                        )
-                                    });
+                            let top = self.instance_param_overlay(h);
+                            let env = self.instance_param_env(&top);
+                            let l = super::elaborate::const_eval_i64_with_params_env(
+                                left,
+                                Some(&env),
+                            );
+                            let r = super::elaborate::const_eval_i64_with_params_env(
+                                right,
+                                Some(&env),
+                            );
                             if let (Some(l), Some(r)) = (l, r) {
                                 if l < r || r != 0 {
                                     found = Some((l, r));
@@ -435,9 +456,11 @@ impl Simulator {
             }
             cur = cd.extends.clone();
         }
-        // A type parameter can bind differently per specialization: cache
-        // only a class-chain answer that does not depend on one.
-        self.class_prop_dim_cache.borrow_mut().insert(key, found);
+        // A value or type parameter can bind differently per specialization:
+        // cache only a class-chain answer that does not depend on one.
+        if !has_params {
+            self.class_prop_dim_cache.borrow_mut().insert(key, found);
+        }
         found
     }
 
@@ -6710,6 +6733,34 @@ impl Simulator {
             params.insert(n, v);
         }
         params
+    }
+
+    /// Lightweight per-instance parameter overlay (value parameters plus
+    /// type-parameter bit-width bindings for `$bits(T)`), empty for
+    /// non-parameterized classes so `instance_param_env` borrows
+    /// `self.module.parameters` without copying it.
+    pub(super) fn instance_param_overlay(&self, handle: usize) -> HashMap<String, Value> {
+        let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) else {
+            return HashMap::default();
+        };
+        let cn = inst.class_name.as_str();
+        let has_val = self.class_chain_has_value_params(cn);
+        let has_ty = self.class_chain_has_type_params(cn);
+        if !has_val && !has_ty {
+            return HashMap::default();
+        }
+        let mut top = HashMap::default();
+        if has_val {
+            for (n, v) in self.instance_value_params(handle) {
+                top.insert(n, v);
+            }
+        }
+        if has_ty {
+            for (tp, w) in self.instance_type_param_widths(handle) {
+                top.insert(tp, Value::from_u64(u64::from(w), w));
+            }
+        }
+        top
     }
 
     /// `instance_param_scope` borrowed rather than copied, for a lookup on

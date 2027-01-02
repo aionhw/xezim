@@ -972,16 +972,19 @@ impl Simulator {
         let dt =
             crate::compiler::elaborate::resolve_typedef_chain(&dt?, &self.module.typedef_types)
                 .clone();
-        let DataType::IntegerVector { dimensions, .. } = &dt else {
+        let (DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. }) =
+            &dt
+        else {
             return None;
         };
         let [crate::ast::types::PackedDimension::Range { left, right, .. }] = dimensions.as_slice()
         else {
             return None;
         };
-        let p = Some(&self.module.parameters);
-        let l = crate::compiler::elaborate::const_eval_i64_with_params(left, p)?;
-        let r = crate::compiler::elaborate::const_eval_i64_with_params(right, p)?;
+        let top = self.instance_param_overlay(handle);
+        let env = self.instance_param_env(&top);
+        let l = crate::compiler::elaborate::const_eval_i64_with_params_env(left, Some(&env))?;
+        let r = crate::compiler::elaborate::const_eval_i64_with_params_env(right, Some(&env))?;
         Some((l.min(r), l.max(r)))
     }
 

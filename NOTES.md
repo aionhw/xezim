@@ -8,6 +8,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Randomize value- and type-parameterized class members
+  (including sub-objects, arrays, and packed structs) at their specialized
+  widths, resolve class `localparam`s and packed vector ranges in the
+  receiver's specialization during `randomize()` and `randomize(null)`, and
+  avoid cross-specialization cache poisoning in packed-select dimensions
+  (§8.25, §18.5).
 - **Correctness** — Ignore uninstantiated ported nested modules and
   implicitly instantiate portless nested modules (§23.4).
 - **Correctness** — Resolve expression aliases in their declared modport

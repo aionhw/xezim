@@ -605,18 +605,38 @@ impl Simulator {
                 if is_obj || sig.is_real || sig.width == 0 || is_coll {
                     return None;
                 }
-                // §7.2.1: a packed struct is one integral value of its true
-                // width; an unpacked one is not modelled.
-                let width = match self.class_prop_struct(sub, &name) {
+                // §7.2.1/§8.25: a packed struct is one integral value of its
+                // true specialized width; an unpacked one is not modelled.
+                let (width, is_signed) = match self.class_prop_struct(sub, &name) {
                     Some(su) if su.packed => {
-                        let params = self.instance_param_scope(sub);
+                        let top = self.instance_param_overlay(sub);
+                        let env = self.instance_param_env(&top);
                         // §7.4.1: a packed ARRAY of structs holds every
                         // element; the layout alone is one element (#928).
-                        let elem_w = self.packed_agg_layout_with(&su, &params).1;
-                        Self::packed_struct_array_width(&su, elem_w, &params).unwrap_or(elem_w)
+                        let elem_w = self.packed_agg_layout_with(&su, &env).1;
+                        (
+                            Self::packed_struct_array_width(&su, elem_w, &env).unwrap_or(elem_w),
+                            sig.is_signed,
+                        )
                     }
                     Some(_) => return None,
-                    None => sig.width,
+                    None => {
+                        let bound = sig
+                            .type_name
+                            .as_ref()
+                            .filter(|t| cd.type_param_names.contains(t))
+                            .and_then(|_| {
+                                let w = self.class_prop_width_of(sub, &name)?;
+                                let b = self.class_prop_type_name(sub, &name)?;
+                                Some((w, self.bound_type_is_signed(b.trim())))
+                            });
+                        bound.unwrap_or_else(|| {
+                            let w = self
+                                .spec_member_elem_width(&cd, sub, &name)
+                                .unwrap_or(sig.width);
+                            (w, sig.is_signed)
+                        })
+                    }
                 };
                 // §6.19/§18.4: an anonymous-enum member of a rand
                 // sub-object has no type name; without its synthetic
@@ -639,14 +659,14 @@ impl Simulator {
                     if enum_dom.is_some() {
                         return None;
                     }
-                    decls.push((name, width, sig.is_signed, None));
+                    decls.push((name, width, is_signed, None));
                     continue;
                 }
                 let dom = enum_dom.unwrap_or_else(|| {
-                    let (lo, hi) = ws_range(width, sig.is_signed);
+                    let (lo, hi) = ws_range(width, is_signed);
                     vec![(lo, hi)]
                 });
-                decls.push((name, width, sig.is_signed, Some(dom)));
+                decls.push((name, width, is_signed, Some(dom)));
             }
             if !con_disabled.contains("*") {
                 for (cname, con) in cd.constraints.iter() {

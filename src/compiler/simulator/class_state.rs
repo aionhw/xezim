@@ -2240,6 +2240,29 @@ pub(super) fn vector_fragment_width(frag: &str) -> Option<u32> {
     u32::try_from(width).ok()
 }
 
+/// Single packed dimension `(left, right)` of a spec fragment naming a 1-D
+/// vector type — `bit[0:7]`, `logic signed[7:4]` — mirroring
+/// `vector_fragment_width`. Multi-dimensional or un-ranged fragments return
+/// `None`.
+pub(super) fn vector_fragment_single_dim(frag: &str) -> Option<(i64, i64)> {
+    let rest = frag
+        .strip_prefix("bit")
+        .or_else(|| frag.strip_prefix("logic"))
+        .or_else(|| frag.strip_prefix("reg"))?;
+    let rest = rest
+        .trim_start()
+        .strip_prefix("unsigned")
+        .or_else(|| rest.trim_start().strip_prefix("signed"))
+        .unwrap_or(rest)
+        .trim();
+    let inner = rest.strip_prefix('[')?.strip_suffix(']')?;
+    if inner.contains('[') || inner.contains(']') {
+        return None;
+    }
+    let (l, r) = inner.split_once(':')?;
+    Some((l.trim().parse::<i64>().ok()?, r.trim().parse::<i64>().ok()?))
+}
+
 /// Parse `<base>[<idx>]` and resolve via the compact 1D-array map.
 /// Free function so it can be shared between the `&self` resolver on
 /// Simulator and the `&[Value]`-borrowed `exec_insns_isolated` path that

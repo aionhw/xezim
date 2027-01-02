@@ -432,19 +432,26 @@ impl Simulator {
         name: &str,
         width: u32,
     ) -> Option<(Vec<(i64, i64)>, Option<Vec<(String, u32, u32)>>)> {
-        let (dt, params) = if csp.scope.is_some() {
-            let name = self.dyn_name_lookup(name).unwrap_or(name);
-            (
-                self.module.var_decl_types.get(name)?.clone(),
-                std::borrow::Cow::Borrowed(&self.module.parameters),
-            )
-        } else {
-            let (owner, name) = Self::csp_owner(csp, name);
-            (
-                self.csp_prop_decl_type(owner, name)?,
-                std::borrow::Cow::Owned(self.instance_param_scope(owner)),
-            )
-        };
+        let (dt, params): (DataType, std::borrow::Cow<'_, HashMap<String, Value>>) =
+            if csp.scope.is_some() {
+                let name = self.dyn_name_lookup(name).unwrap_or(name);
+                (
+                    self.module.var_decl_types.get(name)?.clone(),
+                    std::borrow::Cow::Borrowed(&self.module.parameters),
+                )
+            } else {
+                let (owner, name) = Self::csp_owner(csp, name);
+                let dt = self.csp_prop_decl_type(owner, name)?;
+                let overlay = self.instance_param_overlay(owner);
+                let params = if overlay.is_empty() {
+                    std::borrow::Cow::Borrowed(&self.module.parameters)
+                } else {
+                    let mut scope = self.copy_param_table();
+                    scope.extend(overlay);
+                    std::borrow::Cow::Owned(scope)
+                };
+                (dt, params)
+            };
         if let Some(su) = self.packed_struct_with_dims(&dt) {
             if !su.packed || su.dimensions.is_empty() {
                 return None;
@@ -476,14 +483,14 @@ impl Simulator {
         csp: &Csp,
         name: &str,
     ) -> Option<(Vec<(String, u32, u32)>, Option<(i64, i64)>)> {
-        let dt: Option<DataType> = if csp.scope.is_some() {
+        let (dt, owner_opt): (Option<DataType>, Option<usize>) = if csp.scope.is_some() {
             // A collection local to an automatic task is registered under
             // its per-call key (`declare_local_dyn`).
             let name = self.dyn_name_lookup(name).unwrap_or(name);
             if let Some(f) = self.module.packed_struct_fields.get(name) {
                 return Some((f.to_vec(), None));
             }
-            self.module.var_decl_types.get(name).cloned()
+            (self.module.var_decl_types.get(name).cloned(), None)
         } else {
             // A sub-object's member is declared by the sub-object's class.
             let (owner, name) = Self::csp_owner(csp, name);
@@ -499,41 +506,67 @@ impl Simulator {
                 if !su.packed || !su.dimensions.is_empty() {
                     return None;
                 }
-                let params = self.instance_param_scope(owner);
-                let (fields, _) = self.packed_agg_layout_with(&su, &params);
+                let top = self.instance_param_overlay(owner);
+                let env = self.instance_param_env(&top);
+                let (fields, _) = self.packed_agg_layout_with(&su, &env);
                 return Some((fields, None));
             }
-            self.csp_prop_decl_type(owner, name)
+            let dt = self.csp_prop_decl_type(owner, name);
+            // §8.25: a bare class type parameter bound to an inline vector
+            // specialization (`C #(bit [0:7])`) carries its range in the
+            // concrete type string rather than a module typedef.
+            if let Some(DataType::TypeReference {
+                name: tn,
+                dimensions,
+                ..
+            }) = dt.as_ref()
+                && dimensions.is_empty()
+                && !tn.has_scope()
+                && let Some(bound) = self.class_prop_type_name(owner, name)
+                && let Some((l, r)) =
+                    crate::compiler::simulator::class_state::vector_fragment_single_dim(
+                        bound.trim(),
+                    )
+            {
+                return Some((Vec::new(), Some((l, r))));
+            }
+            (dt, Some(owner))
         };
         let Some(dt) = dt else {
             return Some((Vec::new(), Some((0, 0))));
         };
         let dt = crate::compiler::elaborate::resolve_typedef_chain(&dt, &self.module.typedef_types)
             .clone();
-        if let Some(f) = crate::compiler::elaborate::packed_struct_field_layout(
+        let top = owner_opt
+            .map(|o| self.instance_param_overlay(o))
+            .unwrap_or_default();
+        let env = self.instance_param_env(&top);
+        if let Some(f) = crate::compiler::elaborate::packed_struct_field_layout_env(
             &dt,
-            &self.module.parameters,
+            &env,
             &self.module.typedefs,
             &self.module.typedef_types,
         ) {
             return Some((f, None));
         }
         match &dt {
-            DataType::IntegerVector { dimensions, .. } => match dimensions.as_slice() {
-                [] => Some((Vec::new(), Some((0, 0)))),
-                [crate::ast::types::PackedDimension::Range { left, right, .. }] => {
-                    let l = crate::compiler::elaborate::const_eval_i64_with_params(
-                        left,
-                        Some(&self.module.parameters),
-                    )?;
-                    let r = crate::compiler::elaborate::const_eval_i64_with_params(
-                        right,
-                        Some(&self.module.parameters),
-                    )?;
-                    Some((Vec::new(), Some((l, r))))
+            DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. } => {
+                match dimensions.as_slice() {
+                    [] => Some((Vec::new(), Some((0, 0)))),
+                    [crate::ast::types::PackedDimension::Range { left, right, .. }] => {
+                        let l = crate::compiler::elaborate::const_eval_i64_with_params_env(
+                            left,
+                            Some(&env),
+                        )?;
+                        let r = crate::compiler::elaborate::const_eval_i64_with_params_env(
+                            right,
+                            Some(&env),
+                        )?;
+                        Some((Vec::new(), Some((l, r))))
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
+            }
             _ => Some((Vec::new(), Some((0, 0)))),
         }
     }
