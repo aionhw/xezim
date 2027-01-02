@@ -1306,10 +1306,33 @@ impl Simulator {
             self.class_context_stack.last().cloned().flatten()?
         } else {
             let named = self.get_expr_type_name(&prefix).and_then(|tn| {
-                let tn = match self.extract_spec_from_string(&tn) {
-                    Some((base, _)) => base,
-                    None => tn,
-                };
+                // §8.25 / §8.14: a reference declared through a typedef of a
+                // specialization (`cc_t cc;` where `cc_t = Cn#(cb_t,4)`) views
+                // a shadowed member at its LEVEL's entry — `Cn<Cn<Cn>>`, not
+                // the origin `Cn` the `#(...)`-stripping lookups below answer
+                // with. Every level of a generic class whose base is its own
+                // type parameter declares its own copy of the member, so the
+                // origin picked the wrong one for every non-default level:
+                // a write through the most-derived handle landed in the base
+                // sub-object's copy and a read through a base handle saw the
+                // most-derived's (S27, C-42, C-42b, C-43).
+                if let Some((base, sig)) = self.resolve_typedef_spec(&tn) {
+                    let entry = self.spec_entry(&base, &sig);
+                    if self.module.classes.contains_key(&entry) {
+                        return Some(entry);
+                    }
+                }
+                if let Some((base, sig)) = self.extract_spec_from_string(&tn) {
+                    let sig = self.canonicalize_spec_sig(&base, &sig);
+                    let entry = self.spec_entry(&base, &sig);
+                    if self.module.classes.contains_key(&entry) {
+                        return Some(entry);
+                    }
+                    if self.module.classes.contains_key(&base) {
+                        return Some(base);
+                    }
+                    return None;
+                }
                 // The class's own key, not its package-qualified alias: the
                 // storage keys below spell the declarer by it.
                 let leaf = tn.rsplit("::").next().unwrap_or(&tn);
@@ -1322,7 +1345,33 @@ impl Simulator {
                 self.resolve_simple_typedef_class(&tn)
                     .filter(|c| self.module.classes.contains_key(c))
             });
-            named.or_else(|| self.ref_view_class(&prefix))?
+            let mut cls = named.or_else(|| self.ref_view_class(&prefix))?;
+            // §8.25: an INLINE-specialized declaration (`G #(G #(P)) d;`)
+            // records only the bare class name as the reference's type name;
+            // the arguments live in the declared-args tables. Map them to the
+            // level's entry too — but only when the name itself did not
+            // already resolve to one (a typedef of a specialization names
+            // its own level).
+            if let ExprKind::Ident(bh) = &prefix.kind
+                && bh.path.len() == 1
+                && bh.path[0].selects.is_empty()
+                && self.spec_clone_origin.get(&cls).is_none()
+                && let Some(args) = self.declared_type_args(&bh.path[0].name.name, None)
+                && !args.is_empty()
+                && let Some(frags) = args
+                    .iter()
+                    .map(|a| self.expr_to_spec_fragment(a))
+                    .collect::<Option<Vec<_>>>()
+                    .filter(|f| f.len() == args.len())
+            {
+                let origin = self.class_origin(&cls).to_string();
+                let sig = self.canonicalize_spec_sig(&origin, &frags.join(","));
+                let entry = self.spec_entry(&origin, &sig);
+                if self.module.classes.contains_key(&entry) {
+                    cls = entry;
+                }
+            }
+            cls
         };
         let declarer_from = |start: &str| -> Option<String> {
             let mut cur = Some(start.to_string());

@@ -2559,6 +2559,18 @@ pub struct Simulator {
     class_gc_runs: usize,
     #[serde(skip)]
     class_metadata_keys: heap_gc::ClassMetadataKeys,
+    /// Elaboration-time copy of `module.var_decl_types`, taken when `compile`
+    /// finishes. Procedural locals record their declared type in the live map
+    /// under their bare name — a key a module variable can share — and the
+    /// recording outlives the frame, so a later read for the MODULE variable
+    /// would see the local's type instead (§8.25 `$cast` destinations). This
+    /// copy holds only what elaboration recorded and never changes, so a
+    /// module variable's declared type stays readable. `#[serde(skip)]`:
+    /// a checkpoint restore overlays serialized fields and cannot disturb it,
+    /// and the design digest a restore checks guarantees the same
+    /// elaboration.
+    #[serde(skip)]
+    module_var_decl_types_elab: xezim_core::decl_types::DeclTypeMap,
     /// Set once any class instance holds a struct/aggregate-nested collection
     /// in its per-object `extra` map. Cheap guard for the `parse_class_extra_coll`
     /// fast path so class-only designs with no nested collections pay one
@@ -3191,6 +3203,14 @@ pub struct Simulator {
     /// Static receiver class of an in-flight virtual method call so omitted
     /// default arguments evaluate using the static handle type (§8.20).
     pending_call_static_class: Option<String>,
+    /// §8.15 / §8.25: the LEVEL the next method frame must bind its class
+    /// parameters to, set by `super.` and by the implicit base-constructor
+    /// step. A generic class whose base is its own type parameter
+    /// (`class C #(type T = B) extends T`) has as many parents as it has
+    /// specializations, so the frame must not be re-seeded from the
+    /// receiver's most-derived level; the caller already computed the
+    /// substituted one. None leaves the instance seeding in charge.
+    pending_super_spec: Option<(String, String)>,
     /// The collection the last compiled call instruction got back through
     /// `pending_ret_collection` (None for a plain value return). Only the
     /// `AssignPendingColl` that may follow the call reads it.

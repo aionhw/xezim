@@ -428,10 +428,21 @@ struct ClassInfo {
     open: bool,
 }
 
+/// §8.25: the base of a specialization level, as `spec_parent` finds it.
+enum SpecParent {
+    /// The base class with the level's arguments substituted into it.
+    Level(String, Vec<String>),
+    /// The class declares no base: the inheritance chain is complete.
+    Root,
+    /// This pass cannot spell the hop, so the relation is not known.
+    Unknown,
+}
+
 #[derive(Clone)]
 struct ClassParam {
     name: String,
     is_type: bool,
+
     /// Whether the header `#(...)` parameter declares a default value (§8.25
     /// / §6.20.2). A parameter with no default is *required* — a bare use of
     /// the parameterized class without `#(...)` override is illegal.
@@ -2438,6 +2449,102 @@ impl<'a> Ck<'a> {
         same_spec(&sig(a)?, &sig(b)?)
     }
 
+    /// §8.25: the level `(class, arguments)` a class type names. A tagged
+    /// `C#<..>` carries its own arguments; a bare `C` takes the declared
+    /// defaults (§8.25: a bare `C` is `C#(defaults)`); a non-parameterized
+    /// class has no arguments. None when the defaults are not renderable.
+    fn spec_level(&self, name: &str) -> Option<(String, Vec<String>)> {
+        let base = class_base(name);
+        self.class(base)?;
+        let sig = match class_tag_sig(name) {
+            Some(s) => s.to_string(),
+            None if self.param_class(base).is_some() => self.default_class_sig(base)?,
+            None => String::new(),
+        };
+        let args = if sig.is_empty() {
+            Vec::new()
+        } else {
+            split_sig(&sig)
+                .into_iter()
+                .map(|a| a.trim().to_string())
+                .collect()
+        };
+        Some((base.to_string(), args))
+    }
+
+    /// §8.25, §8.15: the base of the level `(base, args)`, with the level's
+    /// arguments substituted into the `extends` clause. `class C #(type T = B)
+    /// extends T` (`class D4 #(type P = C#(real)) extends P`, §8.25) binds the
+    /// base to the level's argument for `T`, so `Cn#(Cn#(Leaf,2),3)` is a
+    /// direct subclass of `Cn#(Leaf,2)` — a relation the name-only chain walk
+    /// of `class_chain_any` cannot see.
+    fn spec_parent(&self, base: &str, args: &[String]) -> SpecParent {
+        let Some(ci) = self.class(base) else {
+            return SpecParent::Unknown;
+        };
+        if ci.interface {
+            return SpecParent::Unknown;
+        }
+        let Some(ext) = ci.base.as_deref() else {
+            return SpecParent::Root;
+        };
+        // Only `extends <type parameter>` is a substituted hop here. A base
+        // that names a class keeps arguments this pass does not model, so the
+        // walk stops rather than guess.
+        let Some(j) = ci.params.iter().position(|p| p.is_type && p.name == ext) else {
+            return SpecParent::Unknown;
+        };
+        let bound = match args.get(j) {
+            // An argument this pass cannot spell (`?`, an unknown-typed `~4`)
+            // is NOT the parameter's default: substituting the default would
+            // move the level to a different specialization. Stop instead.
+            Some(a) if a.is_empty() => match ci.params.get(j).and_then(|p| p.default.as_ref()) {
+                Some(ParamDefault::Type(_, sig)) => sig.clone(),
+                _ => return SpecParent::Unknown,
+            },
+            Some(a) if !a.contains(['?', '~']) => a.clone(),
+            _ => return SpecParent::Unknown,
+        };
+        match self.spec_level(&bound) {
+            Some((b, a)) => SpecParent::Level(b, a),
+            None => SpecParent::Unknown,
+        }
+    }
+
+    /// §8.25, §8.15: is the level `sub` the level `sup`, or a class derived
+    /// from it, when a generic class's base depends on its own parameters?
+    /// `derives` compares class NAMES along the declared `extends` chain, so
+    /// it never projects a level's arguments into the base's parameters and
+    /// reports two related levels as unrelated specializations. `None` when a
+    /// hop cannot be spelled (an unrenderable `?` argument, a base this pass
+    /// does not model): a false positive here would reject a legal design, so
+    /// the caller must accept.
+    #[inline(never)]
+    fn spec_assignable(&self, sub: &str, sup: &str) -> Option<bool> {
+        let (sup_base, sup_args) = self.spec_level(sup)?;
+        let (mut base, mut args) = self.spec_level(sub)?;
+        for _ in 0..32 {
+            if same_class_base(&base, &sup_base, self.env.class_names)
+                && same_spec(&args.join(","), &sup_args.join(",")) == Some(true)
+            {
+                return Some(true);
+            }
+            match self.spec_parent(&base, &args) {
+                SpecParent::Level(b, a) => {
+                    if b == base && a == args {
+                        return None;
+                    }
+                    base = b;
+                    args = a;
+                }
+                // No base left, and nothing on the chain matched.
+                SpecParent::Root => return Some(false),
+                SpecParent::Unknown => return None,
+            }
+        }
+        None
+    }
+
     /// The base identifier a `#(...)` type argument names (`int`, `Parent`,
     /// or `Parent#(8)` → `Parent`). Returns `None` for a non-ident argument.
     fn type_arg_leaf(&self, arg: &Expression) -> Option<String> {
@@ -2645,6 +2752,16 @@ impl<'a> Ck<'a> {
                 }
             }
             return Some(false);
+        }
+        // §8.25: a level of a generic class whose base is one of its own
+        // parameters is not on the name-only chain (`class_chain_any` stops
+        // at `extends T`), so consult the substituted walk first. It only
+        // ever answers yes: an unknown or negative answer falls through to
+        // the name walk.
+        if (is_tagged_class(sub) || is_tagged_class(sup))
+            && self.spec_assignable(sub, sup) == Some(true)
+        {
+            return Some(true);
         }
         let chain = self.class_chain_any(sub)?;
         let sup_short = class_base(sup).rsplit("::").next();
@@ -3742,6 +3859,15 @@ impl<'a> Ck<'a> {
                             return None;
                         }
                         if self.strictly_derives(b, a) == Some(true) {
+                            return None;
+                        }
+                        // §8.25, §8.15: two levels of one generic class are
+                        // related by inheritance when the class extends its
+                        // own type parameter (`class G #(type T = P) extends
+                        // T`), so `G#(G#(P))` is a plain subclass of `G#(P)`
+                        // and the assignment is a legal upcast. Only a walk
+                        // that proves no hop matches may report.
+                        if self.spec_assignable(b, a) != Some(false) {
                             return None;
                         }
                         let sig = |n: &str| {

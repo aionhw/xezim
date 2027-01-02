@@ -2557,9 +2557,60 @@ impl Simulator {
         None
     }
 
+    /// §6.18.9, §8.25.1: the specialization a class-qualified typedef spelling
+    /// carries in its qualifier (`Cn #(Leaf, 2)::self2_t` names the level
+    /// `("Cn", "Leaf,2")`). The typedef's own parameters belong to THAT level;
+    /// read from the running context alone they fell back to the origin's
+    /// declared defaults, which is why `Cn#(Leaf,2)::self2_t` — a typedef of
+    /// the typedef `self_t` — named `Cn#(Leaf,1)`.
+    pub(super) fn typedef_qualifier_spec(&self, name: &str) -> Option<(String, String)> {
+        let (prefix, leaf) = name.rsplit_once("::")?;
+        let seg = prefix.rsplit("::").next()?;
+        let (base, args) = Self::strip_class_specialization(seg);
+        if let Some(args) = args.filter(|a| !a.trim().is_empty()) {
+            if self.module.classes.contains_key(&base) {
+                return Some((self.class_origin(&base).to_string(), args));
+            }
+        }
+        // §8.25.1: `class Fixed3 extends Cn #(Leaf, 3)` inherits `Cn`'s
+        // typedefs, and the parameters inside one belong to the level the
+        // subclass extends. The entry name records only the origin, so the
+        // arguments live in the subclass's `extends_type_args`.
+        let mut cur = base.clone();
+        let mut level: Option<(String, String)> = None;
+        for _ in 0..32 {
+            let cd = self.get_class_def(&cur)?;
+            let declared = cd.typedef_targets.keys().any(|k| {
+                k == leaf || k.rsplit("::").next() == Some(leaf)
+            });
+            if declared {
+                return level;
+            }
+            let Some(e) = cd.extends.as_ref() else {
+                return None;
+            };
+            let e = self.typedef_unroll(e);
+            let (eb, _) = Self::strip_class_specialization(&e);
+            if !self.module.classes.contains_key(&eb) {
+                return None;
+            }
+            if !cd.extends_type_args.is_empty() {
+                level = Some((
+                    self.class_origin(&eb).to_string(),
+                    cd.extends_type_args.join(","),
+                ));
+            }
+            cur = eb;
+        }
+        None
+    }
+
     pub(super) fn resolve_typedef_spec(&self, name: &str) -> Option<(String, String)> {
+        // §6.18.9: the qualifier of a class-scope typedef spelling is the
+        // specialization its parameters resolve against.
+        let bound = self.typedef_qualifier_spec(name);
         let first = self.lookup_typedef_target(name)?;
-        if let Some(spec) = self.spec_from_typedef_dt(&first) {
+        if let Some(spec) = self.spec_from_typedef_dt_bound(&first, bound.as_ref()) {
             return Some(spec);
         }
         let DataType::TypeReference {
@@ -2587,14 +2638,26 @@ impl Simulator {
         if self.module.classes.contains_key(&current) {
             return None;
         }
+        // §6.18.9, §8.25.1: a typedef of a typedef (`typedef self_t self2_t;`)
+        // names the next alias in the DECLARING scope. Dropping the qualifier
+        // here let a bare-name lookup answer for the origin's default level
+        // instead, losing the specialization the qualifier carried.
+        let qualifier = name.rsplit_once("::").map(|(p, _)| p.to_string());
         let mut visited = HashSet::default();
         visited.insert(name.to_string());
         for _ in 0..64 {
             if !visited.insert(current.clone()) {
                 return None;
             }
-            let dt = self.lookup_typedef_target(&current)?;
-            if let Some(spec) = self.spec_from_typedef_dt(&dt) {
+            let dt = self
+                .lookup_typedef_target(&current)
+                .or_else(|| {
+                    qualifier
+                        .as_deref()
+                        .filter(|_| !current.contains("::"))
+                        .and_then(|q| self.lookup_typedef_target(&format!("{q}::{current}")))
+                })?;
+            if let Some(spec) = self.spec_from_typedef_dt_bound(&dt, bound.as_ref()) {
                 return Some(spec);
             }
             let DataType::TypeReference {
@@ -2676,6 +2739,19 @@ impl Simulator {
     pub(super) fn spec_from_typedef_dt(
         &self,
         dt: &crate::ast::types::DataType,
+    ) -> Option<(String, String)> {
+        self.spec_from_typedef_dt_bound(dt, None)
+    }
+
+    /// `spec_from_typedef_dt` with the enclosing specialization supplied
+    /// explicitly instead of read from `current_spec`. A class-scope typedef
+    /// spelled through a specialization (`Cn #(Leaf, 2)::self2_t`) carries the
+    /// parameters of THAT level in its qualifier, and at a top-level
+    /// declaration there is no running context to read them from.
+    pub(super) fn spec_from_typedef_dt_bound(
+        &self,
+        dt: &crate::ast::types::DataType,
+        bound: Option<&(String, String)>,
     ) -> Option<(String, String)> {
         use crate::ast::types::DataType;
         if let DataType::TypeReference {
@@ -2774,24 +2850,31 @@ impl Simulator {
                 }
                 let frag = match self.expr_to_spec_fragment(e) {
                     Some(f) => f,
-                    None => self.fold_enclosing_param_expr(e)?,
+                    // §20.6.2, §6.20.2: outside any class, a value argument
+                    // may be a constant expression over design parameters or
+                    // `$bits` of a named type (`two #(int, byte,
+                    // $bits(pk::s7_t))`). Without this the argument was
+                    // dropped and the parameter kept its declared default.
+                    None => self
+                        .fold_enclosing_param_expr(e)
+                        .or_else(|| self.fold_design_param_expr(e))?,
                 };
                 let frag = self.substitute_spec_params(&frag);
                 // Check if frag is a type/value param of the spec base
-                if let Some((b, s)) = &self.current_spec {
-                    if let Some(cd) = self.get_class_def(b) {
+                if let Some(cs) = bound.or(self.current_spec.as_ref()) {
+                    if let Some(cd) = self.get_class_def(&cs.0) {
                         if cd.type_param_names.iter().any(|t| t == &frag)
                             || cd.param_order.iter().any(|t| t == &frag)
                         {
                             if let Some(resolved) =
-                                self.resolve_type_param_with(&frag, &self.current_spec)
+                                self.resolve_type_param_with(&frag, &Some(cs.clone()))
                             {
                                 return Some(resolved);
                             }
                             // Try value param resolution
                             let idx = cd.param_order.iter().position(|t| t == &frag);
                             if let Some(idx) = idx {
-                                let sig_frags = Self::split_spec_args(s);
+                                let sig_frags = Self::split_spec_args(&cs.1);
                                 if let Some(v) = sig_frags.get(idx) {
                                     return Some(v.trim().to_string());
                                 }
