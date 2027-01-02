@@ -38,9 +38,23 @@ impl Simulator {
     /// §16.8: expand named sequence / property instances (no formals)
     /// nested anywhere in an SVA body, so `a |=> s` sees `s`'s body.
     /// A named sequence/property body without its `@(clk)` wrapper.
+    /// §16.13.7: a body carrying local variable initialisers keeps its
+    /// wrapper, so the copies initialise at that clock's earliest tick
+    /// rather than at the expanding site's leading tick.
     pub(super) fn sva_unclocked(e: &Expression) -> Expression {
         match &e.kind {
-            ExprKind::SvaClocked(bx_sva_clocked) => { let body = &bx_sva_clocked.body; (**body).clone() },
+            ExprKind::SvaClocked(bx_sva_clocked) => {
+                let body = &bx_sva_clocked.body;
+                let mut inner = &**body;
+                while let ExprKind::Paren(p) = &inner.kind {
+                    inner = p;
+                }
+                if matches!(&inner.kind, ExprKind::SystemCall(bx) if bx.name == "$sva_locals") {
+                    e.clone()
+                } else {
+                    (**body).clone()
+                }
+            }
             _ => e.clone(),
         }
     }
