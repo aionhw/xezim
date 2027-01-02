@@ -1776,3 +1776,52 @@ endmodule
         ]
     );
 }
+
+/// §8.25.1, §8.25, §8.15: a `$cast` destination declared through a
+/// class-scope typedef of a specialization (`Cn #(Leaf, 2)::self2_t`, a
+/// named-argument spelling, one inherited by a subclass) names the LEVEL the
+/// qualifier carries, and keeps naming it after a returned function's
+/// same-named local has recorded another level under the bare name.
+#[test]
+fn cast_to_a_class_scope_typedef_handle_keeps_its_level() {
+    let src = r#"
+class Leaf; int k = 5; endclass
+class Cn #(type T = Leaf, int N = 1) extends T;
+  typedef Cn #(T, N) self_t;
+  typedef self_t self2_t;
+  typedef Cn #(.T(T), .N(N)) named_t;
+  int m = 7;
+  virtual function int get(); return m; endfunction
+endclass
+class Fixed3 extends Cn #(Leaf, 3); endclass
+module top;
+  Cn #(Leaf, 2) two = new;
+  Fixed3 fx = new;
+  Cn #(Leaf, 2)::self_t  a_self;
+  Cn #(Leaf, 2)::self2_t a_self2;
+  Cn #(Leaf, 2)::named_t a_named;
+  Fixed3::self_t         a_inherited;
+  function automatic int sibling();
+    Cn #(Leaf, 3)::self2_t a_self2;
+    return $cast(a_self2, two);
+  endfunction
+  initial begin
+    $display("T|shapes %0d %0d %0d %0d", $cast(a_self, two), $cast(a_self2, two),
+             $cast(a_named, two), $cast(a_inherited, fx));
+    $display("T|sibling %0d", sibling());
+    $display("T|after %0d", $cast(a_self2, two));
+    $display("T|member %0d", a_self2.get());
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(
+        t_lines(src),
+        [
+            "T|shapes 1 1 1 1",
+            "T|sibling 0",
+            "T|after 1",
+            "T|member 7",
+        ]
+    );
+}
