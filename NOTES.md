@@ -8,6 +8,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Signed context-determined binary expressions in procedural
+  code propagate the full operand width into nested shifts before truncating
+  to the target (§11.6.1).
 - **Correctness** — Ignore uninstantiated ported nested modules and
   implicitly instantiate portless nested modules (§23.4).
 - **Correctness** — Resolve expression aliases in their declared modport

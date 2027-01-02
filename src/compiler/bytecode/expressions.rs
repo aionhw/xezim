@@ -1216,8 +1216,12 @@ impl<'a> BytecodeCompiler<'a> {
                         || (!is_shift
                             && !matches!(op, BinaryOp::Power)
                             && self.expr_signedness(right) == Some(false)));
-                let sub_ctx = if joint_unsigned
-                    && !is_self_determined
+                // §11.6.1 Table 11-21: context-determined arithmetic and
+                // bitwise operators propagate max(ctx, L(left), L(right)) into
+                // both operands whether the expression is signed or unsigned,
+                // so a nested shift widens before shifting.
+                let sub_ctx = if !is_self_determined
+                    && !self_determined_operands
                     && !is_shift
                     && !matches!(op, BinaryOp::Power)
                 {
@@ -1301,23 +1305,15 @@ impl<'a> BytecodeCompiler<'a> {
                             self.emit(Insn::ClearSigned(r));
                         }
                     }
-                    // Issue #2028 #9: context-resize arithmetic operands only
-                    // WIDEN them — an operand already at least as wide as the
-                    // target context must keep its full width, or its high
-                    // bits (including X/z unknowns) are truncated before the
-                    // operation: `r1 <= a + b` with 8-bit a, b and 4-bit r1
-                    // truncated both operands to 4 bits, so an X in b's bit 7
-                    // was masked away and the sum had no unknown to propagate.
-                    // max(...) with the operand's declared width is the same
-                    // pattern the shift arms use (`opw = ctx_width.max(lw)`);
-                    // a self width of 0 (unknown) keeps the historical
-                    // `ctx_width` resize.
-                    let (lctx, rctx) = (
-                        ctx_width.max(self.lrm_self_width(left)),
-                        ctx_width.max(self.lrm_self_width(right)),
-                    );
-                    self.emit(Insn::Resize(l, lctx));
-                    self.emit(Insn::Resize(r, rctx));
+                    // §11.6.1, §11.8.2: widen both operands to the joint
+                    // operation width `max(ctx_width, L(left), L(right))` so
+                    // neither operand truncates upper bits computed at the
+                    // full expression width before the binary op.
+                    let opw = ctx_width
+                        .max(self.lrm_self_width(left))
+                        .max(self.lrm_self_width(right));
+                    self.emit(Insn::Resize(l, opw));
+                    self.emit(Insn::Resize(r, opw));
                 }
                 let dest = self.alloc_reg();
                 match op {
