@@ -5350,6 +5350,8 @@ impl Simulator {
             self.array_first_id.contains_key(n.as_ref())
                 || self.has_array_entry(n.as_ref())
                 || self.has_array_2d_or_nd(n.as_ref())
+                // §16.6: an associative element is sampled by name.
+                || self.is_associative_array(n.as_ref())
         });
         // §16.5.1: the whole array (`v inside {m}`, `m == '{default: 0}`)
         // reads every cell, each at its sampled value.
@@ -5600,7 +5602,17 @@ impl Simulator {
             }
             _ => return None,
         };
-        if let Some(id) = self.resolve_signal_id(&name) {
+        // §16.6: an associative element has no cell of its own (the id
+        // `name` resolves to is the array's), so sample it by name; the
+        // named install re-inserts it if it was deleted after sampling.
+        let assoc_elem = name
+            .rsplit_once('[')
+            .is_some_and(|(b, _)| self.is_associative_array(b));
+        if assoc_elem {
+            if let Some(names) = out_names.as_deref_mut() {
+                names.push(name.clone());
+            }
+        } else if let Some(id) = self.resolve_signal_id(&name) {
             out.push(id);
         } else if let Some(names) = out_names.as_deref_mut()
             && name.split_once('[').is_some_and(|(b, _)| {
@@ -6429,11 +6441,90 @@ impl Simulator {
         }
     }
 
+    /// §16.6: a sampled queue/dynamic-array element shall continue to
+    /// exist until evaluation completes, even if the array was deleted or
+    /// resized after sampling. The element cell alone is not enough: the
+    /// read is bounds-checked against the live size, so raise the size to
+    /// cover `name`'s index for the evaluation and record the live size
+    /// in `sizes` for restore. An associative element deleted after
+    /// sampling is likewise re-inserted with its sampled value, recorded
+    /// in `assoc` for restore.
+    fn sva_keep_sampled_element(
+        &mut self,
+        name: &str,
+        pre: &Value,
+        sizes: &mut Vec<(String, u64)>,
+        assoc: &mut Vec<(String, String, Option<Value>)>,
+    ) {
+        let Some((base, rest)) = name.rsplit_once('[') else {
+            return;
+        };
+        let Some(canon) = rest.strip_suffix(']') else {
+            return;
+        };
+        if self.has_queue_var(base) || self.has_dynamic_array(base) {
+            if let Ok(idx) = canon.parse::<i64>()
+                && idx >= 0
+            {
+                let need = idx as u64 + 1;
+                let live = self.get_queue_size(base);
+                if live < need {
+                    if !sizes.iter().any(|(b, _)| b == base) {
+                        sizes.push((base.to_string(), live));
+                    }
+                    self.set_queue_size(base, need);
+                }
+            }
+        } else if self.is_associative_array(base) {
+            if !assoc.iter().any(|(b, c, _)| b == base && c == canon) {
+                let live = self.assoc_get_by_canon(base, canon);
+                assoc.push((base.to_string(), canon.to_string(), live));
+            }
+            self.assoc_set_by_canon(base, canon, pre.clone());
+        }
+    }
+
+    /// Undo `sva_keep_sampled_element`: remove re-inserted associative
+    /// elements that were absent live, then shrink raised sizes back.
+    fn sva_restore_sampled_elements(
+        &mut self,
+        sizes: Vec<(String, u64)>,
+        assoc: Vec<(String, String, Option<Value>)>,
+    ) {
+        for (base, canon, live) in assoc.into_iter().rev() {
+            if let Some(v) = live {
+                self.assoc_set_by_canon(&base, &canon, v);
+            } else if let Some(ak) = self.assoc_key_from_canon(&base, &canon) {
+                self.assoc_delete_key(&base, &ak);
+            }
+        }
+        for (base, live) in sizes.into_iter().rev() {
+            self.set_queue_size(&base, live);
+        }
+    }
+
     /// Swap in the Preponed sample for each `id` that has one cached; returns
     /// the saved live values for `restore_preponed`.
-    pub(super) fn install_preponed(&mut self, ids: &[usize]) -> Vec<(usize, Value)> {
+    pub(super) fn install_preponed(
+        &mut self,
+        ids: &[usize],
+    ) -> (
+        Vec<(usize, Value)>,
+        Vec<(String, u64)>,
+        Vec<(String, String, Option<Value>)>,
+    ) {
         let mut saved: Vec<(usize, Value)> = Vec::new();
+        let mut sizes: Vec<(String, u64)> = Vec::new();
+        let mut assoc: Vec<(String, String, Option<Value>)> = Vec::new();
         for &id in ids {
+            // §16.6: keep a sampled collection element in existence for
+            // the evaluation even when its cell needs no swap below.
+            if let Some(pre) = self.sva_preponed.get(&id).cloned() {
+                let name = self.name_for_id(id).to_string();
+                if name.ends_with(']') {
+                    self.sva_keep_sampled_element(&name, &pre, &mut sizes, &mut assoc);
+                }
+            }
             // A watched cell not written since the slot began holds its
             // sample already.
             if self.sva_preponed_watched
@@ -6458,11 +6549,19 @@ impl Simulator {
                 }
             }
         }
-        saved
+        (saved, sizes, assoc)
     }
 
     /// Restore the live values swapped out by `install_preponed`.
-    pub(super) fn restore_preponed(&mut self, saved: Vec<(usize, Value)>) {
+    pub(super) fn restore_preponed(
+        &mut self,
+        saved: (
+            Vec<(usize, Value)>,
+            Vec<(String, u64)>,
+            Vec<(String, String, Option<Value>)>,
+        ),
+    ) {
+        let (saved, sizes, assoc) = saved;
         for (id, v) in saved.into_iter().rev() {
             if id < self.signal_table.len() {
                 self.signal_table[id] = v;
@@ -6471,6 +6570,7 @@ impl Simulator {
                 self.packed.put_value(id, &v);
             }
         }
+        self.sva_restore_sampled_elements(sizes, assoc);
     }
 
     /// §8.9, §16.5.1: add to `out` the storage name of every static class
@@ -6625,20 +6725,31 @@ impl Simulator {
     pub(super) fn install_preponed_names(
         &mut self,
         names: &[String],
-    ) -> Vec<(String, Option<Value>)> {
+    ) -> (Vec<(String, Option<Value>)>, Vec<(String, u64)>) {
         self.sva_sample_depth += 1;
         if self.sva_preponed_names.is_empty() || names.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let mut saved: Vec<(String, Option<Value>)> = Vec::new();
+        let mut sizes: Vec<(String, u64)> = Vec::new();
+        let mut assoc: Vec<(String, String, Option<Value>)> = Vec::new();
         for name in names {
             if let Some(pre) = self.sva_preponed_names.get(name).cloned() {
+                // §16.6: as in `install_preponed`, keep the sampled
+                // queue/dynamic element in existence; the associative
+                // case is handled by the swap below.
+                if name
+                    .rsplit_once('[')
+                    .is_some_and(|(base, _)| self.has_queue_var(base) || self.has_dynamic_array(base))
+                {
+                    self.sva_keep_sampled_element(name, &pre, &mut sizes, &mut assoc);
+                }
                 if let Some(live) = self.class_statics.get(name).cloned() {
                     self.class_statics.insert(name.clone(), pre);
                     saved.push((name.clone(), Some(live)));
                 } else if name.ends_with(']')
                     && let Some((base, rest)) = name.rsplit_once('[')
-                    && self.assoc_table_contains(base)
+                    && self.is_associative_array(base)
                 {
                     let canon = &rest[..rest.len() - 1];
                     let live = self.assoc_get_by_canon(base, canon);
@@ -6651,18 +6762,22 @@ impl Simulator {
                 }
             }
         }
-        saved
+        (saved, sizes)
     }
 
     /// Restore the live named collection elements swapped out by `install_preponed_names`.
-    pub(super) fn restore_preponed_names(&mut self, saved: Vec<(String, Option<Value>)>) {
+    pub(super) fn restore_preponed_names(
+        &mut self,
+        saved: (Vec<(String, Option<Value>)>, Vec<(String, u64)>),
+    ) {
         self.sva_sample_depth -= 1;
+        let (saved, sizes) = saved;
         for (name, v) in saved.into_iter().rev() {
             if let Some(live) = v.as_ref().filter(|_| self.class_statics.contains_key(&name)) {
                 self.class_statics.insert(name, live.clone());
             } else if name.ends_with(']')
                 && let Some((base, rest)) = name.rsplit_once('[')
-                && self.assoc_table_contains(base)
+                && self.is_associative_array(base)
             {
                 let canon = &rest[..rest.len() - 1];
                 if let Some(v) = v {
@@ -6676,6 +6791,7 @@ impl Simulator {
                 self.sig_remove(&name);
             }
         }
+        self.sva_restore_sampled_elements(sizes, Vec::new());
     }
 
     // Inlined, so a time slot of a design without assertions pays only the
