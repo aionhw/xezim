@@ -859,7 +859,7 @@ impl Simulator {
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                if raw != -1 && self.file_handles.contains_key(&fd) {
+                if raw != -1 && self.is_readable_fd(fd) {
                     self.ungetc_buf.entry(fd).or_default().push(raw as u8);
                     self.file_eof.remove(&fd);
                     self.clear_file_error(fd);
@@ -877,16 +877,24 @@ impl Simulator {
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                // The task form assigns even an empty line and leaves EOF alone.
+                // Assign even an empty line and record EOF (§21.3.8) so
+                // `while (!$feof(fd)) $fgets(line, fd);` terminates.
                 let cap = dest.and_then(|d| self.fgets_dest_capacity(d));
-                let line = if self.file_handles.contains_key(&fd) {
-                    self.sv_read_line_capped(fd, false, cap)
+                let line = if self.is_readable_fd(fd) {
+                    self.sv_read_line_capped(fd, true, cap)
                 } else {
                     Vec::new()
                 };
                 if let Some(d) = dest {
                     self.assign_value(d, &Self::sv_string_from_bytes(&line));
                 }
+            }
+            "$fgetc" => {
+                let fd = args
+                    .first()
+                    .map(|a| self.eval_file_handle_arg(a))
+                    .unwrap_or(0);
+                let _ = self.read_file_byte(fd, true);
             }
             // §21.3.4.4 task-position `$fread(dest, fd, …)`: perform the read,
             // discard the byte count.
