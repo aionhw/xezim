@@ -2317,11 +2317,21 @@ impl Simulator {
 
     /// §16.10: run `init` (a property's local variable initialisers) when
     /// each evaluation of `node` starts — ahead of its leading sequences.
+    /// §16.13.7: with two or more semantic leading clocks each subproperty
+    /// gets its own copy, initialised at the earliest tick of its clock at
+    /// or after the attempt begins, so the injected assign state carries
+    /// the clock of the sequence it leads rather than the leading clock.
     pub(super) fn sva_inject_init(node: &mut SvaNode, init: &[SvaMatchItem]) {
         let inject = |nfa: &mut SvaNfa| {
+            let clock = nfa.clock_of(nfa.start);
             nfa.states
                 .push(vec![SvaEdge::Assign(init.to_vec(), nfa.start)]);
             nfa.start = nfa.states.len() - 1;
+            if clock != 0 {
+                nfa.clk.resize(nfa.states.len(), 0);
+                let start = nfa.start;
+                nfa.clk[start] = clock;
+            }
         };
         match node {
             SvaNode::Seq(nfa, _) => inject(nfa),

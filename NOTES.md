@@ -8,7 +8,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
-
+- **Correctness** — A multiclocked property's local variable copies are
+  initialised at each semantic leading clock's earliest tick (§16.13.7).
 - **Correctness** — Preserve inherited members and static state across
   parameterized class specializations (§8.25).
 - **Correctness** — A null VPI reference can iterate assertions across
