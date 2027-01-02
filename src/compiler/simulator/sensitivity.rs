@@ -4681,7 +4681,7 @@ impl Simulator {
                 if let ExprKind::Ident(h) = &Self::peel_parens(base).kind
                     && h.path.len() == 1
                     && h.path[0].selects.is_empty()
-                    && self.module.classes.contains_key(&h.path[0].name.name)
+                    && self.resolve_class_scope_prefix(&h.path[0].name.name).is_some()
                 {
                     return true;
                 }
@@ -4693,7 +4693,8 @@ impl Simulator {
                 false
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {
-                self.module.classes.contains_key(&h.path[0].name.name)
+                // §6.18: `pe::s`, with `pe` a typedef of the class.
+                self.resolve_class_scope_prefix(&h.path[0].name.name).is_some()
                     || {
                         let resolved = self.resolve_hier_name(h);
                         let prefix = resolved.split('.').next().unwrap_or("");

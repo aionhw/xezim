@@ -8453,8 +8453,8 @@ impl Simulator {
             return true;
         }
         self.get_expr_type_name(e).is_some_and(|t| {
-            let t = self.resolve_type_param_binding(&t).unwrap_or(t);
-            self.module.classes.contains_key(&t)
+            // §6.18: a typedef of a class names that class.
+            self.resolve_class_scope_prefix(&t).is_some()
         })
     }
 
