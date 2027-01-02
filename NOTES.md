@@ -8,6 +8,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Resolve consecutive assertion clocks and initialize
+  property locals on their semantic leading clocks. Sample static locals
+  in procedural assertions (§16.13.3, §16.13.7, §16.14.6.1).
+- **Correctness** — Preserve packed-member widths in nonblocking writes
+  and propagate operand width through signed expressions (§7.4.1, §10.4.2,
+  §11.6.1).
+- **Correctness** — Array queries use declared packed-member dimensions
+  and resolve shadowing formals and locals (§20.7, §23.9).
+- **Correctness** — Randomization preserves specialized member widths
+  and resolves class parameters in the receiver's scope (§8.25, §18.5).
+
 - **Correctness** — Ignore uninstantiated ported nested modules and
   implicitly instantiate portless nested modules (§23.4).
 - **Correctness** — Resolve expression aliases in their declared modport

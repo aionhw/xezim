@@ -628,3 +628,7 @@ mod packed_struct_array_names_in_methods;
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;
 mod struct_net_member_default;
+mod unpacked_struct_packed_member_nba;
+mod signed_context_shift_width;
+mod packed_struct_array_member_queries;
+mod shadowed_local_array_queries;

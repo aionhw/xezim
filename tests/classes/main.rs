@@ -1072,3 +1072,4 @@ mod compiled_handle_vif_packed_elem;
 #[path = "../fixtures/sim_output.rs"]
 mod sim_output;
 mod foreach_constraint_oob_index;
+mod param_class_randomize_width;
