@@ -1193,6 +1193,21 @@ impl Simulator {
                         }
                     }
                 }
+                // §7.4.1, §10.4.2: size the queued RHS from the packed member
+                // declaration used for the store. No index evaluation is
+                // needed to consume its unpacked and packed dimensions.
+                if matches!(cur.kind, ExprKind::MemberAccess(_))
+                    && let Some((dt, udims)) = self.operand_decl_walk(cur)
+                    && let Some(pdepth) = depth.checked_sub(udims.len())
+                    && let Some((_, dims, width)) = self.declared_packed_type(&dt)
+                {
+                    if pdepth == 0 {
+                        return width;
+                    }
+                    if pdepth <= dims.len() {
+                        return Self::packed_chain_width(u64::from(width), &dims, pdepth) as u32;
+                    }
+                }
                 // §7.4.1: an element of a multi-dimensional packed member
                 // (`sa[i].f0[j][k]`, `s.f0[j][k]` on an array of packed
                 // structs): the width of the slice the store resolves to.

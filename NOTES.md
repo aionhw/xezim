@@ -8,6 +8,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- **Correctness** — Nonblocking assignments to indexed packed members of
+  unpacked struct arrays preserve the selected slice width (§7.4.1, §10.4.2).
 - **Correctness** — Ignore uninstantiated ported nested modules and
   implicitly instantiate portless nested modules (§23.4).
 - **Correctness** — Resolve expression aliases in their declared modport
