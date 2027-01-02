@@ -479,6 +479,7 @@ mod net_typedef_metadata_1212;
 mod real_relational_unknown_bits;
 
 mod struct_param_localparam_type;
+mod wide_local_slice_store;
 mod wide_packed_select_store;
 mod nd_struct_array_members_1240;
 mod streams_of_struct_containers;
