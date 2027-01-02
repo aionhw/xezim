@@ -2592,6 +2592,94 @@ impl Simulator {
         &self,
         arg: &Expression,
     ) -> Option<(DataType, Vec<(i64, i64)>)> {
+        self.operand_decl_walk_impl(arg, false)
+    }
+
+    /// Peel one leading packed dimension from `dt` when an index consumes a
+    /// packed array or vector dimension during a declaration-only walk
+    /// (§7.4.1, §20.7).
+    fn peel_leading_packed_dim(&self, dt: &DataType) -> Option<DataType> {
+        if let Some(su) = self.packed_struct_with_dims(dt)
+            && !su.dimensions.is_empty()
+        {
+            let mut out = su.into_owned();
+            out.dimensions.remove(0);
+            return Some(DataType::Struct(out));
+        }
+        let mut cur = dt;
+        for _ in 0..16 {
+            match cur {
+                DataType::TypeReference {
+                    name,
+                    dimensions,
+                    type_args,
+                    span,
+                } => {
+                    if !dimensions.is_empty() {
+                        let mut dims = dimensions.clone();
+                        dims.remove(0);
+                        return Some(DataType::TypeReference {
+                            name: name.clone(),
+                            dimensions: dims,
+                            type_args: type_args.clone(),
+                            span: *span,
+                        });
+                    }
+                    let next = if name.has_scope() {
+                        super::elaborate::lookup_scoped_type(name, &self.module.typedef_types)?
+                    } else {
+                        self.module.typedef_types.get(&name.name.name)?
+                    };
+                    if matches!(next, DataType::Void(_)) {
+                        return None;
+                    }
+                    cur = next;
+                }
+                DataType::IntegerVector {
+                    kind,
+                    signing,
+                    dimensions,
+                    span,
+                } => {
+                    if dimensions.is_empty() {
+                        return None;
+                    }
+                    let mut dims = dimensions.clone();
+                    dims.remove(0);
+                    return Some(DataType::IntegerVector {
+                        kind: *kind,
+                        signing: *signing,
+                        dimensions: dims,
+                        span: *span,
+                    });
+                }
+                DataType::Implicit {
+                    signing,
+                    dimensions,
+                    span,
+                } => {
+                    if dimensions.is_empty() {
+                        return None;
+                    }
+                    let mut dims = dimensions.clone();
+                    dims.remove(0);
+                    return Some(DataType::Implicit {
+                        signing: *signing,
+                        dimensions: dims,
+                        span: *span,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn operand_decl_walk_impl(
+        &self,
+        arg: &Expression,
+        allow_packed: bool,
+    ) -> Option<(DataType, Vec<(i64, i64)>)> {
         enum Step<'a> {
             Field(&'a str),
             Select,
@@ -2727,10 +2815,17 @@ impl Simulator {
         for step in steps {
             match step {
                 Step::Select => {
-                    if cur_dims.is_empty() {
+                    if !cur_dims.is_empty() {
+                        cur_dims.remove(0);
+                    } else if allow_packed
+                        && let Some(next_dt) = cur_dt
+                            .as_ref()
+                            .and_then(|dt| self.peel_leading_packed_dim(dt))
+                    {
+                        cur_dt = Some(next_dt);
+                    } else {
                         return None;
                     }
-                    cur_dims.remove(0);
                 }
                 Step::Field(fname) => {
                     if !cur_dims.is_empty() {
@@ -2754,19 +2849,28 @@ impl Simulator {
                         cur_dt = Some(pdt);
                         cur_dims = pdims;
                     } else {
-                        let dt = cur_dt.as_ref()?;
-                        let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
-                            return None;
+                        let (mdt, mdims) = {
+                            let dt = cur_dt.as_ref()?;
+                            let su = match self.resolve_dt_ref(dt) {
+                                DataType::Struct(su) if Self::spreads_member_wise(su) => {
+                                    std::borrow::Cow::Borrowed(su)
+                                }
+                                _ if allow_packed => {
+                                    let su = self.packed_struct_with_dims(dt)?;
+                                    if !su.dimensions.is_empty() {
+                                        return None;
+                                    }
+                                    su
+                                }
+                                _ => return None,
+                            };
+                            su.members.iter().find_map(|m| {
+                                m.declarators
+                                    .iter()
+                                    .find(|d| d.name.name == fname)
+                                    .map(|d| (m.data_type.clone(), d.dimensions.clone()))
+                            })?
                         };
-                        if !Self::spreads_member_wise(su) {
-                            return None;
-                        }
-                        let (mdt, mdims) = su.members.iter().find_map(|m| {
-                            m.declarators
-                                .iter()
-                                .find(|d| d.name.name == fname)
-                                .map(|d| (m.data_type.clone(), d.dimensions.clone()))
-                        })?;
                         let eff = self.member_dims(&mdt, &mdims);
                         let dims: Vec<Option<(i64, i64)>> = eff
                             .iter()
@@ -2864,7 +2968,7 @@ impl Simulator {
         &self,
         arg: &Expression,
     ) -> Option<super::elaborate::TypeQueryDims> {
-        let (dt, mut udims) = self.operand_decl_walk(arg)?;
+        let (dt, mut udims) = self.operand_decl_walk_impl(arg, true)?;
         let inner = super::elaborate::type_query_dims_of(
             &dt,
             Some(&self.module.parameters),

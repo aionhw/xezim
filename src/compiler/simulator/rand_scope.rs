@@ -532,6 +532,7 @@ impl Simulator {
                 .and_then(|o| o.as_ref())
                 .map(|o| o.class_name.to_string());
             let constraints = self.active_constraints(child);
+            let saved_child_spec = self.seed_randomize_spec(child);
             self.class_context_stack.push(class);
             let chain = self.rand_solve_chain.len();
             let above = self
@@ -555,6 +556,7 @@ impl Simulator {
                 }
             }
             self.class_context_stack.pop();
+            self.restore_spec_pooled(saved_child_spec);
         }
         names.sort();
         names.dedup();

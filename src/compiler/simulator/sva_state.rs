@@ -823,6 +823,15 @@ impl SvaNfaBuilder {
                 if let Some(split) = Self::split_empty_match(items) {
                     return self.frag(&split);
                 }
+                // §16.13.7: a sequence's local variable initialisers
+                // (`Assign` ahead of the clocked body) run at the earliest
+                // tick of that body's clock, so the assign state carries
+                // it rather than the leading clock.
+                if let (SvaSeq::Assign(_), Some(SvaSeq::Clocked(k, _))) =
+                    (&items[0], items.get(1))
+                {
+                    self.cur = *k;
+                }
                 let (s0, mut prev_end) = self.frag(&items[0]);
                 let mut i = 1;
                 while i < items.len() {

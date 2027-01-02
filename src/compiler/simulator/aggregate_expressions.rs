@@ -7833,11 +7833,57 @@ impl Simulator {
         }
     }
 
+    /// §20.7, §23.9: find a bare select-free identifier bound in the running
+    /// subroutine's active frames (including enclosing frames of the same
+    /// subroutine for nested `begin ... end` blocks, without escaping past
+    /// `method_local_base` into a caller), returning `(name, frame_index, val)`.
+    fn active_frame_bare_local<'e>(
+        &self,
+        hier: &'e HierarchicalIdentifier,
+    ) -> Option<(&'e str, usize, &Value)> {
+        if hier.path.len() != 1 || !hier.path[0].selects.is_empty() || hier.root.is_some() {
+            return None;
+        }
+        let name = hier.path[0].name.name.as_str();
+        let base = self.method_local_base.last().copied().unwrap_or(0);
+        let frames = self.local_stack.get(base..).unwrap_or(&[]);
+        frames
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(rel, f)| f.get(name).map(|v| (name, base + rel, v)))
+    }
+
+    /// §20.7, §23.9: a bare subroutine formal or local scalar/packed vector
+    /// without a local collection rename at or inside the winning frame must
+    /// be queried directly from its frame binding instead of module tables
+    /// keyed by the same bare name.
+    fn frame_scalar_query_binding<'e>(&self, arg: &'e Expression) -> Option<(&'e str, &Value)> {
+        let ExprKind::Ident(hier) = &arg.kind else {
+            return None;
+        };
+        let (name, win_idx, val) = self.active_frame_bare_local(hier)?;
+        if self
+            .local_dyn
+            .get(win_idx..)
+            .unwrap_or(&[])
+            .iter()
+            .rev()
+            .any(|frame| frame.iter().any(|(bare, _)| bare == name))
+        {
+            return None;
+        }
+        Some((name, val))
+    }
+
     pub(super) fn resolve_query_var_name<'e>(
         &mut self,
         arg: &'e Expression,
     ) -> Option<std::borrow::Cow<'e, str>> {
         let mut aname: Option<std::borrow::Cow<'e, str>> = None;
+        if let Some((name, _)) = self.frame_scalar_query_binding(arg) {
+            return Some(std::borrow::Cow::Borrowed(name));
+        }
         if let ExprKind::Ident(hier) = &arg.kind {
             let mut n = self.resolve_hier_name(hier);
             if !self.has_fixed_array_dims(&n) && self.coll_shape_of(&n).is_none() {
@@ -8069,6 +8115,36 @@ impl Simulator {
                 return 1;
             }
         }
+        if let Some((name, val)) = self.frame_scalar_query_binding(arg) {
+            if let Some(t) = self.local_typedef_type_of_ref(name)
+                && let Some(dt) = self.module.typedef_types.get(t)
+            {
+                let q = super::elaborate::type_query_dims_of(
+                    dt,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                    Some(&self.module.typedef_types),
+                );
+                return if unpacked_only {
+                    q.unpacked as i64
+                } else {
+                    (q.dims.len() + usize::from(q.is_string)) as i64
+                };
+            }
+            if unpacked_only {
+                return 0;
+            }
+            if self.frame_name_is_string(name) {
+                return 1;
+            }
+            if val.is_real {
+                return 0;
+            }
+            if let Some(pd) = self.module.packed_full_dims.get(name) {
+                return pd.len() as i64;
+            }
+            return i64::from(val.width > 1);
+        }
         if let Some(q) = self
             .query_operand_decl_dims(arg)
             .or_else(|| self.query_elem_member_decl_dims(arg))
@@ -8270,6 +8346,50 @@ impl Simulator {
                     return self.eval_bound_query(sn, &base, dim + k);
                 }
             }
+        }
+        if let Some((name, val)) = self.frame_scalar_query_binding(arg) {
+            if let Some(t) = self.local_typedef_type_of_ref(name)
+                && let Some(dt) = self.module.typedef_types.get(t)
+            {
+                let q = super::elaborate::type_query_dims_of(
+                    dt,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                    Some(&self.module.typedef_types),
+                );
+                return Self::type_query_value(sn, &q, dim);
+            }
+            if self.frame_name_is_string(name) {
+                return if dim == 1 {
+                    let len = val.sv_string_bytes().len() as u64;
+                    Self::dynamic_query_result(sn, len)
+                } else {
+                    Self::signed_x32()
+                };
+            }
+            if val.is_real {
+                return Self::signed_x32();
+            }
+            if let Some(pd) = self.module.packed_full_dims.get(name) {
+                let q = super::elaborate::TypeQueryDims {
+                    dims: pd.to_vec(),
+                    unpacked: 0,
+                    whole: None,
+                    is_string: false,
+                };
+                return Self::type_query_value(sn, &q, dim);
+            }
+            if dim != 1 || val.width <= 1 {
+                return Self::signed_x32();
+            }
+            let result = match sn {
+                "$left" | "$high" => val.width as i64 - 1,
+                "$right" | "$low" => 0,
+                "$size" => val.width as i64,
+                "$increment" => 1,
+                _ => 0,
+            };
+            return Self::signed_int32(result);
         }
         if dim == 1 {
             if let Some(an) = self.assoc_operand_name(arg) {

@@ -403,7 +403,8 @@ thread_local! {}
 // 5f98: preserve function semantics for discarded $cast results (§6.24.2).
 // 5f9a: a function lowered from VHDL compiles unless it works on an array sized at run time.
 // 5fa2: a constant part-select store to a local compiles at any width (§11.5.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5fa2;
+// 5fa3: propagate operand widths through signed context-determined binary ops (§11.6.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5fa3;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -1010,7 +1011,8 @@ macro_rules! write_sig {
 // formal reads 0 out of range.
 // §7.4.6, Table 7-1: a dense array operand records a null element default.
 // §11.5.1: a constant part-select store to a local compiles at any width.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TN";
+// §11.6.1: propagate operand widths through signed context-determined binary ops.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TO";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1926,6 +1928,10 @@ pub struct Simulator {
     /// associative-array elements that live in `signals` / `assoc_tables`
     /// rather than `signal_table`.
     sva_preponed_names: HashMap<String, Value>,
+    /// §6.21/§16.14.6.1: the declaration value (initializer or default) of
+    /// each static process-block local, recorded when its hoisted
+    /// declaration runs; the sampled value of its first clock cycle.
+    sva_static_init_values: HashMap<String, Value>,
     // §16.5.1: first value before a static property changes in this slot.
     sva_static_before: HashMap<String, Value>,
     sva_sample_depth: usize,

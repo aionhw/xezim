@@ -7742,11 +7742,13 @@ impl Simulator {
         inline: &[crate::ast::decl::ConstraintItem],
     ) -> Value {
         // The object's scope, as for a solve (see `exec_randomize_inner`).
+        let saved_spec = self.seed_randomize_spec(handle);
         self.push_local_frame(HashMap::default());
         self.method_local_base.push(self.local_stack.len() - 1);
         let r = self.randomize_check_items(handle, inline);
         self.method_local_base.pop();
         self.pop_local_frame();
+        self.restore_spec_pooled(saved_spec);
         r
     }
 

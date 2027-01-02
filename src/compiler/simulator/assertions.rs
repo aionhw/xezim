@@ -38,9 +38,23 @@ impl Simulator {
     /// §16.8: expand named sequence / property instances (no formals)
     /// nested anywhere in an SVA body, so `a |=> s` sees `s`'s body.
     /// A named sequence/property body without its `@(clk)` wrapper.
+    /// §16.13.7: a body carrying local variable initialisers keeps its
+    /// wrapper, so the copies initialise at that clock's earliest tick
+    /// rather than at the expanding site's leading tick.
     pub(super) fn sva_unclocked(e: &Expression) -> Expression {
         match &e.kind {
-            ExprKind::SvaClocked(bx_sva_clocked) => { let body = &bx_sva_clocked.body; (**body).clone() },
+            ExprKind::SvaClocked(bx_sva_clocked) => {
+                let body = &bx_sva_clocked.body;
+                let mut inner = &**body;
+                while let ExprKind::Paren(p) = &inner.kind {
+                    inner = p;
+                }
+                if matches!(&inner.kind, ExprKind::SystemCall(bx) if bx.name == "$sva_locals") {
+                    e.clone()
+                } else {
+                    (**body).clone()
+                }
+            }
             _ => e.clone(),
         }
     }
@@ -2317,11 +2331,21 @@ impl Simulator {
 
     /// §16.10: run `init` (a property's local variable initialisers) when
     /// each evaluation of `node` starts — ahead of its leading sequences.
+    /// §16.13.7: with two or more semantic leading clocks each subproperty
+    /// gets its own copy, initialised at the earliest tick of its clock at
+    /// or after the attempt begins, so the injected assign state carries
+    /// the clock of the sequence it leads rather than the leading clock.
     pub(super) fn sva_inject_init(node: &mut SvaNode, init: &[SvaMatchItem]) {
         let inject = |nfa: &mut SvaNfa| {
+            let clock = nfa.clock_of(nfa.start);
             nfa.states
                 .push(vec![SvaEdge::Assign(init.to_vec(), nfa.start)]);
             nfa.start = nfa.states.len() - 1;
+            if clock != 0 {
+                nfa.clk.resize(nfa.states.len(), 0);
+                let start = nfa.start;
+                nfa.clk[start] = clock;
+            }
         };
         match node {
             SvaNode::Seq(nfa, _) => inject(nfa),
@@ -4672,6 +4696,7 @@ impl Simulator {
                 &mut captured,
                 &mut lv_init,
                 &mut lv_types,
+                false,
             );
             self.sva_capture_action_locals(
                 [a.action.as_deref(), a.else_action.as_deref()],
@@ -4739,6 +4764,11 @@ impl Simulator {
             }
         }
         self.sampled_static_names(&body_expanded, &mut sampled_names);
+        if procedural {
+            // §16.14.6.1: static process-block locals the body reads are
+            // sampled in the Preponed region, by name.
+            self.block_static_names(&body_expanded, &mut sampled_names);
+        }
         sampled_ids.sort_unstable();
         sampled_ids.dedup();
         sampled_names.sort_unstable();
@@ -4763,7 +4793,15 @@ impl Simulator {
         }
         for name in &sampled_names {
             if !self.sva_preponed_names.contains_key(name.as_str()) {
-                if let Some(v) = self.sampled_name_value(name) {
+                // §16.14.6.1: a static block local's first-cycle sample is
+                // its declaration value; the cell may already hold a value
+                // the running procedure assigned in this slot.
+                let v = self
+                    .sva_static_init_values
+                    .get(name.as_str())
+                    .cloned()
+                    .or_else(|| self.sampled_name_value(name));
+                if let Some(v) = v {
                     self.sva_preponed_names.insert(name.clone(), v);
                 }
             }
@@ -8074,13 +8112,17 @@ impl Simulator {
 
     /// §16.14.6.1: the automatic variables of the running procedure that a
     /// procedural concurrent assertion reads become slots too, filled with
-    /// their values each time the statement executes (`captured`).
+    /// their values each time the statement executes (`captured`). A static
+    /// process-block local (§6.21) is not captured: it is sampled in the
+    /// Preponed region like a signal, unless read through a `const'` cast,
+    /// whose value is saved when the attempt is queued (`in_const`).
     pub(super) fn sva_capture_proc_locals(
         &self,
         e: &mut Expression,
         captured: &mut Vec<(usize, String)>,
         init: &mut Vec<Value>,
         types: &mut Vec<(u32, bool, bool)>,
+        in_const: bool,
     ) {
         let span = e.span;
         // §16.5.1: when a past value of an automatic variable is referenced
@@ -8098,9 +8140,11 @@ impl Simulator {
             let call_name = call.name.clone();
             let call_args = call.args.clone();
             let is_auto = |n: &str| {
-                self.local_stack
-                    .last()
-                    .is_some_and(|m| m.contains_key(n))
+                !self.static_block_decl_names.contains(n)
+                    && self
+                        .local_stack
+                        .last()
+                        .is_some_and(|m| m.contains_key(n))
             };
             let mut names: Vec<String> = Vec::new();
             super::elaborate::for_each_sub_expr(&operand, &mut |x| {
@@ -8129,7 +8173,7 @@ impl Simulator {
                     "$stable" => bit("1"),
                     _ => bit("0"),
                 };
-                self.sva_capture_proc_locals(e, captured, init, types);
+                self.sva_capture_proc_locals(e, captured, init, types, in_const);
                 return;
             }
             // `$past(b[i])` with automatic `i`: the index is current, the
@@ -8164,7 +8208,7 @@ impl Simulator {
                         },
                         span,
                     );
-                    self.sva_capture_proc_locals(e, captured, init, types);
+                    self.sva_capture_proc_locals(e, captured, init, types, in_const);
                     return;
                 }
             }
@@ -8175,10 +8219,26 @@ impl Simulator {
                     return;
                 }
                 let name = h.path[0].name.name.clone();
+                if !in_const && self.static_block_decl_names.contains(name.as_str()) {
+                    // §16.14.6.1: sampled in the Preponed region, by name
+                    // (`block_static_names` in `register_sva_site`).
+                    return;
+                }
                 let k = if let Some((k, _)) = captured.iter().find(|(_, n)| *n == name) {
                     *k
                 } else {
-                    let Some(v) = self.local_stack.last().and_then(|m| m.get(name.as_str())) else {
+                    // §16.14.6.1: a static block local under `const'` lives
+                    // in its cell, not in a frame.
+                    let Some(v) = self
+                        .local_stack
+                        .last()
+                        .and_then(|m| m.get(name.as_str()))
+                        .or_else(|| {
+                            (in_const && self.static_block_decl_names.contains(name.as_str()))
+                                .then(|| self.sig_get(name.as_str()))
+                                .flatten()
+                        })
+                    else {
                         return;
                     };
                     let k = init.len();
@@ -8190,7 +8250,7 @@ impl Simulator {
                 let selects = std::mem::take(&mut h.path[0].selects);
                 let mut out = Self::sva_lv_marker(k, span);
                 for mut sel in selects {
-                    self.sva_capture_proc_locals(&mut sel, captured, init, types);
+                    self.sva_capture_proc_locals(&mut sel, captured, init, types, in_const);
                     out = match sel.kind {
                         ExprKind::Range(l, r) => Expression::new(
                             ExprKind::RangeSelect(Box::new(RangeSelectData {
@@ -8213,7 +8273,7 @@ impl Simulator {
                 *e = out;
             }
             ExprKind::Unary { operand, .. } | ExprKind::Paren(operand) => {
-                self.sva_capture_proc_locals(operand, captured, init, types)
+                self.sva_capture_proc_locals(operand, captured, init, types, in_const)
             }
             ExprKind::Binary { left, right, .. }
             | ExprKind::AssignExpr {
@@ -8221,46 +8281,47 @@ impl Simulator {
                 rvalue: right,
             }
             | ExprKind::Range(left, right) => {
-                self.sva_capture_proc_locals(left, captured, init, types);
-                self.sva_capture_proc_locals(right, captured, init, types);
+                self.sva_capture_proc_locals(left, captured, init, types, in_const);
+                self.sva_capture_proc_locals(right, captured, init, types, in_const);
             }
             ExprKind::Conditional {
                 condition,
                 then_expr,
                 else_expr,
             } => {
-                self.sva_capture_proc_locals(condition, captured, init, types);
-                self.sva_capture_proc_locals(then_expr, captured, init, types);
-                self.sva_capture_proc_locals(else_expr, captured, init, types);
+                self.sva_capture_proc_locals(condition, captured, init, types, in_const);
+                self.sva_capture_proc_locals(then_expr, captured, init, types, in_const);
+                self.sva_capture_proc_locals(else_expr, captured, init, types, in_const);
             }
             ExprKind::Call(bx_call8) => {let args = &mut bx_call8.args;
                 for a in args {
-                    self.sva_capture_proc_locals(a, captured, init, types);
+                    self.sva_capture_proc_locals(a, captured, init, types, in_const);
                 }
              },
-            ExprKind::SystemCall(bx_system_call28) => {let args = &mut bx_system_call28.args;
-                for a in args {
-                    self.sva_capture_proc_locals(a, captured, init, types);
+            ExprKind::SystemCall(bx_system_call28) => {
+                let in_const = in_const || bx_system_call28.name == "$__xz_const_cast";
+                for a in &mut bx_system_call28.args {
+                    self.sva_capture_proc_locals(a, captured, init, types, in_const);
                 }
              },
             ExprKind::Concatenation(args) => {
                 for a in args {
-                    self.sva_capture_proc_locals(a, captured, init, types);
+                    self.sva_capture_proc_locals(a, captured, init, types, in_const);
                 }
              }
             ExprKind::Index { expr, index } => {
-                self.sva_capture_proc_locals(expr, captured, init, types);
-                self.sva_capture_proc_locals(index, captured, init, types);
+                self.sva_capture_proc_locals(expr, captured, init, types, in_const);
+                self.sva_capture_proc_locals(index, captured, init, types, in_const);
             }
             ExprKind::RangeSelect(bx_range_select11) => {let (expr, left, right) = (&mut bx_range_select11.expr, &mut bx_range_select11.left, &mut bx_range_select11.right);
-                self.sva_capture_proc_locals(expr, captured, init, types);
-                self.sva_capture_proc_locals(left, captured, init, types);
-                self.sva_capture_proc_locals(right, captured, init, types);
+                self.sva_capture_proc_locals(expr, captured, init, types, in_const);
+                self.sva_capture_proc_locals(left, captured, init, types, in_const);
+                self.sva_capture_proc_locals(right, captured, init, types, in_const);
             }
             ExprKind::Inside(bx_inside5) => {let (expr, ranges) = (&mut bx_inside5.expr, &mut bx_inside5.ranges);
-                self.sva_capture_proc_locals(expr, captured, init, types);
+                self.sva_capture_proc_locals(expr, captured, init, types, in_const);
                 for r in ranges {
-                    self.sva_capture_proc_locals(r, captured, init, types);
+                    self.sva_capture_proc_locals(r, captured, init, types, in_const);
                 }
             }
             _ => {}

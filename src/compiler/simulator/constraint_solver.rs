@@ -953,6 +953,46 @@ impl Simulator {
         self.this_stack.pop();
     }
 
+    /// §8.25/§18.5: switch `current_spec` to the receiver `handle`'s own
+    /// specialization for constraint solving or checking, without inheriting
+    /// an unrelated caller specialization or a `pending_super_spec`.
+    pub(super) fn seed_randomize_spec(&mut self, handle: usize) -> Option<(String, String)> {
+        let saved = self.clone_spec_pooled();
+        let next = self
+            .heap
+            .get(handle)
+            .and_then(|o| o.as_ref())
+            .and_then(|inst| {
+                if let Some(src) = inst.spec() {
+                    return Some(src.clone());
+                }
+                let cn = inst.class_name.as_str();
+                let cd = self.module.classes.get(cn)?;
+                let param_names: &[String] = if cd.param_order.is_empty() {
+                    &cd.type_param_names
+                } else {
+                    &cd.param_order
+                };
+                if param_names.is_empty() {
+                    return None;
+                }
+                let bindings = inst.type_bindings();
+                let sig_frags: Vec<String> = param_names
+                    .iter()
+                    .filter_map(|p| {
+                        bindings
+                            .get(p)
+                            .cloned()
+                            .or_else(|| inst.get_unslotted_prop(p).map(ToString::to_string))
+                    })
+                    .collect();
+                (sig_frags.len() == param_names.len())
+                    .then(|| (cn.to_string(), sig_frags.join(",")))
+            });
+        self.current_spec = next;
+        saved
+    }
+
     /// §18.7: the solve binds names in the OBJECT's scope — the calling
     /// subroutine's locals must not shadow the object's members (a caller
     /// local `addr` made every `addr` constraint of the object read it). The
@@ -964,6 +1004,11 @@ impl Simulator {
         inline: &[ConstraintItem],
         inline_src_file: Option<u32>,
     ) -> Value {
+        // §8.25/§18.5: bind the receiver's specialization for the whole solve
+        // (including `pre_randomize`, `post_randomize`, and constraint
+        // evaluation) so class-body `localparam`s resolve to this instance's
+        // specialization instead of elaboration defaults or a caller's spec.
+        let saved_spec = self.seed_randomize_spec(handle);
         // A fresh scalar snapshot for this object's solve invalidates any
         // `dist` geometry memoized under a stable constraint-item pointer.
         self.dist_geometry_memo.borrow_mut().clear();
@@ -1018,6 +1063,7 @@ impl Simulator {
         self.method_local_base.pop();
         self.local_iface_aliases.pop();
         self.pop_local_frame();
+        self.restore_spec_pooled(saved_spec);
         r
     }
 
@@ -1173,6 +1219,9 @@ impl Simulator {
                         && !is_handle
                     {
                         let (lo, hi) = self.inst_fixed_bounds(&class_def, handle, prop, (lo, hi));
+                        let w = self
+                            .spec_member_elem_width(&class_def, handle, prop)
+                            .unwrap_or(w);
                         rand_arrays.push((
                             prop.clone(),
                             format!("{}#{}", handle, prop),
@@ -1185,11 +1234,17 @@ impl Simulator {
                     if let Some((shape, w)) = class_def.array_nd_properties.get(prop)
                         && !is_handle
                     {
+                        let shape = self
+                            .inst_nd_shape(&class_def, handle, prop)
+                            .unwrap_or_else(|| shape.clone());
+                        let w = self
+                            .spec_member_elem_width(&class_def, handle, prop)
+                            .unwrap_or(*w);
                         rand_nd_arrays.push((
                             prop.clone(),
                             format!("{}#{}", handle, prop),
-                            shape.clone(),
-                            *w,
+                            shape,
+                            w,
                             enum_t.clone(),
                         ));
                     }
@@ -1222,7 +1277,16 @@ impl Simulator {
                                     let b = self.class_prop_type_name(handle, prop)?;
                                     Some((w, self.bound_type_is_signed(b.trim())))
                                 });
-                            let (w, signed) = bound.unwrap_or((sig.width, sig.is_signed));
+                            let (w, signed) = bound.unwrap_or_else(|| {
+                                // §8.25/§18.4: a packed vector or aggregate
+                                // sized by class value/type parameters draws at
+                                // this specialization's width, not the class
+                                // default's.
+                                let w = self
+                                    .spec_member_elem_width(&class_def, handle, prop)
+                                    .unwrap_or(sig.width);
+                                (w, sig.is_signed)
+                            });
                             rand_props.push((prop.clone(), w));
                             if sig.is_real {
                                 real_rand_props.insert(prop.clone());
@@ -1234,10 +1298,7 @@ impl Simulator {
                             if *RAND_DBG
                                 .get_or_init(|| std::env::var_os("XEZIM_RAND_DBG").is_some())
                             {
-                                eprintln!(
-                                    "RPROP {} w={} signed={}",
-                                    prop, sig.width, sig.is_signed
-                                );
+                                eprintln!("RPROP {} w={} signed={}", prop, w, signed);
                             }
                             if let Some(tn) = enum_t {
                                 enum_prop_types.insert(prop.clone(), tn);
@@ -1597,12 +1658,18 @@ impl Simulator {
                 }
                 unpacked_agg_props.push((prop.clone(), members));
             } else {
-                // §7.4.1: a packed ARRAY of structs is drawn at the width of
-                // every element; one struct's layout alone sized the draw and
-                // rewrote a 27-bit `cand_t [0:2]` property as 9 bits (#928).
-                let (_, elem_w) = self.packed_agg_layout(&su);
-                let total =
-                    Self::packed_struct_array_width(&su, elem_w.max(1), scope).unwrap_or(elem_w);
+                // §7.4.1/§8.25: a packed struct (or packed ARRAY of structs) is
+                // drawn at the width of every element, using the receiver's
+                // bound type parameters (`class_prop_struct`) and instance
+                // value/type-width parameters so neither type- nor
+                // value-parameterized packed structs revert to default widths.
+                let specialized_su = self.class_prop_struct(handle, prop);
+                let su_ref = specialized_su.as_deref().unwrap_or(&su);
+                let inst_overlay = self.instance_param_overlay(handle);
+                let agg_env = self.instance_param_env(&inst_overlay);
+                let (_, elem_w) = self.packed_agg_layout_with(su_ref, &agg_env);
+                let total = Self::packed_struct_array_width(su_ref, elem_w.max(1), &agg_env)
+                    .unwrap_or(elem_w);
                 packed_agg_props.insert(prop.clone(), total);
             }
         }
@@ -4541,6 +4608,7 @@ impl Simulator {
                 }
                 cur = cd.extends.clone();
             }
+            let saved_sub_spec = self.seed_randomize_spec(sub);
             self.class_context_stack.push(
                 self.heap
                     .get(sub)
@@ -4576,6 +4644,7 @@ impl Simulator {
                 }
             }
             self.class_context_stack.pop();
+            self.restore_spec_pooled(saved_sub_spec);
             if !ok {
                 return false;
             }

@@ -2138,6 +2138,12 @@ impl Simulator {
                         self.widths.insert(d.name.name.clone(), eff_w);
                     }
                 }
+                if static_block {
+                    // §16.14.6.1: the sampled value of a static block
+                    // local's first clock cycle.
+                    self.sva_static_init_values
+                        .insert(d.name.name.clone(), v.clone());
+                }
                 self.store_local_decl_value(d, data_type, lifetime, plain, static_block, v);
                 // Track `signed` scalars so reads carry `is_signed`
                 // (needed for signed division/modulo, comparison, and
